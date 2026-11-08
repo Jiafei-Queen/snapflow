@@ -1,0 +1,111 @@
+//! 模型目录与 manifest 的通用管理。
+//!
+//! 本模块不感知具体任务；前后处理参数保留为原始 JSON，由各任务模块反序列化。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ModelError {
+    #[error("读取模型目录失败: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("解析 manifest 失败: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("manifest 缺少文件记录: {0}")]
+    MissingFile(String),
+
+    #[error("模型文件哈希不匹配: {0}")]
+    HashMismatch(String),
+
+    #[error("非法的模型文件名: {0}")]
+    InvalidPath(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Manifest {
+    pub schema: u32,
+    pub name: String,
+    pub version: String,
+    /// 文件名 -> SHA-256（十六进制，大小写不敏感）。
+    pub files: BTreeMap<String, String>,
+    /// 任务相关参数，保留原始 JSON。
+    #[serde(flatten)]
+    pub params: serde_json::Map<String, Value>,
+}
+
+/// 已打开但尚未校验哈希的模型目录。
+#[derive(Debug, Clone)]
+pub struct ModelDir {
+    root: PathBuf,
+    manifest: Manifest,
+}
+
+impl ModelDir {
+    /// 读取 `<root>/manifest.json`。
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, ModelError> {
+        let root = root.as_ref().to_path_buf();
+        let text = std::fs::read_to_string(root.join("manifest.json"))?;
+        let manifest: Manifest = serde_json::from_str(&text)?;
+        Ok(Self { root, manifest })
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// 解析 manifest 中被引用的文件路径，拒绝绝对路径与目录穿越。
+    pub fn path(&self, file: &str) -> Result<PathBuf, ModelError> {
+        if file.is_empty()
+            || file.contains("..")
+            || file.starts_with('/')
+            || file.starts_with('\\')
+            || file.contains(std::path::MAIN_SEPARATOR)
+            || file.contains('/')
+        {
+            return Err(ModelError::InvalidPath(file.to_string()));
+        }
+        if !self.manifest.files.contains_key(file) {
+            return Err(ModelError::MissingFile(file.to_string()));
+        }
+        Ok(self.root.join(file))
+    }
+
+    /// 校验 manifest 中所有文件的 SHA-256。
+    pub fn verify(&self) -> Result<(), ModelError> {
+        for (file, expected) in &self.manifest.files {
+            let path = self.path(file)?;
+            let data = std::fs::read(&path)?;
+            let actual = hex_sha256(&data);
+            if !actual.eq_ignore_ascii_case(expected.trim()) {
+                return Err(ModelError::HashMismatch(file.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// 不校验哈希，仅确认文件存在。
+    pub fn check_present(&self) -> Result<(), ModelError> {
+        for file in self.manifest.files.keys() {
+            if !self.path(file)?.is_file() {
+                return Err(ModelError::MissingFile(file.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn hex_sha256(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
