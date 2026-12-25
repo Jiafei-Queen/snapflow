@@ -1,0 +1,369 @@
+//! 截屏采集契约与采集工作线程。
+//!
+//! 采集层统一输出 BGRA8 冻结帧；坐标一律以显示器本地物理像素表示选区。
+
+mod fake;
+mod worker;
+
+pub use fake::FakeCapture;
+pub use worker::{CaptureResult, CaptureTarget, CaptureTimings, CaptureWorker, CapturedFrame};
+
+use std::time::Instant;
+
+use crate::image::ImageRef;
+
+/// 平台显示器标识。macOS 侧对应 `CGDirectDisplayID`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DisplayId(pub u64);
+
+/// 全局逻辑坐标点，原点在主显示器左上角，y 轴向下。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogicalPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl LogicalPoint {
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
+/// 全局逻辑坐标矩形，用于定位显示器与覆盖窗口。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LogicalRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl LogicalRect {
+    pub const fn new(x: f64, y: f64, width: f64, height: f64) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// 半开区间 `[x, x + width) × [y, y + height)`。
+    pub fn contains(&self, point: LogicalPoint) -> bool {
+        point.x >= self.x
+            && point.x < self.x + self.width
+            && point.y >= self.y
+            && point.y < self.y + self.height
+    }
+}
+
+/// 显示器本地物理像素矩形，全部为非负整数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl PixelRect {
+    pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelFormat {
+    Bgra8,
+}
+
+/// 显示器元数据。`pixel_size` 是实际采集输出的像素尺寸。
+#[derive(Clone, Debug)]
+pub struct DisplayInfo {
+    pub id: DisplayId,
+    pub logical_bounds: LogicalRect,
+    pub pixel_size: (u32, u32),
+    pub scale: f32,
+    pub primary: bool,
+}
+
+/// 一帧冻结的 BGRA8 截图。
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub display: DisplayId,
+    pub width: u32,
+    pub height: u32,
+    pub stride: usize,
+    pub format: PixelFormat,
+    pub data: Box<[u8]>,
+    pub captured_at: Instant,
+}
+
+impl Frame {
+    /// 校验帧尺寸、步长与缓冲区是否自洽。
+    pub fn validate(&self) -> Result<(), CaptureError> {
+        if self.width == 0 || self.height == 0 {
+            return Err(CaptureError::InvalidFrame("帧宽高不能为 0".into()));
+        }
+        let min_stride =
+            self.width
+                .checked_mul(4)
+                .ok_or_else(|| CaptureError::InvalidFrame("帧宽溢出".into()))? as usize;
+        if self.stride < min_stride {
+            return Err(CaptureError::InvalidFrame(format!(
+                "stride 过小: {} < {min_stride}",
+                self.stride
+            )));
+        }
+        let needed = (self.height as usize - 1)
+            .checked_mul(self.stride)
+            .and_then(|value| value.checked_add(min_stride))
+            .ok_or_else(|| CaptureError::InvalidFrame("帧大小溢出".into()))?;
+        if self.data.len() < needed {
+            return Err(CaptureError::InvalidFrame(format!(
+                "像素缓冲区不完整: 需要 {needed} 字节, 实际 {}",
+                self.data.len()
+            )));
+        }
+        Ok(())
+    }
+
+    /// 取子区域视图，不复制数据；`stride` 保持原始帧步长。
+    pub fn view(&self, rect: PixelRect) -> Result<ImageRef<'_>, CaptureError> {
+        let invalid = || CaptureError::InvalidRegion {
+            frame: (self.width, self.height),
+            rect,
+        };
+        if rect.width == 0 || rect.height == 0 {
+            return Err(invalid());
+        }
+        let right = u64::from(rect.x) + u64::from(rect.width);
+        let bottom = u64::from(rect.y) + u64::from(rect.height);
+        if right > u64::from(self.width) || bottom > u64::from(self.height) {
+            return Err(invalid());
+        }
+
+        let x = rect.x as usize;
+        let y = rect.y as usize;
+        let row_bytes = rect.width as usize * 4;
+        let offset = y
+            .checked_mul(self.stride)
+            .and_then(|value| value.checked_add(x * 4))
+            .ok_or_else(invalid)?;
+        let end = (y + rect.height as usize - 1)
+            .checked_mul(self.stride)
+            .and_then(|value| value.checked_add(x * 4 + row_bytes))
+            .ok_or_else(invalid)?;
+        if end > self.data.len() {
+            return Err(invalid());
+        }
+        Ok(ImageRef::new(
+            &self.data[offset..end],
+            rect.width,
+            rect.height,
+            self.stride,
+        ))
+    }
+}
+
+/// 屏幕录制权限状态。系统接口不能在预检阶段区分“未决定”与“已拒绝”。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionState {
+    Granted,
+    NotGranted,
+}
+
+impl PermissionState {
+    pub fn is_granted(self) -> bool {
+        self == Self::Granted
+    }
+}
+
+/// 采集后端。每个后端由采集线程独占，调用方可阻塞等待。
+pub trait CaptureBackend: Send {
+    fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError>;
+    fn cursor_position(&mut self) -> Result<LogicalPoint, CaptureError>;
+    fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError>;
+}
+
+/// 返回包含该逻辑点的显示器；边界按半开区间处理。
+pub fn display_at(displays: &[DisplayInfo], point: LogicalPoint) -> Option<&DisplayInfo> {
+    displays
+        .iter()
+        .find(|display| display.logical_bounds.contains(point))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CaptureError {
+    #[error(
+        "未获得屏幕录制权限：请在 系统设置 → 隐私与安全性 → 屏幕录制 中允许 SnapFlow，并可能需要重启应用"
+    )]
+    PermissionNotGranted,
+
+    #[error(
+        "屏幕录制权限被拒绝：请在 系统设置 → 隐私与安全性 → 屏幕录制 中允许 SnapFlow，并可能需要重启应用"
+    )]
+    PermissionDenied,
+
+    #[error("找不到显示器: {0:?}")]
+    DisplayNotFound(DisplayId),
+
+    #[error("光标不在任何显示器内: ({x:.1}, {y:.1})")]
+    CursorOutsideDisplays { x: f64, y: f64 },
+
+    #[error("无法获取可共享内容: {0}")]
+    ShareableContentFailed(String),
+
+    #[error("采集显示器 {display:?} 失败: {message}")]
+    CaptureFailed { display: DisplayId, message: String },
+
+    #[error("采集超时: {stage}")]
+    CaptureTimeout { stage: &'static str },
+
+    #[error("不支持的像素格式: {0}")]
+    UnsupportedPixelFormat(String),
+
+    #[error("采集结果尺寸不符: 期望 {expected:?}, 实际 {actual:?}")]
+    UnexpectedFrameSize {
+        expected: (u32, u32),
+        actual: (u32, u32),
+    },
+
+    #[error("帧数据无效: {0}")]
+    InvalidFrame(String),
+
+    #[error("选区无效: 帧 {frame:?} 内的选区 {rect:?}")]
+    InvalidRegion { frame: (u32, u32), rect: PixelRect },
+
+    #[error("采集后端不可用: {0}")]
+    Unavailable(String),
+
+    #[error("采集后端异常退出: {0}")]
+    BackendPanicked(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn display(id: u64, x: f64, y: f64, width: f64, height: f64) -> DisplayInfo {
+        DisplayInfo {
+            id: DisplayId(id),
+            logical_bounds: LogicalRect::new(x, y, width, height),
+            pixel_size: ((width * 2.0) as u32, (height * 2.0) as u32),
+            scale: 2.0,
+            primary: id == 1,
+        }
+    }
+
+    fn frame(width: u32, height: u32, stride: usize) -> Frame {
+        let mut data = vec![0u8; stride * height as usize];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let index = y * stride + x * 4;
+                data[index] = x as u8;
+                data[index + 1] = y as u8;
+                data[index + 2] = 0x5a;
+                data[index + 3] = 0xff;
+            }
+        }
+        Frame {
+            display: DisplayId(7),
+            width,
+            height,
+            stride,
+            format: PixelFormat::Bgra8,
+            data: data.into_boxed_slice(),
+            captured_at: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn display_at_handles_negative_origins_and_half_open_edges() {
+        let displays = [
+            display(1, 0.0, 0.0, 100.0, 80.0),
+            display(2, -120.0, 10.0, 120.0, 80.0),
+        ];
+
+        assert_eq!(
+            display_at(&displays, LogicalPoint::new(-0.1, 10.0))
+                .unwrap()
+                .id,
+            DisplayId(2)
+        );
+        assert_eq!(
+            display_at(&displays, LogicalPoint::new(-120.0, 10.0))
+                .unwrap()
+                .id,
+            DisplayId(2)
+        );
+        // 两屏共享边界属于右侧显示器。
+        assert_eq!(
+            display_at(&displays, LogicalPoint::new(0.0, 10.0))
+                .unwrap()
+                .id,
+            DisplayId(1)
+        );
+        // 右下边界是半开区间，不属于任何显示器。
+        assert!(display_at(&displays, LogicalPoint::new(100.0, 10.0)).is_none());
+        assert!(display_at(&displays, LogicalPoint::new(0.0, 90.0)).is_none());
+    }
+
+    #[test]
+    fn frame_view_is_zero_copy_and_preserves_stride() {
+        let frame = frame(4, 3, 20);
+        let view = frame.view(PixelRect::new(1, 1, 2, 2)).unwrap();
+
+        assert_eq!((view.width, view.height, view.stride), (2, 2, 20));
+        assert_eq!(view.row(0), &[1, 1, 0x5a, 0xff, 2, 1, 0x5a, 0xff]);
+        assert_eq!(view.row(1), &[1, 2, 0x5a, 0xff, 2, 2, 0x5a, 0xff]);
+        let expected_offset = 20 + 4;
+        let test_data = frame.data[expected_offset..].as_ptr();
+        assert_eq!(view.data.as_ptr(), test_data);
+    }
+
+    #[test]
+    fn frame_view_rejects_empty_or_out_of_bounds_regions() {
+        let frame = frame(4, 3, 20);
+
+        assert!(matches!(
+            frame.view(PixelRect::new(0, 0, 0, 1)),
+            Err(CaptureError::InvalidRegion { .. })
+        ));
+        assert!(matches!(
+            frame.view(PixelRect::new(3, 0, 2, 1)),
+            Err(CaptureError::InvalidRegion { .. })
+        ));
+        assert!(matches!(
+            frame.view(PixelRect::new(0, 2, 1, 2)),
+            Err(CaptureError::InvalidRegion { .. })
+        ));
+        assert!(matches!(
+            frame.view(PixelRect::new(u32::MAX, 0, 1, 1)),
+            Err(CaptureError::InvalidRegion { .. })
+        ));
+        assert!(frame.view(PixelRect::new(0, 0, 4, 3)).is_ok());
+        assert!(frame.validate().is_ok());
+    }
+
+    #[test]
+    fn frame_validate_rejects_bad_stride_and_short_data() {
+        let mut bad = frame(4, 3, 20);
+        bad.stride = 12;
+        assert!(matches!(bad.validate(), Err(CaptureError::InvalidFrame(_))));
+
+        let mut short = frame(4, 3, 20);
+        let needed = 2 * 20 + 4 * 4;
+        short.data = short.data[..needed - 1].into();
+        assert!(matches!(
+            short.validate(),
+            Err(CaptureError::InvalidFrame(_))
+        ));
+    }
+}

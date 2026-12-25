@@ -105,6 +105,7 @@ flowchart TB
 ```rust
 trait CaptureBackend: Send {
     fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError>;
+    fn cursor_position(&mut self) -> Result<LogicalPoint, CaptureError>;
     fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError>;
 }
 
