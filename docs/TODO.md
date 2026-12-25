@@ -1,5 +1,17 @@
 # TODO
 
+## 截屏与覆盖窗口
+
+- [ ] `capture`：`Frame` / `DisplayInfo` 契约，`Frame::view` 零拷贝子视图，采集线程与请求代号。
+- [ ] `overlay`：纯 Rust 状态机与单测（拖拽、钳制、物理像素微调、Esc/Enter、失焦取消）；`FakeCapture` 与 CLI 触发路径。
+- [ ] Slint 单显示器冻结帧覆盖窗口，确认后交冻结帧给 pipeline，剪贴板输出。
+- [ ] macOS 14+：`SCScreenshotManager` 按需采集、屏幕录制权限提示、光标所在显示器、`NSWindow` 层级与焦点。
+- [ ] KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen`，`.desktop` 权限声明；overlay 先试全屏 toplevel，不可靠则评估 layer-shell；快捷键与端到端闭环。
+- [ ] Linux X11：XShm + XRandR、光标所在显示器、置顶覆盖窗口。
+- [ ] Windows：WGC + D3D11 回读、per-monitor DPI、置顶覆盖窗口、排除自身窗口。
+- [ ] 其他 Wayland 合成器：ScreenCast 门户 + PipeWire；光标所在显示器与 overlay 方案单独评估。
+- [ ] 记录各平台“热键→覆盖窗口可见”“确认→剪贴板文本”延迟基线；实测需要时再评估采集流预热。
+
 ## OCR
 
 - [x] PP-OCRv6 small 模型加载、检测、裁剪、批量识别、CTC 解码。

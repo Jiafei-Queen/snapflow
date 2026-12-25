@@ -8,10 +8,12 @@ SnapFlow 是桌面截图工具，在完成框选后提供 OCR 与翻译，并允
 
 | 平台 | 最低版本 | 屏幕采集 | 推理后端 | 分发形式 |
 |------|----------|----------|----------|----------|
+| macOS | 14.0 | ScreenCaptureKit（SCScreenshotManager） | CoreML / CPU | 签名并公证的 .app、dmg |
+| Linux Wayland | KWin（首发）；其他合成器后续评估 | KWin 脚本 + ScreenShot2 | CPU / CUDA | AppImage、deb |
 | Linux X11 | 当前主流发行版 | XShm | CPU / CUDA | AppImage、deb |
-| Linux Wayland | 支持 ScreenCast 门户的合成器 | xdg-desktop-portal + PipeWire | CPU / CUDA | AppImage、deb |
-| macOS | 12.3 | ScreenCaptureKit | CoreML / CPU | 签名并公证的 .app、dmg |
 | Windows | 10 1809 | Windows.Graphics.Capture | DirectML / CPU | msi、便携版 zip |
+
+实施顺序为 macOS → KWin Wayland → Linux X11 → Windows。
 
 设计优先级依次为：
 
@@ -20,7 +22,7 @@ SnapFlow 是桌面截图工具，在完成框选后提供 OCR 与翻译，并允
 3. 空闲时的资源占用；
 4. 默认离线可用，远程能力需用户主动开启。
 
-不在 MVP 范围内：版面分析、文档结构化、Linux/macOS/Windows 之外的平台、云端 OCR。
+不在 MVP 范围内：版面分析、文档结构化、跨显示器框选、其他 Wayland 合成器、Linux/macOS/Windows 之外的平台、云端 OCR。
 
 ## 2. 总体结构
 
@@ -34,8 +36,8 @@ SnapFlow 是单一 Rust 进程。早期设计中的 Python AI 进程已被移除
 |------|------|
 | `app` | 进程生命周期、配置加载、日志、单实例 |
 | `platform` | 采集、窗口、快捷键、路径、权限的平台实现 |
-| `capture` | 获取屏幕帧，提供区域裁剪与缩放换算 |
-| `overlay` | Slint 全屏框选窗口与交互状态机 |
+| `capture` | 按需采集光标所在显示器的冻结帧，提供子区域视图与格式换算 |
+| `overlay` | Slint 框选视图、纯 Rust 交互状态机与会话生命周期 |
 | `pipeline` | 阶段编排、取消、缓存、结果分发 |
 | `ocr` | 预处理、文本检测、方向分类（可选）、识别、后处理 |
 | `translate` | 本地 ONNX 后端与远程提供商、文本切分与拼接 |
@@ -68,9 +70,9 @@ flowchart TB
         RemoteTrans["远程翻译客户端"]
     end
 
-    Platform["平台层<br/>Linux / macOS / Windows"] --> Cap
-    Cap -->|"Frame"| Pipeline
-    Slint -->|"确认区域"| Pipeline
+    Platform["平台层<br/>macOS / Linux / Windows"] --> Cap
+    Cap -->|"冻结帧（Arc<Frame>）"| Slint
+    Slint -->|"选区 + 冻结帧"| Pipeline
     Pipeline --> Ocr
     Pipeline --> LocalTrans
     Pipeline --> RemoteTrans
@@ -90,48 +92,84 @@ flowchart TB
 
 ### 3.1 屏幕采集
 
+采集采用**按需冻结快照**：每次触发只采集光标所在显示器的一帧，交给覆盖窗口与后续裁剪，不把持续视频流作为模块契约。系统设备、显示器列表、权限状态与 KWin / 门户接口配置可以在后端缓存，但采集流不常驻。
+
+不采用常驻采集流的原因：
+
+- macOS、KDE Wayland 等在共享屏幕期间会显示系统录制指示，常驻流会让截图工具在空闲时也亮着录制状态；
+- 常驻流会把自身的覆盖窗口、结果窗口录进后续帧，需要额外的暂停或排除逻辑；
+- 空闲时没有持续的显存、内存与唤醒开销。
+
+代价是每次触发的冷启动延迟，按平台实测并记录（见第 13 节）；只有实测证明不可接受时，才在采集层内部预热设备或采集流，不改变上层契约。
+
 ```rust
-trait CaptureBackend {
-    fn capture(&self) -> Result<Frame>;
+trait CaptureBackend: Send {
+    fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError>;
+    fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError>;
+}
+
+struct DisplayInfo {
+    id: DisplayId,
+    /// 全局逻辑坐标，用于找到目标显示器与定位覆盖窗口。
+    logical_bounds: LogicalRect,
+    /// 该显示器实际采集到的像素尺寸。
+    pixel_size: (u32, u32),
+    scale: f32,
+    primary: bool,
 }
 
 struct Frame {
+    display: DisplayId,
     width: u32,
     height: u32,
     stride: usize,
+    /// 当前固定为 BGRA8。
     format: PixelFormat,
-    data: Vec<u8>,
+    data: Box<[u8]>,
+    captured_at: Instant,
 }
 ```
 
-- Linux Wayland：xdg-desktop-portal 的 ScreenCast 接口建立 PipeWire 流（`ashpd` + `pipewire`）。首次使用会弹出授权对话框，这是 Wayland 的安全模型决定的，无法绕过。
-- Linux X11：XShm，避免额外的 X 往返拷贝。
-- macOS：ScreenCaptureKit（`objc2` 绑定）。首次采集触发“屏幕录制”权限申请，授权后通常需要重启应用才生效；权限被拒时在 UI 中给出系统设置入口。
-- Windows：Windows.Graphics.Capture（`windows` crate）。无需额外授权，但对被采集窗口有最小化/受保护内容的限制，需处理“帧不可用”的返回。
+- 一次触发只面向**光标所在显示器**；选区和 OCR 都只属于这一块显示器，不支持跨显示器框选。
+- `Frame` 以 `Arc<Frame>` 共享给覆盖窗口与 OCR 线程。确认选区后直接从冻结帧取子视图（`Frame::view(PixelRect) -> ImageRef`，起始偏移加原始 stride，零拷贝），不重新截图；现有 `ImageRef` 已能表示带 stride 的子区域。
+- 采集帧不包含光标；光标由系统绘制在覆盖窗口上。
+- HDR / 10-bit 屏幕在 MVP 只请求并接受 SDR BGRA8；无法得到该格式时返回明确错误，不做静默颜色转换。
+- 本应用自己的结果窗、设置窗要排除在后续采集之外：macOS 设置 `NSWindow.sharingType = .none`，Windows 使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`。覆盖窗口在发起下一次采集前已经关闭。
 
-常驻进程可以让采集流在会话内复用，避免每次截图都重新走门户或权限流程，这是选择常驻而非冷启动的主要原因。
+平台实现：
 
-三者的像素格式不同（BGRA、RGBA、10-bit 等），统一在采集层转换为内部约定格式 **BGRA8**（逐行给出 `stride`，不保证紧凑），避免格式判断散落到预处理代码中。
+- **macOS（最低 14.0，首先实现）**：使用 ScreenCaptureKit 的 `SCScreenshotManager` 按需取单帧（`objc2` 绑定，不实现 `SCStream` 兜底）。CoreGraphics 枚举显示器并判断光标所在显示器。启动时用 `CGPreflightScreenCaptureAccess` 检查权限；首次申请前在 UI 中说明原因，再调用 `CGRequestScreenCaptureAccess`，授权后可能需重启应用，被拒时给出系统设置入口。
+- **Linux Wayland（KWin 优先）**：不使用门户选择器。通过 `org.kde.kwin.Scripting` 加载一次性 KWin 脚本，读取 `workspace.cursorPos`、`workspace.screenAt(pos)` 与 `workspace.screens` 的 `name` / `geometry` / `devicePixelRatio`，用 `callDBus` 回调本进程导出的对象返回结果，然后卸载脚本；脚本加载设超时并清理临时文件。随后调用 `org.kde.KWin.ScreenShot2.CaptureScreen(output_name, options, pipe)` 抓取该输出，选项含 `include-cursor: false`、`native-resolution: true`；从管道并发读取原始像素，按返回的 QImage 格式转换为 BGRA8。桌面包的 `.desktop` 必须声明 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`；接口被拒或不可用时报告可操作错误，不回退门户选择器。其他 Wayland 合成器后续单独评估（届时走 ScreenCast 门户 + PipeWire，并持久化单次有效的 `restore_token`）。
+- **Linux X11**：XShm 抓取目标显示器矩形，XRandR 枚举输出，`QueryPointer` 判断光标所在显示器；XShm 不可用时退回 `XGetImage`。采集线程使用独立的 X 连接，不跨线程共享。
+- **Windows**：Windows.Graphics.Capture 抓取显示器，D3D11 staging texture 回读；Win32 查询光标所在显示器，声明 per-monitor DPI aware V2；HDR 屏上 WGC 可能返回 FP16，MVP 只请求 SDR BGRA8，否则报不支持的格式。
 
-选 BGRA8 而不是 RGBA8，一是三平台的原生输出基本都是它，二是 PaddleOCR 系列模型的训练与推理全程按 BGR 组织通道。OCR 预处理可以直接取 B、G、R 三个分量并跳过 alpha，不需要任何通道重排。
+采集线程独占后端，主线程只收发请求与结果。Wayland 的 D-Bus 等异步调用限制在采集线程或对应平台后端内部，不把异步运行时扩散到调度层。
+
+像素格式统一为内部约定 **BGRA8**（逐行给出 `stride`，不保证紧凑）。选 BGRA8 而不是 RGBA8 的原因不变：PaddleOCR 系列模型的训练与推理全程按 BGR 组织通道，OCR 预处理可以直接取 B、G、R 并跳过 alpha。Slint 的 CPU 像素缓冲只接受 RGBA，显示用的 swizzle 在工作线程完成并单独传入（见 3.2）。
 
 ### 3.2 覆盖窗口
 
-Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口。建议采用冻结帧方案：截图后把当前屏幕显示在覆盖窗口中，用户在这个静态图像上框选，窗口本身不需要透明。
+Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口。采用冻结帧方案：把光标所在显示器的冻结帧铺满覆盖窗口，用户在这个静态图像上框选，窗口本身不需要透明。与“透明窗口加实时桌面”相比，冻结帧不受合成器透明/层级能力限制，行为一致，也为后续标注留下基础；代价是显示期间多一份全屏纹理。
 
-与“透明窗口加实时桌面”相比，冻结帧在三平台行为一致，不受合成器能力限制，也为后续标注功能留下基础。代价是全屏纹理多占一份显存/内存，以及需要处理多显示器与缩放。
+模块分工：
 
-平台注意点：
+- `overlay` 的控制器是纯 Rust 状态机（`Idle → Dragging → Selected`），处理指针、键盘与失焦事件；几何量全部是显示器本地物理像素整数，输出 `Selection { display, rect }`。拖拽方向反转、边界钳制、最小 1 像素、方向键微调（1 物理像素，Shift+方向键 10）、焦点丢失和配置变化取消都在这里完成并有单元测试。
+- Slint 只做视图与输入转发：全屏 `Image` 显示冻结帧，选区外由四块半透明遮罩覆盖，再加边框、尺寸标签与后续把手；回调只把事件交给控制器，界面由 `ViewModel` 驱动，不在 `.slint` 中写状态逻辑。
+- 坐标换算：Slint 指针坐标是窗口内逻辑坐标，按“窗口逻辑尺寸 → 帧像素尺寸”的比例换算并钳制到帧边界。权威状态始终是物理像素整数，绘制时再换算回逻辑坐标，避免高 DPI / 分数缩放下的取整漂移。逻辑与物理坐标换算统一封装在 `platform::geometry`。
+- Slint 的 `SharedPixelBuffer` 没有 BGRA 格式：显示前在工作线程把冻结帧 swizzle 成 RGBA，拷进 `SharedPixelBuffer<Rgba8Pixel>`，主线程只调用 `Image::from_rgba8`；原始 BGRA `Frame` 继续留给 OCR 与导出。不要在 Slint 主线程转换 4K/5K 图。
 
-- macOS 使用 `NSWindow` 级别的全屏窗口，而不是进入系统全屏 Space，否则会触发切屏动画。
-- Windows 需要声明 per-monitor DPI aware，并在窗口创建后设置置顶，否则在高分屏上坐标会偏移。
-- Linux Wayland 下若合成器支持 layer-shell，可以后续追加透明覆盖模式，但不作为首选路径。
+交互与平台要点：
 
-框选交互需要支持：拖拽、键盘微调、像素尺寸提示、Esc 取消、Enter 确认、多显示器坐标换算。坐标在内部统一为物理像素，输出时再按目标用途换算。三平台的逻辑坐标与物理坐标换算规则不同，统一封装在 `platform::geometry` 中。
+- 支持拖拽、键盘微调、像素尺寸提示、Esc 取消、Enter 确认；确认后立即隐藏覆盖窗口，再从冻结帧取子视图交给 pipeline。覆盖窗口显示期间再次触发时，关闭旧窗口、递增请求代号并重新采集。
+- 渲染后端使用 Slint 默认的 winit 后端与 GPU 渲染器（FemtoVG 或 Skia），软件渲染只作为 Wayland layer-shell 外壳的备选路径评估。
+- macOS：用 `raw-window-handle-06` 取得 `NSWindow`，把窗口层级提到菜单栏/Dock 之上，设置 `canJoinAllSpaces` 与 `fullScreenAuxiliary`，激活应用并取得键盘焦点；不要进入系统全屏 Space（会触发切屏动画）。
+- Windows：声明 per-monitor DPI aware，窗口创建后设置置顶，并隐藏在任务栏/Alt-Tab 中；无边框窗口按 `DisplayInfo.logical_bounds` 定位。
+- Linux Wayland（KWin）：winit/Slint 后端不支持 layer-shell。先验证无边框全屏 toplevel 在 KWin 多显示器下能稳定落在目标输出并取得焦点；若不可靠，则用 `smithay-client-toolkit` 创建 `zwlr_layer_shell_v1` 的 `overlay` 层表面，锚定目标输出并设键盘交互 `exclusive`，渲染侧评估用 Slint 软件渲染器把同一份视图/`ViewModel` 画进 `wl_shm` 缓冲。控制器与 `ViewModel` 与平台无关，只有窗口/渲染适配不同。其他合成器后续再评估。
+- Linux X11：无边框置顶窗口按显示器逻辑边界排布；必要时使用 override-redirect（Slint/winit 未必暴露，作为已知风险在 X11 阶段验证）。
 
 ### 3.3 全局快捷键
 
-使用 `global-hotkey` 一类封装可以覆盖 Windows、macOS 和 Linux X11。Wayland 没有通用全局快捷键接口，可选方案是 xdg-desktop-portal 的 GlobalShortcuts（依赖桌面环境实现），或者让用户在桌面设置里绑定一条命令。
+使用 `global-hotkey` 一类封装可以覆盖 Windows、macOS 和 Linux X11。Wayland 没有通用全局快捷键接口：KWin 上优先验证 KGlobalAccel；其他合成器可选 xdg-desktop-portal 的 GlobalShortcuts（依赖桌面环境实现），或者让用户在桌面设置里绑定一条命令。
 
 单实例机制分平台实现：Linux/macOS 使用 Unix socket，Windows 使用命名管道。命令行的 `snapflow capture` 把请求转给已运行实例。这个通道只传控制命令，不传图像或推理数据，和前面取消的 AI IPC 不是一回事。
 
@@ -149,10 +187,13 @@ Slint 的事件循环必须运行在主线程，因此所有耗时工作都放�
 
 线程职责：
 
-- 采集线程：维持平台采集流，收到请求时取最新帧。
+- 主线程：Slint 事件循环、覆盖窗口会话与界面状态更新；不执行采集、图像转换或推理。
+- 采集线程：独占 `CaptureBackend`，按请求判断光标所在显示器并采集冻结帧，结果连同 `Arc<Frame>` 交回主线程。
 - OCR 线程：检测、识别（方向分类可选）顺序执行。
 - 本地翻译线程：ONNX 推理。
 - 远程翻译线程：网络请求。单独成线程，避免一次慢请求阻塞后续的本地翻译。
+
+冻结帧转 RGBA 显示缓冲在工作线程完成，主线程只创建 Slint 图像并刷新视图。
 
 `ort::Session` 本身线程安全，但对同一会话并发调用 `run` 会共享 intra-op 线程池，造成超订；因此在会话层面串行执行，把并行度交给 ORT 的 `intra_threads` 配置。默认 `intra_threads` 取物理核心数的一半，避免与 UI 和合成器争抢 CPU。
 
@@ -163,19 +204,22 @@ Slint 的事件循环必须运行在主线程，因此所有耗时工作都放�
 ```mermaid
 sequenceDiagram
     participant U as 用户
-    participant O as 覆盖窗口
-    participant P as Pipeline
+    participant UI as 主线程（Slint）
     participant C as 采集线程
+    participant P as Pipeline
     participant R as OCR
     participant T as 翻译
     participant X as 输出
 
-    U->>O: 快捷键
-    O->>C: 请求当前帧
-    C-->>O: Frame
-    O->>P: 确认区域
-    P->>P: 裁剪并预处理为张量
-    P->>R: 图像张量
+    U->>UI: 热键 / CLI 触发
+    UI->>C: 请求光标所在显示器的冻结帧
+    C->>C: 判断光标显示器并采集一帧
+    C-->>UI: DisplayInfo + Arc<Frame>
+    UI->>UI: 显示冻结帧覆盖窗口（RGBA 已转换）
+    U->>UI: 确认选区
+    UI->>P: Selection + Arc<Frame>
+    P->>P: 取零拷贝子视图并预处理为张量
+    P->>R: 子视图 ImageRef
     R-->>P: 文本块（含坐标与置信度）
     P->>T: 合并后的段落
     T-->>P: 译文
@@ -183,7 +227,7 @@ sequenceDiagram
     X-->>U: 结果窗口 / 剪贴板
 ```
 
-请求代号在每个阶段之间检查，用户再次触发截图时，旧流程在下一个检查点退出。
+请求代号在每个阶段之间检查，用户再次触发截图时，旧流程在下一个检查点退出。确认后立即隐藏覆盖窗口；pipeline 使用确认时携带的冻结帧与选区，不重新采集。真实缓冲区到 OCR 输入是零拷贝子视图；RGBA 显示副本与 BGRA 冻结帧分离。
 
 ## 6. OCR
 
@@ -412,30 +456,34 @@ timeout_ms = 20000
 - 库内错误用 `thiserror` 定义具体类型，跨模块边界返回 `Result`；只有 UI 边界做用户可读的转换。
 - 日志使用 `tracing` + `tracing-subscriber`，输出到平台日志目录，按大小轮转，默认保留最近若干份。
 - 工作线程的 panic 在任务边界捕获，转成错误结果返回；不允许 panic 穿透到 Slint 事件循环。
-- 平台相关的失败要分别给出可操作提示：macOS 屏幕录制权限、Wayland 门户服务缺失、Windows 采集帧不可用、ORT 动态库版本不匹配。
+- 平台相关的失败要分别给出可操作提示：macOS 屏幕录制权限及授权后重启、KWin `ScreenShot2` 或脚本接口被拒或不可用、其他 Wayland 合成器缺少可用门户服务、Wayland 门户被用户取消（按取消处理，不弹错误）、Windows 采集帧不可用、ORT 动态库版本不匹配。
 - 远程后端的网络错误、认证错误和响应格式错误分开上报，不合并成“翻译失败”。
 
 不引入遥测。
 
 ## 13. 性能预算
 
-延迟按常见场景（单屏 2560×1440、中英混排、10 行以内）估算：
+延迟按常见场景（单屏 2560×1440、中英混排、10 行以内）估算。采集采用按需冷快照，不再预设“获取帧 5–15ms / 首帧 30ms”这类目标；**热键→覆盖窗口可见**与**确认→剪贴板文本**两个延迟在各平台实测后记录，作为回归基线。
 
 | 阶段 | 目标 / 实测 |
 |------|------|
-| 获取帧 | 5–15ms（流已建立时） |
-| 首帧覆盖窗口 | 30ms 内 |
+| 按需采集冻结帧 | 冷启动，无统一目标；分平台记录 p50 / p95 |
+| 覆盖窗口首帧（拿到帧后） | 无统一目标；记录实测 |
 | 区域裁剪与预处理 | 3–10ms |
 | 文本检测 | 59–167ms（随检测输入像素数增长） |
 | 文本识别（10 行） | 13–74ms（实测 1–5 行） |
 | OCR 总计 | 目标 120ms，最低要求 500ms（实测 70–232ms） |
 | 本地翻译（贪心解码） | 100–250ms |
-| 端到端（本地翻译） | 250–500ms |
+| 端到端（本地翻译） | OCR 与翻译部分 250–500ms；按需采集延迟另计，实测后更新 |
 | 端到端（远程翻译） | 另计网络往返，通常 300–1500ms |
+
+按需采集的冷启动延迟受平台、合成器、权限流程和 KWin 脚本往返影响很大；只有各平台实测显示热键→覆盖窗口的延迟不可接受时，才评估在采集层内部预热设备或采集流，并单独权衡系统录制指示器与自身窗口排除问题。
 
 OCR 目标为总计 120ms，最低要求为 500ms，均只统计 OCR 本身。按 PP-OCRv6 small 在 M4 Max 上预热后的实测，180×900 到 1200×700 的样例总计 70–232ms，全部满足 500ms 的最低要求；1.18MP 以上的检测输入尚未达到 120ms 目标，瓶颈是模型前向计算。检测不再单独沿用 90ms 的旧目标。是否降低长边上限、切 tiny 或 int8，待更多真实截图评估。
 
 远程翻译的延迟取决于端点和网络，不纳入上面的端到端目标，界面需要在等待时给出明确的进行中状态，并允许取消。
+
+冻结帧只在覆盖窗口显示与后续处理期间持有当前显示器的一份 `Arc<Frame>`（BGRA8），Slint 显示用的 RGBA 缓冲是工作线程生成的临时拷贝，会话结束后释放；例如 4K 帧一份约 33MB，两份合计约 66MB，不计入下面的空闲内存。
 
 内存（常驻，模型懒加载）：
 
@@ -454,8 +502,8 @@ macOS 的 Retina 屏幕与 Windows 的高 DPI 会让实际像素量翻倍，预�
 
 ## 14. 风险与待定问题
 
-1. 平台采集差异：macOS 权限申请与授权后重启、Windows 受保护窗口、Wayland 门户实现差异，都需要在真实设备上验证，不能只靠文档推断。
-2. Wayland 覆盖窗口与全局快捷键：layer-shell 并非所有合成器都支持，冻结帧方案是对此的规避；快捷键可能退化为桌面环境自带绑定。
+1. 平台采集差异：macOS 权限申请与授权后重启、Windows 受保护窗口与 HDR 帧格式、KWin 脚本/ScreenShot2 的版本与权限差异、其他 Wayland 合成器的门户实现，都需要在真实设备上验证，不能只靠文档推断。
+2. KWin 覆盖窗口与全局快捷键：KWin 支持 wlr-layer-shell v5，但 Slint/winit 不暴露 layer-shell；无边框全屏 toplevel 在多显示器下的落点与焦点需要 spike，失败则走 layer-shell 外壳并评估软件渲染或自建渲染路径。其他合成器后续评估；快捷键可能退化为桌面环境自带绑定。
 3. CoreML / DirectML 的实际收益不确定，需要三平台基准测试后再设默认值。
 4. 零拷贝范围：不使用 GPU 执行提供者时，采集缓冲到 CPU 可读内存至少有一次拷贝。此前的“零拷贝”只应理解为不经过 PNG 编解码、不落盘、预处理直接写入张量，不宣称端到端零拷贝。
 5. 远程翻译的隐私边界：只发送识别文本，但仍需用户显式开启。不同提供商的数据留存政策不同，设置界面需要写清端点与模型。
@@ -465,15 +513,20 @@ macOS 的 Retina 屏幕与 Windows 的高 DPI 会让实际像素量翻倍，预�
 9. Lua 是否需要保留：如果实际使用场景不足以支撑维护成本，可以砍掉。
 10. 模型随安装包附带还是首次下载，需要结合三平台发布方式统一决定。
 11. OCR 目标为总计 120ms、最低要求为 500ms。M4 Max 实测总计 70–232ms，全部满足最低要求；1.18MP 以上的检测输入尚未达到 120ms 目标，需要根据真实截图集决定是否降低长边上限、换 tiny 档或做 int8 量化。
+12. KWin 专属路径依赖脚本 API（`workspace.cursorPos`、`workspace.screenAt`、`workspace.screens`）与 `ScreenShot2.CaptureScreen` 的权限配置和输出名映射。脚本一次性加载/回调会引入额外延迟，接口被拒时没有门户选择器兜底，只能给出可操作错误；脚本超时、临时文件清理与 KWin 版本差异需要覆盖测试。
+13. 按需冷快照延迟尚无实测数据；若 macOS 或 KWin 的首帧延迟影响体验，是否引入采集流预热需结合系统录制指示器与自身窗口排除重新评估。
+14. Slint 显示缓冲只有 RGBA，冻结帧显示需要一份 BGRA→RGBA 拷贝；高分屏下两份全屏帧带来数千万字节的临时内存与一次内存带宽开销，转换耗时需实测。
 
 ## 15. 实施阶段
 
-1. 骨架：配置、日志、单实例、CI；`platform` 抽象与 Linux 采集后端；冻结帧覆盖窗口；剪贴板输出。
-2. OCR：预处理、检测、识别、后处理，附固定样例回归测试。
-3. 本地翻译：模型加载、贪心解码、段落合并，按语言对下载。
-4. 远程翻译：OpenAI 兼容客户端、密钥存储、错误与回退策略。
-5. 平台移植：macOS 与 Windows 的采集、快捷键、权限和打包；三平台基准测试。
-6. 可用性：历史记录、缓存、设置界面、错误提示。
-7. 扩展与优化：Lua 钩子、量化、KV 缓存、执行提供者选择。
+当前 OCR 子系统已完成（见 `docs/ocr/design.md`）。后续按下列顺序推进截屏与覆盖窗口：
 
-`platform` 抽象从阶段 1 就建立，但 macOS 与 Windows 的实现在阶段 5 集中完成，避免早期在未验证的平台上反复调整核心逻辑。每个阶段结束都应能在至少一个目标平台上完整走通一次“截图 → OCR → 翻译 → 复制”的流程；性能数据在阶段 5 之后统一测量，再决定量化和线程参数。
+1. 契约与骨架：`capture` 的 `Frame` / `DisplayInfo` / `CaptureBackend`、`Frame::view`、采集线程与请求代号；`overlay` 纯 Rust 状态机与单测、`FakeCapture`、CLI 触发路径与剪贴板输出。
+2. macOS 闭环：ScreenCaptureKit `SCScreenshotManager` 按需采集光标所在显示器，权限检查与提示；冻结帧覆盖窗口（Slint 视图 + `raw-window-handle-06` 调整 `NSWindow`）；走通“触发 → 采集 → 框选 → OCR → 文本进剪贴板”，记录延迟基线。
+3. KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen` 采集，`.desktop` 权限声明；覆盖窗口先试无边框全屏 toplevel，不可靠则做 layer-shell 外壳；接入快捷键，走通端到端闭环。其他 Wayland 合成器放到可用性阶段之后评估。
+4. Linux X11：XShm + XRandR 按显示器采集与光标所在显示器判断，置顶覆盖窗口，接入快捷键并走通端到端。
+5. Windows：Windows.Graphics.Capture 按显示器采集与 D3D11 回读、per-monitor DPI、置顶覆盖窗口与排除自身窗口，接入快捷键并走通端到端。
+6. 翻译与可用性：本地 / 远程翻译、结果窗口、历史、缓存、设置界面与错误提示（沿用第 7–12 节的设计）。
+7. 扩展与优化：其他 Wayland 合成器、多显示器同时覆盖的评估、常驻采集流 / 预热（仅在延迟实测需要时）、窗口选择、放大镜、Lua 钩子、量化、KV 缓存、执行提供者选择与三平台打包基准。
+
+平台实施顺序为 macOS → KWin Wayland → Linux X11 → Windows。每个平台阶段结束都应能在该平台完整走通一次“截图 → 框选 → OCR → 文本进剪贴板”的流程，并记录热键→覆盖窗口可见、确认→剪贴板文本两个延迟；性能数据出来后再决定是否调整 OCR 参数与采集预热策略。
