@@ -1,6 +1,7 @@
 //! 全局热键的平台注册与事件分发。
 
 use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use std::thread;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers as PlatformModifiers};
@@ -67,7 +68,7 @@ impl HotkeyActionMap {
 }
 
 pub fn spawn_event_listener(
-    map: HotkeyActionMap,
+    map: Arc<RwLock<HotkeyActionMap>>,
     on_action: impl Fn(HotkeyAction) + Send + 'static,
 ) -> std::io::Result<()> {
     thread::Builder::new()
@@ -75,7 +76,8 @@ pub fn spawn_event_listener(
         .spawn(move || {
             let receiver = GlobalHotKeyEvent::receiver();
             while let Ok(event) = receiver.recv() {
-                if let Some(action) = map.action_for(event) {
+                let action = map.read().ok().and_then(|map| map.action_for(event));
+                if let Some(action) = action {
                     on_action(action);
                 }
             }

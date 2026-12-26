@@ -14,9 +14,10 @@ use objc2::Message;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSCursor,
-    NSEvent, NSFloatingWindowLevel, NSRunningApplication, NSScreenSaverWindowLevel, NSWindow,
-    NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
-    NSWindowStyleMask, NSWorkspace,
+    NSEvent, NSFloatingWindowLevel, NSNormalWindowLevel, NSRunningApplication,
+    NSScreenSaverWindowLevel, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
@@ -45,6 +46,9 @@ enum PendingPresentation {
         on_presented: Box<dyn FnOnce()>,
     },
     Dialog {
+        on_presented: Box<dyn FnOnce()>,
+    },
+    Console {
         on_presented: Box<dyn FnOnce()>,
     },
     Hud,
@@ -183,6 +187,13 @@ unsafe extern "C-unwind" fn gated_make_key_and_order_front(
             unsafe { call_original_make_key_and_order_front(this, cmd, sender) };
             on_presented();
         }
+        PendingPresentation::Console { on_presented } => {
+            configure_console(ns_window);
+            remember_front_application();
+            activate_app();
+            unsafe { call_original_make_key_and_order_front(this, cmd, sender) };
+            on_presented();
+        }
         PendingPresentation::Hud => {
             configure_hud_window(ns_window);
             ns_window.orderFrontRegardless();
@@ -237,6 +248,15 @@ fn configure_dialog(ns_window: &NSWindow) {
     ns_window.setIgnoresMouseEvents(false);
     ns_window.setMovable(true);
     ns_window.setMovableByWindowBackground(true);
+}
+
+fn configure_console(ns_window: &NSWindow) {
+    ns_window.setLevel(NSNormalWindowLevel);
+    ns_window.setHasShadow(true);
+    ns_window.setOpaque(true);
+    ns_window.setHidesOnDeactivate(false);
+    ns_window.setIgnoresMouseEvents(false);
+    ns_window.setMovable(true);
 }
 
 fn configure_hud_window(ns_window: &NSWindow) {
@@ -325,6 +345,14 @@ pub fn queue_overlay_presentation(
 
 pub fn queue_dialog_presentation(on_presented: impl FnOnce() + 'static) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Dialog {
+        on_presented: Box::new(on_presented),
+    })
+}
+
+pub fn queue_console_presentation(
+    on_presented: impl FnOnce() + 'static,
+) -> Result<(), WindowError> {
+    queue_pending(PendingPresentation::Console {
         on_presented: Box::new(on_presented),
     })
 }

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
-use objc2::{define_class, msg_send, sel, MainThreadOnly};
+use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
 };
@@ -18,8 +18,10 @@ const TAG_CAPTURE_TRANSLATE: isize = 3;
 const TAG_TOGGLE_PAUSE: isize = 4;
 const TAG_QUIT: isize = 5;
 
+type TrayCallback = Box<dyn Fn(TrayAction)>;
+
 thread_local! {
-    static TRAY_CALLBACK: RefCell<Option<Box<dyn Fn(TrayAction)>>> = RefCell::new(None);
+    static TRAY_CALLBACK: RefCell<Option<TrayCallback>> = RefCell::new(None);
 }
 
 fn action_for_tag(tag: isize) -> Option<TrayAction> {
@@ -84,24 +86,25 @@ impl MacosTray {
         let menu = NSMenu::new(mtm);
         let empty = NSString::from_str("");
 
-        let add_item = |title: &str, action: Sel, tag: isize, enabled: bool| -> Retained<NSMenuItem> {
-            let item = unsafe {
-                NSMenuItem::initWithTitle_action_keyEquivalent(
-                    NSMenuItem::alloc(mtm),
-                    &NSString::from_str(title),
-                    Some(action),
-                    &empty,
-                )
+        let add_item =
+            |title: &str, action: Sel, tag: isize, enabled: bool| -> Retained<NSMenuItem> {
+                let item = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        NSMenuItem::alloc(mtm),
+                        &NSString::from_str(title),
+                        Some(action),
+                        &empty,
+                    )
+                };
+                item.setTag(tag);
+                item.setEnabled(enabled);
+                unsafe {
+                    item.setTarget(Some(target.as_ref()));
+                    item.setAction(Some(action));
+                }
+                menu.addItem(&item);
+                item
             };
-            item.setTag(tag);
-            item.setEnabled(enabled);
-            unsafe {
-                item.setTarget(Some(target.as_ref()));
-                item.setAction(Some(action));
-            }
-            menu.addItem(&item);
-            item
-        };
         let action = sel!(handleMenuItem:);
 
         add_item("打开控制台", action, TAG_OPEN_CONSOLE, true);
@@ -113,7 +116,8 @@ impl MacosTray {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         add_item("退出 SnapFlow", action, TAG_QUIT, true);
 
-        let status_item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        let status_item =
+            NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         status_item.setMenu(Some(&menu));
         let button = status_item
             .button(mtm)
@@ -130,7 +134,11 @@ impl MacosTray {
     }
 
     pub fn set_paused(&self, paused: bool) {
-        let title = if paused { "恢复热键" } else { "暂停热键" };
+        let title = if paused {
+            "恢复热键"
+        } else {
+            "暂停热键"
+        };
         self.pause_item.setTitle(&NSString::from_str(title));
         self.set_tooltip(if paused {
             "SnapFlow — 已暂停"

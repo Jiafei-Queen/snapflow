@@ -21,7 +21,7 @@ slint-build = "1.18.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSScreen", "NSWorkspace", "NSView", "NSResponder", "NSCursor", "NSEvent"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "block2", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSScreen", "NSWorkspace", "NSView", "NSResponder", "NSCursor", "NSEvent"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGEvent", "CGEventTypes", "CGImage", "CGWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSCoder", "NSError", "NSFormatter", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSString", "NSURL", "NSZone", "block2"] }

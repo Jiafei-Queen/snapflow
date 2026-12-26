@@ -18,26 +18,51 @@ fn main() {
 
 fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty()
-        || args[0] == "help"
-        || args[0] == "--help"
-        || args[0] == "-h"
-        || args[1..].iter().any(|arg| arg == "--help" || arg == "-h")
+    if !args.is_empty()
+        && (args[0] == "help"
+            || args[0] == "--help"
+            || args[0] == "-h"
+            || args[1..].iter().any(|arg| arg == "--help" || arg == "-h"))
     {
         print_help();
         return Ok(());
     }
 
-    let command = &args[0];
+    let Some(command) = args.first().map(String::as_str) else {
+        return cmd_gui(process_started);
+    };
     let rest = args[1..].iter().cloned();
-    match command.as_str() {
+    match command {
         "ocr" => cmd_ocr(parse_options(rest)?),
         "bench-ocr" => cmd_bench(parse_options(rest)?),
         "capture" => cmd_capture(rest, process_started),
         "run" => cmd_run(rest, process_started),
+        "console" => cmd_console(rest, process_started),
         "capture-frame" => cmd_capture_frame(parse_capture_frame_options(rest)?),
         other => Err(format!("Unknown command: {other}; run --help for usage").into()),
     }
+}
+
+fn cmd_gui(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
+    let code = snapflow::app::run_gui(process_started)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+fn cmd_console(
+    args: impl Iterator<Item = String>,
+    process_started: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(arg) = args.into_iter().next() {
+        return Err(format!("console does not accept arguments: {arg}").into());
+    }
+    let code = snapflow::app::run_console(process_started)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 fn cmd_capture(
@@ -474,16 +499,19 @@ fn print_help() {
 SnapFlow
 
 Usage:
+  snapflow                      启动并打开控制台（按设置可改为只驻留菜单栏）
+  snapflow console              在已运行实例中打开控制台，未运行时启动
+  snapflow run                  无界面常驻监听全局热键
   snapflow capture
-  snapflow run
   snapflow ocr <image>... [--model <dir>] [--json] [--no-verify] [--threads N]
   snapflow bench-ocr <image>... [--model <dir>] [--rounds N] [--no-verify] [--threads N]
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]
   snapflow capture-frame --list
 
 `run` listens for global hotkeys configured in $XDG_CONFIG_HOME/snapflow/config.toml
-(or %APPDATA%\\snapflow\\config.toml on Windows). The model directory defaults to
-SNAPFLOW_MODEL_DIR, otherwise {DEFAULT_MODEL_DIR}.
+(or %APPDATA%\\snapflow\\config.toml on Windows). Launching without arguments opens
+the console according to `[general] open_console_on_launch` (default true).
+The model directory defaults to SNAPFLOW_MODEL_DIR, otherwise {DEFAULT_MODEL_DIR}.
 Use tools/fetch_ocr_models.py to generate the model directory."
     );
 }

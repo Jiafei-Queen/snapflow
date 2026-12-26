@@ -69,7 +69,7 @@ mod platform {
         })?;
         stream
             .set_write_timeout(Some(Duration::from_secs(1)))
-            .map_err(|source| InstanceError::Io(source))?;
+            .map_err(InstanceError::Io)?;
         writeln!(stream, "{command}").map_err(InstanceError::Io)?;
         stream.flush().map_err(InstanceError::Io)?;
         Ok(())
@@ -117,17 +117,14 @@ mod platform {
         let thread = thread::Builder::new()
             .name("snapflow-instance".into())
             .spawn(move || accept_loop(listener, on_command))
-            .map_err(|source| InstanceError::Io(source))?;
+            .map_err(InstanceError::Io)?;
         Ok(Guard {
             path: path_buf,
             thread: Some(thread),
         })
     }
 
-    fn accept_loop(
-        listener: UnixListener,
-        on_command: Arc<dyn Fn(InstanceCommand) + Send + Sync>,
-    ) {
+    fn accept_loop(listener: UnixListener, on_command: Arc<dyn Fn(InstanceCommand) + Send + Sync>) {
         for stream in listener.incoming() {
             let Ok(stream) = stream else {
                 break;

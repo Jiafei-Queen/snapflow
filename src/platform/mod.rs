@@ -1,9 +1,14 @@
 //! 平台相关实现入口。
 
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::Command;
+
 use crate::capture::{CaptureBackend, CaptureError, PermissionState};
 
 pub mod autostart;
 pub mod geometry;
+pub mod hotkey_capture;
 pub mod hotkeys;
 pub mod instance;
 pub mod tray;
@@ -42,4 +47,27 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
     Err(CaptureError::Unavailable(
         "capture backend is not implemented on this platform".into(),
     ))
+}
+
+/// 在系统文件管理器中打开目录或文件。
+pub fn open_path(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let program = "xdg-open";
+
+    let status = Command::new(program)
+        .arg(path)
+        .status()
+        .map_err(|error| format!("{error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        let code: OsString = status
+            .code()
+            .map_or_else(|| "signal".into(), |c| c.to_string().into());
+        Err(format!("{program} exited with {}", code.to_string_lossy()))
+    }
 }

@@ -9,6 +9,9 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
 use crate::hotkey::HotkeyAction;
 use crate::pipeline::OcrReady;
+use crate::platform::hotkey_capture::CapturedKey;
+use crate::platform::instance::InstanceCommand;
+use crate::platform::tray::TrayAction;
 
 pub struct PreparedCapture {
     pub display: DisplayInfo,
@@ -37,6 +40,12 @@ pub enum AppEvent {
     Hotkey {
         action: HotkeyAction,
     },
+    Instance(InstanceCommand),
+    Tray(TrayAction),
+    DismissToast {
+        token: u64,
+    },
+    CapturedKey(CapturedKey),
 }
 
 pub struct EventSink {

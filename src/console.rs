@@ -139,6 +139,121 @@ pub fn diagnostics_text(info: &DiagnosticsInfo<'_>) -> String {
     lines.join("\n")
 }
 
+pub struct OnboardingContext<'a> {
+    pub permission_granted: bool,
+    pub permission_requested: bool,
+    pub model_status: &'a ModelStatus,
+    pub model_path: &'a Path,
+    pub clipboard_hotkey: &'a str,
+    pub translate_hotkey: &'a str,
+    pub open_console_on_launch: bool,
+}
+
+pub struct OnboardingView {
+    pub title: String,
+    pub body: String,
+    pub primary_label: String,
+    pub secondary_label: String,
+    pub has_secondary: bool,
+}
+
+pub fn onboarding_view(step: OnboardingStep, context: &OnboardingContext<'_>) -> OnboardingView {
+    let mut view = OnboardingView {
+        title: String::new(),
+        body: String::new(),
+        primary_label: String::new(),
+        secondary_label: String::new(),
+        has_secondary: false,
+    };
+    match step {
+        OnboardingStep::Welcome => {
+            view.title = "欢迎使用 SnapFlow".into();
+            view.body = "SnapFlow 在后台运行：按下全局快捷键，拖拽框选屏幕上的文字，就会在本机完成识别，并把文字写入剪贴板或打开翻译窗口。\n\n接下来用几步检查屏幕权限、OCR 模型和快捷键。所有设置都可以稍后在控制台修改。".into();
+            view.primary_label = "开始设置".into();
+        }
+        OnboardingStep::Permission => {
+            if context.permission_granted {
+                view.title = "屏幕录制权限已就绪".into();
+                view.body = "只有在你触发截图时，SnapFlow 才会采集光标所在显示器的一帧，并在本机完成文字识别；截图内容不会上传。\n\n当前状态：已授权。".into();
+                view.primary_label = "下一步".into();
+                view.secondary_label = "打开系统设置".into();
+                view.has_secondary = true;
+            } else {
+                view.title = "允许 SnapFlow 截取屏幕".into();
+                let status = if context.permission_requested {
+                    "当前状态：权限尚未生效。请在系统设置中允许 SnapFlow，然后点击「重新检查」；授权后可能需要重新打开应用。"
+                } else {
+                    "当前状态：未授权。点击「申请权限」会打开系统权限提示；如果没有看到提示，可以打开系统设置手动允许。"
+                };
+                view.body = format!(
+                    "框选文字前需要先截取当前屏幕。只有在你触发截图后，SnapFlow 才会采集光标所在显示器的一帧，并在本机完成文字识别；截图内容不会上传。\n\n{status}"
+                );
+                view.primary_label = if context.permission_requested {
+                    "重新检查".into()
+                } else {
+                    "申请权限".into()
+                };
+                view.secondary_label = "打开系统设置".into();
+                view.has_secondary = true;
+            }
+        }
+        OnboardingStep::Model => {
+            let status = context.model_status.summary();
+            if context.model_status.is_ready() {
+                view.title = "OCR 模型已就绪".into();
+                view.body = format!(
+                    "当前状态：{status}\n模型目录：{}\n\n识别在本机完成，模型文件不会上传到任何地方。",
+                    context.model_path.display()
+                );
+                view.primary_label = "下一步".into();
+            } else {
+                view.title = "准备 OCR 模型".into();
+                view.body = format!(
+                    "当前状态：{status}\n模型目录：{}\n\n请把 OCR 模型文件放到模型目录中（包含 manifest.json），然后点击「重新检查」。",
+                    context.model_path.display()
+                );
+                view.primary_label = "重新检查".into();
+            }
+            view.secondary_label = "打开模型文件夹".into();
+            view.has_secondary = true;
+        }
+        OnboardingStep::Hotkeys => {
+            view.title = "确认快捷键".into();
+            view.body = format!(
+                "OCR 到剪贴板：{}\nOCR 到翻译窗口：{}\n\n可以在「设置」中随时修改快捷键。点击「下一步」后，用一次真实截图试试看。",
+                context.clipboard_hotkey, context.translate_hotkey
+            );
+            view.primary_label = "下一步".into();
+            view.secondary_label = "恢复默认键位".into();
+            view.has_secondary = true;
+        }
+        OnboardingStep::TryIt => {
+            view.title = "试一次截图".into();
+            view.body = format!(
+                "按下 {}（或点击「开始试一次」）：屏幕会冻结并进入框选；拖拽选区后按 Enter，文字会复制到剪贴板。\n\n完成后会自动回到这里。也可以跳过试用，直接进入完成步骤。",
+                context.clipboard_hotkey
+            );
+            view.primary_label = "开始试一次".into();
+            view.secondary_label = "跳过试用".into();
+            view.has_secondary = true;
+        }
+        OnboardingStep::Done => {
+            let launch_note = if context.open_console_on_launch {
+                "当前设置：启动时打开控制台。"
+            } else {
+                "当前设置：启动时只驻留菜单栏图标，不打开控制台。"
+            };
+            view.title = "设置完成".into();
+            view.body = format!(
+                "SnapFlow 会在后台继续监听快捷键 {} 和 {}。关闭控制台窗口只会隐藏到菜单栏图标；需要再次打开时，点击菜单栏的 SF 图标或运行 snapflow console。\n\n{launch_note}",
+                context.clipboard_hotkey, context.translate_hotkey
+            );
+            view.primary_label = "完成".into();
+        }
+    }
+    view
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyCaptureError {
     UnsupportedKey,
@@ -149,12 +264,8 @@ pub enum KeyCaptureError {
 impl std::fmt::Display for KeyCaptureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnsupportedKey => {
-                f.write_str("不支持该按键，请使用字母、数字或功能键")
-            }
-            Self::MissingModifier => {
-                f.write_str("快捷键至少需要 Ctrl、Option 或 Command 修饰键")
-            }
+            Self::UnsupportedKey => f.write_str("不支持该按键，请使用字母、数字或功能键"),
+            Self::MissingModifier => f.write_str("快捷键至少需要 Ctrl、Option 或 Command 修饰键"),
             Self::Invalid => f.write_str("无法识别该快捷键"),
         }
     }
@@ -209,9 +320,9 @@ fn normalize_key_token(token: &str) -> Option<String> {
     }
     let lower = token.to_ascii_lowercase();
     let normalized = match lower.as_str() {
-        "space" | "cr" | "enter" | "esc" | "escape" | "tab" | "bs" | "backspace"
-        | "del" | "delete" | "ins" | "insert" | "home" | "end" | "pageup" | "pagedown"
-        | "up" | "down" | "left" | "right" => lower,
+        "space" | "cr" | "enter" | "esc" | "escape" | "tab" | "bs" | "backspace" | "del"
+        | "delete" | "ins" | "insert" | "home" | "end" | "pageup" | "pagedown" | "up" | "down"
+        | "left" | "right" => lower,
         other if other.starts_with('f') => {
             let number: u8 = other[1..].parse().ok()?;
             if (1..=24).contains(&number) {
@@ -254,7 +365,10 @@ mod tests {
     fn onboarding_steps_advance_and_count() {
         assert_eq!(OnboardingStep::Welcome.index(), 1);
         assert_eq!(OnboardingStep::Done.index(), OnboardingStep::TOTAL);
-        assert_eq!(OnboardingStep::Welcome.next(), Some(OnboardingStep::Permission));
+        assert_eq!(
+            OnboardingStep::Welcome.next(),
+            Some(OnboardingStep::Permission)
+        );
         assert_eq!(OnboardingStep::TryIt.next(), Some(OnboardingStep::Done));
         assert_eq!(OnboardingStep::Done.next(), None);
     }
@@ -302,6 +416,49 @@ mod tests {
     }
 
     #[test]
+    fn onboarding_view_guides_permission_and_model_states() {
+        let missing = ModelStatus::Missing("找不到 manifest.json".into());
+        let context = OnboardingContext {
+            permission_granted: false,
+            permission_requested: false,
+            model_status: &missing,
+            model_path: Path::new("models/pp-ocrv6-small/1.0.0"),
+            clipboard_hotkey: "<M-S-s>",
+            translate_hotkey: "<M-S-t>",
+            open_console_on_launch: true,
+        };
+        let permission = onboarding_view(OnboardingStep::Permission, &context);
+        assert_eq!(permission.primary_label, "申请权限");
+        assert!(permission.has_secondary);
+
+        let requested = OnboardingContext {
+            permission_requested: true,
+            ..context
+        };
+        let permission = onboarding_view(OnboardingStep::Permission, &requested);
+        assert_eq!(permission.primary_label, "重新检查");
+
+        let model = onboarding_view(OnboardingStep::Model, &requested);
+        assert_eq!(model.primary_label, "重新检查");
+        assert!(model.body.contains("找不到 manifest.json"));
+
+        let ready = ModelStatus::Ready {
+            name: "PP-OCRv6".into(),
+            version: "1.0.0".into(),
+        };
+        let context = OnboardingContext {
+            permission_granted: true,
+            model_status: &ready,
+            ..requested
+        };
+        let model = onboarding_view(OnboardingStep::Model, &context);
+        assert_eq!(model.primary_label, "下一步");
+        let done = onboarding_view(OnboardingStep::Done, &context);
+        assert!(done.body.contains("snapflow console"));
+        assert!(done.body.contains("启动时打开控制台"));
+    }
+
+    #[test]
     fn diagnostics_include_sanitized_context() {
         let text = diagnostics_text(&DiagnosticsInfo {
             version: "0.1.0",
@@ -338,7 +495,12 @@ mod tests {
     fn hotkey_capture_supports_function_keys_and_rejects_bad_input() {
         let chord = chord_from_key_event("F12", false, true, false, false, false).unwrap();
         assert_eq!(chord.to_string(), "<C-F12>");
-        assert_eq!(chord_from_key_event("Enter", true, false, false, false, false).unwrap().to_string(), "<M-Enter>");
+        assert_eq!(
+            chord_from_key_event("Enter", true, false, false, false, false)
+                .unwrap()
+                .to_string(),
+            "<M-Enter>"
+        );
 
         assert_eq!(
             chord_from_key_event("s", false, false, true, false, true),

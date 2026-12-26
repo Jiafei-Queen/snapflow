@@ -28,8 +28,7 @@ impl TrayIcon {
     pub fn install(on_action: impl Fn(TrayAction) + 'static) -> Result<Self, TrayError> {
         #[cfg(target_os = "macos")]
         {
-            return super::macos::tray::MacosTray::install(on_action)
-                .map(|inner| Self { inner });
+            super::macos::tray::MacosTray::install(on_action).map(|inner| Self { inner })
         }
         #[cfg(not(target_os = "macos"))]
         {

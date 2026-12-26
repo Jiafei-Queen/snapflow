@@ -6,9 +6,11 @@ pub mod permission;
 pub mod status;
 
 use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use slint::{ComponentHandle, Image, LogicalPosition, LogicalSize, RenderingState, Timer};
@@ -17,17 +19,25 @@ use crate::capture::{
     CaptureError, CaptureTimings, DisplayInfo, Frame, LogicalPoint, LogicalRect, PixelRect,
     display_at,
 };
-use crate::config;
-use crate::hotkey::{HotkeyAction, parse_bindings};
+use crate::config::{self, Config};
+use crate::console::{
+    self, ConsolePage, DiagnosticsInfo, ModelStatus, OnboardingContext, OnboardingStep,
+    diagnostics_text, onboarding_view,
+};
+use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
 use crate::output;
 use crate::overlay::state::{OverlayInput, OverlayKey, OverlayOutcome, OverlayState};
 use crate::overlay::visual::{OverlayVisual, VisualRect, project_with_action};
 use crate::pipeline::{OcrJob, OcrReady, OcrTimings, OcrWorker, PipelineError, default_model_dir};
-use crate::platform;
 use crate::platform::geometry::logical_to_pixel;
+use crate::platform::hotkey_capture::Session as HotkeyCaptureSession;
 use crate::platform::hotkeys::{HotkeyActionMap, RegisteredHotkeys};
+use crate::platform::instance::{self, InstanceCommand};
+use crate::platform::tray::{TrayAction, TrayIcon};
+use crate::platform::{self, autostart};
 use crate::ui::{
-    InputKey, Overlay, PermissionDialog, StatusHud, StatusKind, TranslateWindow, UiRect,
+    ConsoleWindow, InputKey, Overlay, PermissionDialog, StatusHud, StatusKind, TranslateWindow,
+    UiRect,
 };
 
 use capture_service::CaptureService;
@@ -45,6 +55,9 @@ const DIALOG_HEIGHT: f32 = 292.0;
 const TRANSLATE_WIDTH: f32 = 560.0;
 const TRANSLATE_HEIGHT: f32 = 420.0;
 const TRANSLATE_PLACEHOLDER: &str = "翻译功能尚未接入";
+const CONSOLE_WIDTH: f32 = 920.0;
+const CONSOLE_HEIGHT: f32 = 620.0;
+const TOAST_HOLD: Duration = Duration::from_millis(3000);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunMode {
@@ -58,33 +71,83 @@ impl RunMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopLaunch {
+    /// 普通启动：按设置决定是否打开控制台。
+    Gui,
+    /// `snapflow console`：强制打开控制台。
+    Console,
+    /// `snapflow run`：无界面常驻。
+    Headless,
+}
+
+struct ResidentOptions {
+    config: Config,
+    config_path: PathBuf,
+    bindings: HotkeyBindings,
+    launch: DesktopLaunch,
+}
+
 pub fn run_capture(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
     run(process_started, RunMode::OneShot, None)
 }
 
 pub fn run_resident(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
-    let path = config::config_path()?;
-    let config = config::load_from(&path)?;
+    launch_desktop(process_started, DesktopLaunch::Headless)
+}
+
+pub fn run_gui(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
+    launch_desktop(process_started, DesktopLaunch::Gui)
+}
+
+pub fn run_console(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
+    launch_desktop(process_started, DesktopLaunch::Console)
+}
+
+fn launch_desktop(
+    process_started: Instant,
+    launch: DesktopLaunch,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    match launch {
+        DesktopLaunch::Headless => {
+            if instance::probe() {
+                return Ok(0);
+            }
+        }
+        DesktopLaunch::Gui | DesktopLaunch::Console => {
+            if instance::send(InstanceCommand::ShowConsole).is_ok() {
+                return Ok(0);
+            }
+        }
+    }
+    let config_path = config::config_path()?;
+    let config = config::load_from(&config_path)?;
     let bindings = parse_bindings(&config.hotkeys)
-        .map_err(|error| format!("invalid hotkeys in {}: {error}", path.display()))?;
-    run(process_started, RunMode::Resident, Some(bindings))
+        .map_err(|error| format!("invalid hotkeys in {}: {error}", config_path.display()))?;
+    run(
+        process_started,
+        RunMode::Resident,
+        Some(ResidentOptions {
+            config,
+            config_path,
+            bindings,
+            launch,
+        }),
+    )
 }
 
 fn run(
     process_started: Instant,
     mode: RunMode,
-    bindings: Option<crate::hotkey::HotkeyBindings>,
+    resident: Option<ResidentOptions>,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     select_backend()?;
     platform::window::prepare_app()?;
-    let registered = match bindings {
-        Some(bindings) => Some(RegisteredHotkeys::register(&bindings)?),
-        None => None,
-    };
     let overlay = Overlay::new().map_err(slint_error)?;
     let permission_dialog = PermissionDialog::new().map_err(slint_error)?;
     let status_hud = StatusHud::new().map_err(slint_error)?;
     let translate_window = TranslateWindow::new().map_err(slint_error)?;
+    let console_window = ConsoleWindow::new().map_err(slint_error)?;
 
     let (event_tx, event_rx) = mpsc::channel();
     let wake_weak = Arc::new(Mutex::new(overlay.as_weak()));
@@ -100,6 +163,54 @@ fn run(
         });
     });
 
+    let (config, config_path, launch, bindings) = match resident {
+        Some(options) => (
+            options.config,
+            options.config_path,
+            options.launch,
+            Some(options.bindings),
+        ),
+        None => (
+            Config::default(),
+            PathBuf::new(),
+            DesktopLaunch::Headless,
+            None,
+        ),
+    };
+
+    let _instance_guard = if mode.is_resident() {
+        match instance::bind_or_probe({
+            let sink = sink.clone();
+            move |command| sink.emit(AppEvent::Instance(command))
+        }) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => {
+                if launch != DesktopLaunch::Headless {
+                    let _ = instance::send(InstanceCommand::ShowConsole);
+                }
+                return Ok(0);
+            }
+            Err(error) => {
+                eprintln!("Warning: single-instance channel unavailable: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let (hotkey_map, registered) = if let Some(bindings) = bindings {
+        let map = Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&bindings)));
+        let hotkey_sink = sink.clone();
+        platform::hotkeys::spawn_event_listener(map.clone(), move |action| {
+            hotkey_sink.emit(AppEvent::Hotkey { action });
+        })?;
+        let registered = RegisteredHotkeys::register(&bindings)?;
+        (Some(map), Some(registered))
+    } else {
+        (None, None)
+    };
+
     let capture_service = CaptureService::spawn(sink.clone())?;
     let ocr_sink = sink.clone();
     let ocr_worker = OcrWorker::spawn(default_model_dir(), move |ready| {
@@ -111,20 +222,27 @@ fn run(
         permission_dialog,
         status_hud,
         translate_window,
+        console_window,
         event_rx,
         sink.clone(),
         capture_service,
         ocr_worker,
         process_started,
         mode,
+        config,
+        config_path,
+        hotkey_map,
+        registered,
     )));
     wire_ui(&app);
 
-    if let Some(bindings) = bindings {
-        let map = HotkeyActionMap::from_bindings(&bindings);
-        platform::hotkeys::spawn_event_listener(map, move |action| {
-            sink.emit(AppEvent::Hotkey { action });
-        })?;
+    if mode.is_resident() {
+        let tray_sink = sink.clone();
+        match TrayIcon::install(move |action| tray_sink.emit(AppEvent::Tray(action))) {
+            Ok(tray) => app.borrow_mut().tray = Some(tray),
+            Err(error) => eprintln!("Warning: system tray unavailable: {error}"),
+        }
+        app.borrow_mut().initialize_desktop(launch);
     } else {
         let begin_app = app.clone();
         Timer::single_shot(Duration::ZERO, move || {
@@ -132,7 +250,6 @@ fn run(
         });
     }
     let loop_result = slint::run_event_loop_until_quit();
-    drop(registered);
     let exit_code = app.borrow().exit_code;
     loop_result.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
     Ok(exit_code)
@@ -294,6 +411,7 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
         }
     });
     app.borrow().translate_window.on_drag_window({
+        let weak = weak.clone();
         move || {
             if let Some(app) = weak.upgrade() {
                 let app = app.borrow();
@@ -302,6 +420,206 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
                 {
                     eprintln!("Failed to drag translation window: {error}");
                 }
+            }
+        }
+    });
+
+    app.borrow().console_window.on_drag_window({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                let app = app.borrow();
+                if let Err(error) = platform::window::begin_window_drag(app.console_window.window())
+                {
+                    eprintln!("Failed to drag console window: {error}");
+                }
+            }
+        }
+    });
+    app.borrow().console_window.on_close_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().close_console();
+            }
+        }
+    });
+    app.borrow().console_window.on_quit_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().quit_app();
+            }
+        }
+    });
+    app.borrow().console_window.on_navigate({
+        let weak = weak.clone();
+        move |page| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().console_navigate(page);
+            }
+        }
+    });
+    app.borrow().console_window.on_onboarding_primary({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().onboarding_primary();
+            }
+        }
+    });
+    app.borrow().console_window.on_onboarding_secondary({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().onboarding_secondary();
+            }
+        }
+    });
+    app.borrow().console_window.on_onboarding_skip({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().onboarding_skip();
+            }
+        }
+    });
+    app.borrow().console_window.on_capture_clipboard({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut()
+                    .console_capture(HotkeyAction::OcrToClipboard);
+            }
+        }
+    });
+    app.borrow().console_window.on_capture_translate({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut()
+                    .console_capture(HotkeyAction::OcrToTranslate);
+            }
+        }
+    });
+    app.borrow().console_window.on_toggle_pause({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().toggle_pause();
+            }
+        }
+    });
+    app.borrow().console_window.on_permission_request({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().console_permission_request();
+            }
+        }
+    });
+    app.borrow().console_window.on_permission_settings({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().console_permission_settings();
+            }
+        }
+    });
+    app.borrow().console_window.on_permission_recheck({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().console_permission_recheck();
+            }
+        }
+    });
+    app.borrow().console_window.on_open_model_folder({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().open_model_folder();
+            }
+        }
+    });
+    app.borrow().console_window.on_open_config_folder({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().open_config_folder();
+            }
+        }
+    });
+    app.borrow().console_window.on_toggle_open_console({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().toggle_open_console_on_launch();
+            }
+        }
+    });
+    app.borrow().console_window.on_toggle_launch_at_login({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().toggle_launch_at_login();
+            }
+        }
+    });
+    app.borrow().console_window.on_edit_hotkey({
+        let weak = weak.clone();
+        move |action| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().begin_hotkey_capture(action);
+            }
+        }
+    });
+    app.borrow().console_window.on_cancel_hotkey_edit({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().cancel_hotkey_capture();
+            }
+        }
+    });
+    app.borrow().console_window.on_hotkey_key({
+        let weak = weak.clone();
+        move |token, alt, ctrl, shift, meta| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut()
+                    .hotkey_key_input(&token, alt, ctrl, shift, meta);
+            }
+        }
+    });
+    app.borrow().console_window.on_reset_hotkeys({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().reset_hotkeys();
+            }
+        }
+    });
+    app.borrow().console_window.on_refresh_checks({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().console_refresh_checks();
+            }
+        }
+    });
+    app.borrow().console_window.on_copy_diagnostics({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().copy_diagnostics();
+            }
+        }
+    });
+    app.borrow().console_window.on_replay_onboarding({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().replay_onboarding();
             }
         }
     });
@@ -353,6 +671,7 @@ struct App {
     permission_dialog: PermissionDialog,
     status_hud: StatusHud,
     translate_window: TranslateWindow,
+    console_window: ConsoleWindow,
     events: mpsc::Receiver<AppEvent>,
     sink: Arc<EventSink>,
     capture_service: CaptureService,
@@ -375,6 +694,27 @@ struct App {
     diag: SessionDiag,
     first_render_at: Arc<Mutex<Option<Instant>>>,
     render_probe_installed: bool,
+    console_visible: bool,
+    console_page: ConsolePage,
+    console_onboarding: Option<OnboardingStep>,
+    onboarding_offered: bool,
+    hotkey_capture: Option<HotkeyAction>,
+    hotkey_capture_session: Option<HotkeyCaptureSession>,
+    hotkey_message: Option<String>,
+    config: Config,
+    config_path: PathBuf,
+    hotkey_map: Option<Arc<RwLock<HotkeyActionMap>>>,
+    registered: Option<RegisteredHotkeys>,
+    hotkeys_paused: bool,
+    permission_granted: bool,
+    permission_requested: bool,
+    model_status: ModelStatus,
+    model_path: PathBuf,
+    last_result: Option<String>,
+    last_error: Option<String>,
+    toast: Option<String>,
+    toast_token: u64,
+    tray: Option<TrayIcon>,
 }
 
 impl App {
@@ -384,19 +724,28 @@ impl App {
         permission_dialog: PermissionDialog,
         status_hud: StatusHud,
         translate_window: TranslateWindow,
+        console_window: ConsoleWindow,
         events: mpsc::Receiver<AppEvent>,
         sink: Arc<EventSink>,
         capture_service: CaptureService,
         ocr_worker: OcrWorker,
         process_started: Instant,
         mode: RunMode,
+        config: Config,
+        config_path: PathBuf,
+        hotkey_map: Option<Arc<RwLock<HotkeyActionMap>>>,
+        registered: Option<RegisteredHotkeys>,
     ) -> Self {
         let first_render_at = Arc::new(Mutex::new(None));
+        let model_path = default_model_dir();
+        let model_status = ModelStatus::inspect(&model_path);
+        let permission_granted = platform::preflight_screen_capture().is_granted();
         let mut app = Self {
             overlay,
             permission_dialog,
             status_hud,
             translate_window,
+            console_window,
             events,
             sink,
             capture_service,
@@ -419,6 +768,27 @@ impl App {
             diag: SessionDiag::default(),
             first_render_at,
             render_probe_installed: false,
+            console_visible: false,
+            console_page: ConsolePage::Overview,
+            console_onboarding: None,
+            onboarding_offered: false,
+            hotkey_capture: None,
+            hotkey_capture_session: None,
+            hotkey_message: None,
+            config,
+            config_path,
+            hotkey_map,
+            registered,
+            hotkeys_paused: false,
+            permission_granted,
+            permission_requested: false,
+            model_status,
+            model_path,
+            last_result: None,
+            last_error: None,
+            toast: None,
+            toast_token: 0,
+            tray: None,
         };
         app.install_render_probe();
         app
@@ -528,6 +898,21 @@ impl App {
                 }
             }
             AppEvent::Hotkey { action } => self.trigger_hotkey(action),
+            AppEvent::Instance(command) => self.handle_instance_command(command),
+            AppEvent::Tray(action) => self.handle_tray_action(action),
+            AppEvent::DismissToast { token } => {
+                if token == self.toast_token && self.toast.is_some() {
+                    self.toast = None;
+                    self.sync_console();
+                }
+            }
+            AppEvent::CapturedKey(key) => {
+                if key.token == "Escape" {
+                    self.cancel_hotkey_capture();
+                } else {
+                    self.hotkey_key_input(&key.token, key.alt, key.ctrl, key.shift, key.meta);
+                }
+            }
         }
     }
 
@@ -570,6 +955,7 @@ impl App {
         }
         self.hide_overlay_without_restore();
         self.hide_translate_without_restore();
+        self.hide_console_without_restore();
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
@@ -905,6 +1291,19 @@ impl App {
                 HotkeyAction::OcrToClipboard => match output::set_text(&text.text) {
                     Ok(()) => {
                         self.diag.clipboard_at = Some(Instant::now());
+                        let elapsed = self
+                            .diag
+                            .confirmed_at
+                            .zip(self.diag.clipboard_at)
+                            .map(|(confirmed, copied)| copied.duration_since(confirmed));
+                        self.last_result = Some(match elapsed {
+                            Some(elapsed) => format!(
+                                "上次结果：已复制 {} 行文字 · 确认到剪贴板 {:.0}ms",
+                                text.lines,
+                                elapsed.as_secs_f64() * 1000.0
+                            ),
+                            None => format!("上次结果：已复制 {} 行文字", text.lines),
+                        });
                         let message = format!("已复制 {} 行文字", text.lines);
                         self.log_diag("done");
                         self.show_status(
@@ -914,8 +1313,13 @@ impl App {
                             SUCCESS_HUD_HOLD,
                             Some(bounds),
                         );
+                        if self.console_onboarding == Some(OnboardingStep::TryIt) {
+                            self.console_onboarding = Some(OnboardingStep::Done);
+                            self.show_console();
+                        }
                     }
                     Err(error) => {
+                        self.last_result = Some(format!("上次结果：写入剪贴板失败：{error}"));
                         self.log_diag("clipboard failed");
                         self.show_status(
                             StatusKind::Error,
@@ -926,9 +1330,16 @@ impl App {
                         );
                     }
                 },
-                HotkeyAction::OcrToTranslate => self.show_translation(&text.text, bounds),
+                HotkeyAction::OcrToTranslate => {
+                    self.last_result = Some(format!(
+                        "上次结果：已识别 {} 行文字并打开翻译窗口",
+                        text.lines
+                    ));
+                    self.show_translation(&text.text, bounds);
+                }
             },
             Ok(None) => {
+                self.last_result = Some("上次结果：未识别到文字".into());
                 self.log_diag("no text");
                 self.show_status(
                     StatusKind::Empty,
@@ -942,16 +1353,13 @@ impl App {
                 self.quit_if_oneshot();
             }
             Err(error) => {
+                let message = format!("识别失败：{error}");
+                self.last_result = Some(format!("上次结果：{message}"));
                 self.log_diag("OCR failed");
-                self.show_status(
-                    StatusKind::Error,
-                    &format!("识别失败：{error}"),
-                    1,
-                    ERROR_HUD_HOLD,
-                    Some(bounds),
-                );
+                self.show_status(StatusKind::Error, &message, 1, ERROR_HUD_HOLD, Some(bounds));
             }
         }
+        self.sync_console();
     }
 
     fn current_display_bounds(&self) -> LogicalRect {
@@ -980,6 +1388,9 @@ impl App {
         bounds: Option<LogicalRect>,
     ) {
         self.exit_code = exit_code;
+        if kind == StatusKind::Error {
+            self.last_error = Some(message.to_string());
+        }
         if self.status_visible {
             let _ = self.status_hud.hide();
             self.status_visible = false;
@@ -1273,6 +1684,673 @@ impl App {
                 self.translate_window.set_has_status(true);
             }
         }
+    }
+
+    fn initialize_desktop(&mut self, launch: DesktopLaunch) {
+        self.refresh_checks();
+        let show = match launch {
+            DesktopLaunch::Console => true,
+            DesktopLaunch::Gui => self.config.general.open_console_on_launch,
+            DesktopLaunch::Headless => false,
+        };
+        if show {
+            self.show_console();
+        } else {
+            self.sync_console();
+        }
+        self.update_tray();
+    }
+
+    fn handle_instance_command(&mut self, command: InstanceCommand) {
+        match command {
+            InstanceCommand::ShowConsole => self.show_console(),
+            InstanceCommand::CaptureClipboard => self.trigger_hotkey(HotkeyAction::OcrToClipboard),
+            InstanceCommand::CaptureTranslate => self.trigger_hotkey(HotkeyAction::OcrToTranslate),
+        }
+    }
+
+    fn handle_tray_action(&mut self, action: TrayAction) {
+        match action {
+            TrayAction::OpenConsole => self.show_console(),
+            TrayAction::CaptureClipboard => self.trigger_hotkey(HotkeyAction::OcrToClipboard),
+            TrayAction::CaptureTranslate => self.trigger_hotkey(HotkeyAction::OcrToTranslate),
+            TrayAction::TogglePause => self.toggle_pause(),
+            TrayAction::Quit => self.quit_app(),
+        }
+    }
+
+    fn quit_app(&mut self) {
+        self.exit_code = 0;
+        let _ = slint::quit_event_loop();
+    }
+
+    fn show_console(&mut self) {
+        if !self.mode.is_resident() {
+            return;
+        }
+        if !self.onboarding_offered {
+            self.onboarding_offered = true;
+            if !self.config.general.onboarding_completed {
+                self.console_onboarding = Some(OnboardingStep::Welcome);
+            }
+        }
+        self.refresh_checks();
+        if !self.console_visible {
+            let bounds = self.current_display_bounds();
+            let (x, y) = dialog_position(bounds, CONSOLE_WIDTH, CONSOLE_HEIGHT);
+            self.console_window
+                .window()
+                .set_size(LogicalSize::new(CONSOLE_WIDTH, CONSOLE_HEIGHT));
+            self.console_window
+                .window()
+                .set_position(LogicalPosition::new(x as f32, y as f32));
+            let weak = self.console_window.as_weak();
+            if let Err(error) = platform::window::queue_console_presentation(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_grab_focus();
+                }
+            }) {
+                let message = format!("无法准备控制台窗口：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+                return;
+            }
+            if let Err(error) = self.console_window.show() {
+                platform::window::cancel_queued_presentation();
+                eprintln!("Failed to show console window: {error}");
+                let message = format!("无法显示控制台：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+                return;
+            }
+            self.console_visible = true;
+        } else {
+            self.sync_console();
+            if let Err(error) = platform::window::focus_window(self.console_window.window()) {
+                eprintln!("Failed to focus console window: {error}");
+            }
+            self.console_window.invoke_grab_focus();
+            return;
+        }
+        self.sync_console();
+    }
+
+    fn close_console(&mut self) {
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        if self.console_visible {
+            let _ = self.console_window.hide();
+            self.console_visible = false;
+        }
+    }
+
+    fn hide_console_without_restore(&mut self) {
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        if self.console_visible {
+            let _ = self.console_window.hide();
+            self.console_visible = false;
+        }
+    }
+
+    fn console_navigate(&mut self, page: i32) {
+        self.console_page = match page {
+            1 => ConsolePage::Settings,
+            2 => ConsolePage::Diagnostics,
+            _ => ConsolePage::Overview,
+        };
+        self.console_onboarding = None;
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        self.toast = None;
+        self.sync_console();
+        self.console_window.invoke_grab_focus();
+    }
+
+    fn sync_console(&self) {
+        let console = &self.console_window;
+        console.set_page(match self.console_page {
+            ConsolePage::Overview => 0,
+            ConsolePage::Settings => 1,
+            ConsolePage::Diagnostics => 2,
+        });
+        console.set_onboarding_active(self.console_onboarding.is_some());
+        if let Some(step) = self.console_onboarding {
+            let view = {
+                let context = OnboardingContext {
+                    permission_granted: self.permission_granted,
+                    permission_requested: self.permission_requested,
+                    model_status: &self.model_status,
+                    model_path: &self.model_path,
+                    clipboard_hotkey: &self.config.hotkeys.ocr_to_clipboard,
+                    translate_hotkey: &self.config.hotkeys.ocr_to_translate,
+                    open_console_on_launch: self.config.general.open_console_on_launch,
+                };
+                onboarding_view(step, &context)
+            };
+            console.set_onboarding_step(step.index() as i32);
+            console.set_onboarding_title(view.title.into());
+            console.set_onboarding_body(view.body.into());
+            console.set_onboarding_primary_label(view.primary_label.into());
+            console.set_onboarding_secondary_label(view.secondary_label.into());
+            console.set_onboarding_has_secondary(view.has_secondary);
+        }
+
+        let permission_dot = if self.permission_granted {
+            slint::Color::from_rgb_u8(61, 122, 94)
+        } else {
+            slint::Color::from_rgb_u8(181, 67, 74)
+        };
+        let permission_status = if self.permission_granted {
+            "已授权，可正常截取屏幕".to_string()
+        } else if self.permission_requested {
+            "尚未生效：请在系统设置中允许后点击「重新检查」".to_string()
+        } else {
+            "未授权：点击「申请权限」或到系统设置允许".to_string()
+        };
+        let model_dot = if self.model_status.is_ready() {
+            slint::Color::from_rgb_u8(61, 122, 94)
+        } else {
+            slint::Color::from_rgb_u8(181, 67, 74)
+        };
+
+        console.set_hotkeys_paused(self.hotkeys_paused);
+        console.set_permission_dot(permission_dot);
+        console.set_permission_status(permission_status.into());
+        console.set_permission_granted(self.permission_granted);
+        console.set_model_dot(model_dot);
+        console.set_model_status(self.model_status.summary().into());
+        console.set_model_path(self.model_path.display().to_string().into());
+        console.set_last_result_text(
+            self.last_result
+                .clone()
+                .unwrap_or_else(|| "尚无记录".into())
+                .into(),
+        );
+        console.set_hotkey_clipboard_text(self.config.hotkeys.ocr_to_clipboard.as_str().into());
+        console.set_hotkey_translate_text(self.config.hotkeys.ocr_to_translate.as_str().into());
+        console.set_hotkey_capturing(match self.hotkey_capture {
+            Some(HotkeyAction::OcrToClipboard) => 1,
+            Some(HotkeyAction::OcrToTranslate) => 2,
+            None => 0,
+        });
+        console.set_hotkey_message(self.hotkey_message.clone().unwrap_or_default().into());
+        console.set_has_hotkey_message(self.hotkey_message.is_some());
+        console.set_open_console_on_launch(self.config.general.open_console_on_launch);
+        console.set_launch_at_login(self.config.general.launch_at_login);
+        console.set_diagnostics_text(self.diagnostics_content().into());
+        console.set_toast_text(self.toast.clone().unwrap_or_default().into());
+        console.set_has_toast(self.toast.is_some());
+    }
+
+    fn refresh_checks(&mut self) {
+        self.permission_granted = platform::preflight_screen_capture().is_granted();
+        self.model_path = default_model_dir();
+        self.model_status = ModelStatus::inspect(&self.model_path);
+        if self.mode.is_resident() {
+            self.config.general.launch_at_login = autostart::is_enabled();
+        }
+    }
+
+    fn console_refresh_checks(&mut self) {
+        self.refresh_checks();
+        self.set_toast("已重新检查权限与模型状态");
+    }
+
+    fn set_toast(&mut self, text: impl Into<String>) {
+        self.toast = Some(text.into());
+        self.toast_token = self.toast_token.wrapping_add(1);
+        let token = self.toast_token;
+        let sink = self.sink.clone();
+        Timer::single_shot(TOAST_HOLD, move || {
+            sink.emit(AppEvent::DismissToast { token });
+        });
+        self.sync_console();
+    }
+
+    fn diagnostics_content(&self) -> String {
+        let hotkeys = format!(
+            "OCR 到剪贴板 {}；OCR 到翻译窗口 {}",
+            self.config.hotkeys.ocr_to_clipboard, self.config.hotkeys.ocr_to_translate
+        );
+        let permission = if self.permission_granted {
+            "已授权"
+        } else if self.permission_requested {
+            "尚未生效"
+        } else {
+            "未授权"
+        };
+        let config_path = self.config_path.display().to_string();
+        let model_path = self.model_path.display().to_string();
+        let model_status = self.model_status.summary();
+        let model_status = model_status.as_str();
+        let os = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+        diagnostics_text(&DiagnosticsInfo {
+            version: env!("CARGO_PKG_VERSION"),
+            os: &os,
+            config_path: &config_path,
+            config_note: "（已加载）",
+            permission,
+            model_path: &model_path,
+            model_status,
+            hotkeys: &hotkeys,
+            hotkeys_paused: self.hotkeys_paused,
+            launch_at_login: self.config.general.launch_at_login,
+            last_error: self.last_error.as_deref(),
+        })
+    }
+
+    fn copy_diagnostics(&mut self) {
+        let text = self.diagnostics_content();
+        match output::set_text(&text) {
+            Ok(()) => self.set_toast("已复制诊断信息"),
+            Err(error) => {
+                let message = format!("复制诊断信息失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn open_folder(&mut self, path: PathBuf, label: &str) {
+        let result = fs::create_dir_all(&path)
+            .map_err(|error| format!("{error}"))
+            .and_then(|()| platform::open_path(&path));
+        match result {
+            Ok(()) => self.set_toast(format!("已打开{label}")),
+            Err(error) => {
+                let message = format!("无法打开{label}：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn open_model_folder(&mut self) {
+        self.refresh_checks();
+        let path = self.model_path.clone();
+        self.open_folder(path, "模型文件夹");
+    }
+
+    fn open_config_folder(&mut self) {
+        let path = self
+            .config_path
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        self.open_folder(path, "配置文件夹");
+    }
+
+    fn console_capture(&mut self, action: HotkeyAction) {
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        self.trigger_hotkey(action);
+    }
+
+    fn toggle_pause(&mut self) {
+        if self.hotkeys_paused {
+            let bindings = match parse_bindings(&self.config.hotkeys) {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    let message = format!("无法恢复热键监听：{error}");
+                    self.last_error = Some(message.clone());
+                    self.set_toast(message);
+                    return;
+                }
+            };
+            match RegisteredHotkeys::register(&bindings) {
+                Ok(registered) => {
+                    self.registered = Some(registered);
+                    self.hotkeys_paused = false;
+                    self.update_tray();
+                    self.set_toast("已恢复热键监听");
+                }
+                Err(error) => {
+                    self.registered = None;
+                    let message = format!("无法恢复热键监听（可能被其他应用占用）：{error}");
+                    self.last_error = Some(message.clone());
+                    self.update_tray();
+                    self.set_toast(message);
+                }
+            }
+        } else {
+            self.registered = None;
+            self.hotkeys_paused = true;
+            self.update_tray();
+            self.set_toast("已暂停热键监听；控制台和托盘按钮仍可使用");
+        }
+    }
+
+    fn update_tray(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_paused(self.hotkeys_paused);
+        }
+    }
+
+    fn save_config(&mut self) -> Result<(), String> {
+        config::save_to(&self.config_path, &self.config).map_err(|error| error.to_string())
+    }
+
+    fn toggle_open_console_on_launch(&mut self) {
+        self.config.general.open_console_on_launch = !self.config.general.open_console_on_launch;
+        let enabled = self.config.general.open_console_on_launch;
+        match self.save_config() {
+            Ok(()) => {
+                if enabled {
+                    self.set_toast("已开启：启动时打开控制台");
+                } else {
+                    self.set_toast("已关闭：启动时只驻留菜单栏图标");
+                }
+            }
+            Err(error) => {
+                let message = format!("保存配置失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn toggle_launch_at_login(&mut self) {
+        let target = !self.config.general.launch_at_login;
+        match autostart::set_enabled(target) {
+            Ok(()) => {
+                self.config.general.launch_at_login = target;
+                match self.save_config() {
+                    Ok(()) => {
+                        if target {
+                            self.set_toast("已开启登录时启动（后台驻留，不弹控制台）");
+                        } else {
+                            self.set_toast("已关闭登录时启动");
+                        }
+                    }
+                    Err(error) => {
+                        let message = format!("已更新登录项，但保存配置失败：{error}");
+                        self.last_error = Some(message.clone());
+                        self.set_toast(message);
+                    }
+                }
+            }
+            Err(error) => {
+                let message = format!("无法更新登录时启动：{error}");
+                self.last_error = Some(message.clone());
+                self.config.general.launch_at_login = autostart::is_enabled();
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn console_permission_request(&mut self) {
+        self.permission_requested = true;
+        let _state = platform::request_screen_capture();
+        self.refresh_checks();
+        if self.permission_granted {
+            self.set_toast("已获得屏幕录制权限");
+        } else {
+            self.set_toast("权限尚未生效，请到系统设置允许后点击重新检查");
+        }
+    }
+
+    fn console_permission_settings(&mut self) {
+        self.permission_requested = true;
+        match platform::window::open_screen_recording_settings() {
+            Ok(()) => self.set_toast("已打开系统设置；允许后请回到这里点击重新检查"),
+            Err(error) => {
+                let message = format!("无法打开系统设置：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn console_permission_recheck(&mut self) {
+        self.refresh_checks();
+        if self.permission_granted {
+            self.set_toast("屏幕录制权限已授予");
+        } else {
+            self.set_toast("权限仍未生效：请确认已在系统设置中允许 SnapFlow");
+        }
+    }
+
+    fn set_onboarding(&mut self, step: Option<OnboardingStep>) {
+        self.console_onboarding = step;
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        self.sync_console();
+        self.console_window.invoke_grab_focus();
+    }
+
+    fn onboarding_primary(&mut self) {
+        match self.console_onboarding {
+            Some(OnboardingStep::Welcome) => {
+                self.refresh_checks();
+                self.set_onboarding(Some(OnboardingStep::Permission));
+            }
+            Some(OnboardingStep::Permission) => {
+                self.refresh_checks();
+                if self.permission_granted {
+                    self.set_onboarding(Some(OnboardingStep::Model));
+                } else if !self.permission_requested {
+                    self.console_permission_request();
+                } else {
+                    self.refresh_checks();
+                    if self.permission_granted {
+                        self.set_onboarding(Some(OnboardingStep::Model));
+                    } else {
+                        self.set_toast("权限仍未生效：请确认已允许 SnapFlow 后重试");
+                    }
+                }
+            }
+            Some(OnboardingStep::Model) => {
+                if self.model_status.is_ready() {
+                    self.set_onboarding(Some(OnboardingStep::Hotkeys));
+                } else {
+                    self.refresh_checks();
+                    if self.model_status.is_ready() {
+                        self.set_toast("模型已就绪");
+                    } else {
+                        self.set_toast("模型仍未就绪：请检查模型目录后重新检查");
+                    }
+                }
+            }
+            Some(OnboardingStep::Hotkeys) => {
+                self.set_onboarding(Some(OnboardingStep::TryIt));
+            }
+            Some(OnboardingStep::TryIt) => {
+                self.trigger_hotkey(HotkeyAction::OcrToClipboard);
+            }
+            Some(OnboardingStep::Done) => {
+                self.complete_onboarding();
+            }
+            None => {}
+        }
+    }
+
+    fn onboarding_secondary(&mut self) {
+        match self.console_onboarding {
+            Some(OnboardingStep::Permission) => self.console_permission_settings(),
+            Some(OnboardingStep::Model) => self.open_model_folder(),
+            Some(OnboardingStep::Hotkeys) => self.reset_hotkeys(),
+            Some(OnboardingStep::TryIt) => self.set_onboarding(Some(OnboardingStep::Done)),
+            _ => {}
+        }
+    }
+
+    fn onboarding_skip(&mut self) {
+        self.config.general.onboarding_completed = true;
+        self.console_onboarding = None;
+        match self.save_config() {
+            Ok(()) => self.set_toast("已跳过引导，可在诊断页重新运行"),
+            Err(error) => {
+                let message = format!("已关闭引导，但保存配置失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn complete_onboarding(&mut self) {
+        self.config.general.onboarding_completed = true;
+        self.console_onboarding = None;
+        match self.save_config() {
+            Ok(()) => self.set_toast("设置已完成"),
+            Err(error) => {
+                let message = format!("设置已完成，但保存配置失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn replay_onboarding(&mut self) {
+        self.config.general.onboarding_completed = false;
+        if let Err(error) = self.save_config() {
+            let message = format!("保存配置失败：{error}");
+            self.last_error = Some(message);
+        }
+        self.onboarding_offered = true;
+        self.console_onboarding = Some(OnboardingStep::Welcome);
+        self.console_page = ConsolePage::Overview;
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        self.toast = None;
+        self.refresh_checks();
+        self.sync_console();
+        self.console_window.invoke_grab_focus();
+    }
+
+    fn begin_hotkey_capture(&mut self, action: i32) {
+        let action = match action {
+            1 => Some(HotkeyAction::OcrToClipboard),
+            2 => Some(HotkeyAction::OcrToTranslate),
+            _ => None,
+        };
+        self.hotkey_capture = action;
+        self.hotkey_capture_session = None;
+        if action.is_some() {
+            let sink = self.sink.clone();
+            self.hotkey_capture_session = platform::hotkey_capture::start(move |key| {
+                sink.emit(AppEvent::CapturedKey(key));
+            });
+        }
+        self.hotkey_message = None;
+        self.toast = None;
+        self.sync_console();
+        self.console_window.invoke_grab_focus();
+    }
+
+    fn cancel_hotkey_capture(&mut self) {
+        if self.hotkey_capture.take().is_some() {
+            self.hotkey_message = None;
+            self.sync_console();
+        }
+        self.hotkey_capture_session = None;
+        self.console_window.invoke_grab_focus();
+    }
+
+    fn hotkey_key_input(&mut self, token: &str, alt: bool, ctrl: bool, shift: bool, meta: bool) {
+        let Some(action) = self.hotkey_capture else {
+            return;
+        };
+        let chord = match console::chord_from_key_event(
+            token,
+            alt,
+            ctrl,
+            shift,
+            meta,
+            cfg!(target_os = "macos"),
+        ) {
+            Ok(chord) => chord,
+            Err(error) => {
+                self.hotkey_message = Some(error.to_string());
+                self.sync_console();
+                return;
+            }
+        };
+        let unchanged = match action {
+            HotkeyAction::OcrToClipboard => {
+                self.config.hotkeys.ocr_to_clipboard == chord.to_string()
+            }
+            HotkeyAction::OcrToTranslate => {
+                self.config.hotkeys.ocr_to_translate == chord.to_string()
+            }
+        };
+        if unchanged {
+            self.hotkey_capture = None;
+            self.hotkey_capture_session = None;
+            self.hotkey_message = None;
+            self.sync_console();
+            return;
+        }
+        let mut proposed = self.config.clone();
+        match action {
+            HotkeyAction::OcrToClipboard => proposed.hotkeys.ocr_to_clipboard = chord.to_string(),
+            HotkeyAction::OcrToTranslate => proposed.hotkeys.ocr_to_translate = chord.to_string(),
+        }
+        self.apply_hotkey_config(proposed, "已更新快捷键");
+    }
+
+    fn apply_hotkey_config(&mut self, proposed: Config, success_toast: &str) {
+        let bindings = match parse_bindings(&proposed.hotkeys) {
+            Ok(bindings) => bindings,
+            Err(error) => {
+                let message = format!("快捷键不可用：{error}");
+                self.hotkey_message = Some(message.clone());
+                self.last_error = Some(message);
+                self.sync_console();
+                return;
+            }
+        };
+        if self.mode.is_resident() && !self.hotkeys_paused {
+            drop(self.registered.take());
+            match RegisteredHotkeys::register(&bindings) {
+                Ok(registered) => self.registered = Some(registered),
+                Err(error) => {
+                    if let Ok(old) = parse_bindings(&self.config.hotkeys)
+                        && let Ok(restored) = RegisteredHotkeys::register(&old)
+                    {
+                        self.registered = Some(restored);
+                    }
+                    let message = format!("无法注册快捷键（可能已被占用）：{error}");
+                    self.hotkey_message = Some("该快捷键无法使用，已保留原键位".into());
+                    self.last_error = Some(message);
+                    self.set_toast("快捷键已被占用或无法注册，已保留原键位");
+                    return;
+                }
+            }
+        }
+        if let Some(map) = &self.hotkey_map
+            && let Ok(mut guard) = map.write()
+        {
+            *guard = HotkeyActionMap::from_bindings(&bindings);
+        }
+        self.config = proposed;
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        match self.save_config() {
+            Ok(()) => self.set_toast(success_toast),
+            Err(error) => {
+                let message = format!("快捷键已更新，但保存配置失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn reset_hotkeys(&mut self) {
+        let mut proposed = self.config.clone();
+        proposed.hotkeys.ocr_to_clipboard = config::DEFAULT_OCR_TO_CLIPBOARD.into();
+        proposed.hotkeys.ocr_to_translate = config::DEFAULT_OCR_TO_TRANSLATE.into();
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        self.apply_hotkey_config(proposed, "已恢复默认键位");
     }
 
     fn log_diag(&self, outcome: &str) {

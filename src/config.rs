@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<M-S-s>";
 pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<M-S-t>";
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub general: GeneralConfig,
@@ -23,15 +23,6 @@ pub struct GeneralConfig {
     pub open_console_on_launch: bool,
     pub launch_at_login: bool,
     pub onboarding_completed: bool,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            general: GeneralConfig::default(),
-            hotkeys: HotkeysConfig::default(),
-        }
-    }
 }
 
 impl Default for GeneralConfig {

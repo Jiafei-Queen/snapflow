@@ -13,9 +13,7 @@ use snapflow::app::permission::{self, PENDING_NOTE, PermissionAction, Permission
 use snapflow::app::status;
 use snapflow::overlay::state::{OverlayInput, OverlayState};
 use snapflow::platform::geometry::PixelPoint;
-use snapflow::ui::{
-    ConsoleWindow, Overlay, PermissionDialog, StatusHud, StatusKind, UiRect,
-};
+use snapflow::ui::{ConsoleWindow, Overlay, PermissionDialog, StatusHud, StatusKind, UiRect};
 
 enum PreviewCase {
     Permission {
@@ -71,7 +69,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PreviewCase::Permission {
             stage: PermissionStage::Pending,
             focus: Some(PermissionAction::Recheck),
-            note: Some("已打开系统设置。允许 SnapFlow 后回到这里点击「重新检查」，必要时重新打开应用。权限仍未生效，请确认已允许 SnapFlow。"),
+            note: Some(
+                "已打开系统设置。允许 SnapFlow 后回到这里点击「重新检查」，必要时重新打开应用。权限仍未生效，请确认已允许 SnapFlow。",
+            ),
             file: "permission-long-note.png",
         },
         PreviewCase::Hud {
@@ -217,10 +217,7 @@ fn show_case(
 ) {
     match case {
         PreviewCase::Permission {
-            stage,
-            focus,
-            note,
-            ..
+            stage, focus, note, ..
         } => {
             let view = permission::view(*stage, *focus, *note);
             permission.set_title_text(view.title.as_str().into());
@@ -232,9 +229,7 @@ fn show_case(
             permission.set_has_secondary(view.has_secondary);
             permission.set_cancel_label(view.cancel_label.as_str().into());
             permission.set_focused_action(view.focused_index);
-            permission
-                .window()
-                .set_size(LogicalSize::new(460.0, 292.0));
+            permission.window().set_size(LogicalSize::new(460.0, 292.0));
             permission
                 .window()
                 .set_position(LogicalPosition::new(80.0, 80.0));
@@ -246,7 +241,8 @@ fn show_case(
             hud.set_message(layout.text.as_str().into());
             hud.set_hud_width(layout.width);
             hud.set_hud_height(layout.height);
-            hud.window().set_size(LogicalSize::new(layout.width, layout.height));
+            hud.window()
+                .set_size(LogicalSize::new(layout.width, layout.height));
             hud.window().set_position(LogicalPosition::new(80.0, 80.0));
             let _ = hud.show();
         }
@@ -257,7 +253,11 @@ fn show_case(
                 state.handle(OverlayInput::PointerMove(PixelPoint::new(to.0, to.1)));
                 state.handle(OverlayInput::PointerUp(PixelPoint::new(to.0, to.1)));
             }
-            let visual = snapflow::overlay::project(&state, (width, height), (f64::from(width), f64::from(height)));
+            let visual = snapflow::overlay::project(
+                &state,
+                (width, height),
+                (f64::from(width), f64::from(height)),
+            );
             overlay.set_has_selection(visual.has_selection);
             overlay.set_mask_top(to_ui_rect(visual.mask_top));
             overlay.set_mask_bottom(to_ui_rect(visual.mask_bottom));
@@ -381,7 +381,11 @@ fn synthetic_screen(width: u32, height: u32) -> SharedPixelBuffer<Rgba8Pixel> {
             let (r, g, b) = if (12..72).contains(&y) && (60..560).contains(&x) {
                 // 顶部模拟暖色照片条，检验遮罩是否染偏原色。
                 let t = (x - 60) as f32 / 500.0;
-                ((235.0 - 60.0 * t) as u8, (120.0 - 60.0 * t) as u8, (70.0 + 90.0 * t) as u8)
+                (
+                    (235.0 - 60.0 * t) as u8,
+                    (120.0 - 60.0 * t) as u8,
+                    (70.0 + 90.0 * t) as u8,
+                )
             } else if x < width / 2 {
                 if (80..680).contains(&y) && (60..560).contains(&x) {
                     if (420..480).contains(&y) && (90..230).contains(&x) {

@@ -55,6 +55,20 @@ pub fn queue_dialog_presentation(
 }
 
 #[cfg(target_os = "macos")]
+pub fn queue_console_presentation(
+    on_presented: impl FnOnce() + 'static,
+) -> Result<(), WindowError> {
+    super::macos::window::queue_console_presentation(on_presented)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn queue_console_presentation(
+    _on_presented: impl FnOnce() + 'static,
+) -> Result<(), WindowError> {
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 pub fn queue_hud_presentation() -> Result<(), WindowError> {
     super::macos::window::queue_hud_presentation()
 }
