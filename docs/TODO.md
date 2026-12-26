@@ -12,7 +12,7 @@
 - [x] 控制台“模型”页统一管理 OCR 与翻译模型，并提供翻译目标语言切换。
 - [ ] 远程 OpenAI 兼容翻译后端、密钥管理与回退。
 - [ ] Windows/Linux 托盘、Windows 单实例命名管道与自启注册表。
-- [ ] 图形化菜单栏图标（当前为 `SF` 文本）。
+- [x] 图形化菜单栏图标（`assets/icons/tray/macos` 模板图标）。
 
 ## 截屏与覆盖窗口
 
@@ -26,7 +26,8 @@
 - [x] 全局热键：`snapflow run` 常驻监听、Vim 键位配置（XDG/APPDATA）、OCR 到剪贴板与 OCR 到翻译窗口。
 - [x] 翻译后端（本地 Opus-MT ONNX、中英双向路由）与翻译窗口译文展示（底图修复 + 叠字、卡片回退、选区旁定位）。
 - [x] 统一模型 CLI：`models list/install/uninstall` 同时管理 OCR 与翻译模型，使用 `<type>:<name>:<version>` 模型 id。
-- [ ] macOS 分发：正式 `.app` bundle、签名/公证，让权限归属 SnapFlow 而非宿主终端。
+- [x] macOS `.app` 组装脚本与图标打包（`tools/package/macos.sh`，ad-hoc 签名）。
+- [ ] macOS 正式签名、公证与 dmg 分发，让权限稳定归属 SnapFlow 而非宿主终端。
 - [ ] macOS 多显示器与分数缩放验收；权限卡打开系统设置后的返回路径优化。
 - [ ] KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen`，`.desktop` 权限声明；overlay 先试全屏 toplevel，不可靠则评估 layer-shell；快捷键与端到端闭环。
 - [ ] Linux X11：XShm + XRandR、光标所在显示器、置顶覆盖窗口。

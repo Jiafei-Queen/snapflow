@@ -39,7 +39,7 @@ cargo run --release -- run
 cargo run --release
 ```
 
-`snapflow` 无参数启动会按设置打开控制台（默认打开）；关闭控制台窗口只会隐藏到菜单栏 `SF` 图标，热键继续工作。`snapflow console` 可唤醒已运行实例的控制台，`snapflow run` 保持无界面常驻。控制台包含首次引导、权限与模型检查（OCR 与翻译模型统一在“模型”页管理，并提供翻译目标语言切换）、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
+`snapflow` 无参数启动会按设置打开控制台（默认打开）；关闭控制台窗口只会隐藏到菜单栏图标，热键继续工作。`snapflow console` 可唤醒已运行实例的控制台，`snapflow run` 保持无界面常驻。控制台包含首次引导、权限与模型检查（OCR 与翻译模型统一在“模型”页管理，并提供翻译目标语言切换）、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
 
 `capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
 
@@ -55,7 +55,15 @@ macOS 首次采集需要屏幕录制权限，可显式发起申请：
 cargo run --release -- capture-frame --request-permission
 ```
 
-授权后重新运行采集命令，必要时重启终端或应用。从终端运行时，权限归属于宿主终端；打包为 `.app` 后归属于 SnapFlow 自身。macOS 15+ 在使用 ScreenCaptureKit 直接采集时仍可能显示系统确认或周期性重新确认，无法由应用侧关闭。
+授权后重新运行采集命令，必要时重启终端或应用。从终端运行时，权限归属于宿主终端；以 `SnapFlow.app` 启动后归属于 SnapFlow 自身。macOS 15+ 在使用 ScreenCaptureKit 直接采集时仍可能显示系统确认或周期性重新确认，无法由应用侧关闭。
+
+## 打包（macOS）
+
+```bash
+tools/package/macos.sh
+```
+
+脚本会构建 release 并生成 `dist/SnapFlow.app`（图标、`Info.plist`、ad-hoc 签名）。正式签名与公证步骤见 [macOS 应用打包](docs/distribution/macos.md)。
 
 ## 文档
 
@@ -69,6 +77,8 @@ cargo run --release -- capture-frame --request-permission
 - [翻译配置](docs/config/translate.md)
 - [翻译与译画面板](docs/translate/design.md)
 - [界面设计](docs/ui/design.md)
+- [图标设计](docs/ui/icon.md)
+- [macOS 打包](docs/distribution/macos.md)
 
 ## 测试
 
