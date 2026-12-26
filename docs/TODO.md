@@ -31,7 +31,8 @@
 - [ ] macOS 多显示器与分数缩放验收；权限卡打开系统设置后的返回路径优化。
 - [ ] KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen`，`.desktop` 权限声明；overlay 先试全屏 toplevel，不可靠则评估 layer-shell；快捷键与端到端闭环。
 - [ ] Linux X11：XShm + XRandR、光标所在显示器、置顶覆盖窗口。
-- [ ] Windows：WGC + D3D11 回读、per-monitor DPI、置顶覆盖窗口、排除自身窗口。
+- [ ] Windows 核心闭环：GDI BitBlt 采集、per-monitor DPI、置顶覆盖窗口、自身窗口排除、全局热键（代码已完成，待 Windows 真机验收并记录延迟）。
+- [ ] Windows 后续：单实例命名管道、托盘、注册表自启、热键录制、manifest / 便携 zip 打包。
 - [ ] 其他 Wayland 合成器：ScreenCast 门户 + PipeWire；光标所在显示器与 overlay 方案单独评估。
 - [ ] 记录 KWin / X11 / Windows 的“触发→覆盖窗口可见”“确认→剪贴板文本”延迟基线。
 

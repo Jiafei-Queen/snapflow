@@ -11,7 +11,7 @@ SnapFlow 是桌面截图工具，在完成框选后提供 OCR 与翻译，并允
 | macOS | 14.0 | ScreenCaptureKit（SCScreenshotManager） | CoreML / CPU | 签名并公证的 .app、dmg |
 | Linux Wayland | KWin（首发）；其他合成器后续评估 | KWin 脚本 + ScreenShot2 | CPU / CUDA | AppImage、deb |
 | Linux X11 | 当前主流发行版 | XShm | CPU / CUDA | AppImage、deb |
-| Windows | 10 1809 | Windows.Graphics.Capture | DirectML / CPU | msi、便携版 zip |
+| Windows | 10 2004 | GDI BitBlt（后续可升级 WGC） | CPU（DirectML 待评估） | msi、便携版 zip |
 
 实施顺序为 macOS → KWin Wayland → Linux X11 → Windows。
 
@@ -142,7 +142,7 @@ struct Frame {
 - **macOS（最低 14.0，首先实现）**：使用 ScreenCaptureKit 的 `SCScreenshotManager` 按需取单帧（`objc2` 绑定，不实现 `SCStream` 兜底）。CoreGraphics 枚举显示器并判断光标所在显示器。启动时用 `CGPreflightScreenCaptureAccess` 检查权限；首次申请前在 UI 中说明原因，再调用 `CGRequestScreenCaptureAccess`，授权后可能需重启应用，被拒时给出系统设置入口。macOS 15+ 对直接使用 ScreenCaptureKit 而不经过系统选择器的应用还会显示一次系统确认并周期性重新确认；该提示无法通过 `CGPreflightScreenCaptureAccess` 预知或从应用侧关闭。未打包的 CLI 从终端运行时，TCC 身份属于宿主终端，提示也显示终端名称；正式分发需使用带自身 bundle ID 的 `.app`。
 - **Linux Wayland（KWin 优先）**：不使用门户选择器。通过 `org.kde.kwin.Scripting` 加载一次性 KWin 脚本，读取 `workspace.cursorPos`、`workspace.screenAt(pos)` 与 `workspace.screens` 的 `name` / `geometry` / `devicePixelRatio`，用 `callDBus` 回调本进程导出的对象返回结果，然后卸载脚本；脚本加载设超时并清理临时文件。随后调用 `org.kde.KWin.ScreenShot2.CaptureScreen(output_name, options, pipe)` 抓取该输出，选项含 `include-cursor: false`、`native-resolution: true`；从管道并发读取原始像素，按返回的 QImage 格式转换为 BGRA8。桌面包的 `.desktop` 必须声明 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`；接口被拒或不可用时报告可操作错误，不回退门户选择器。其他 Wayland 合成器后续单独评估（届时走 ScreenCast 门户 + PipeWire，并持久化单次有效的 `restore_token`）。
 - **Linux X11**：XShm 抓取目标显示器矩形，XRandR 枚举输出，`QueryPointer` 判断光标所在显示器；XShm 不可用时退回 `XGetImage`。采集线程使用独立的 X 连接，不跨线程共享。
-- **Windows**：Windows.Graphics.Capture 抓取显示器，D3D11 staging texture 回读；Win32 查询光标所在显示器，声明 per-monitor DPI aware V2；HDR 屏上 WGC 可能返回 FP16，MVP 只请求 SDR BGRA8，否则报不支持的格式。
+- **Windows（最低 10 2004）**：首版用 GDI `BitBlt(SRCCOPY | CAPTUREBLT)` 抓取目标显示器物理矩形到 top-down 32bpp DIB，直接产出 BGRA8（alpha 强制 `0xFF`），不包含光标；GDI 返回 SDR 8-bit 合成画面，HDR、受保护内容与独占全屏不在首版范围，后续可替换为 Windows.Graphics.Capture 后端。Win32 枚举显示器并查询光标所在显示器，声明 per-monitor DPI aware V2；混合 DPI 下按光标所在显示器的 `scale` 换算逻辑坐标。自身窗口用 `WDA_EXCLUDEFROMCAPTURE` 排除出截图，失败回退 `WDA_MONITOR`。细节见 `docs/platform/windows/design.md`。
 
 采集线程独占后端，主线程只收发请求与结果。Wayland 的 D-Bus 等异步调用限制在采集线程或对应平台后端内部，不把异步运行时扩散到调度层。
 
@@ -164,7 +164,7 @@ Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口�
 - 支持拖拽、键盘微调、像素尺寸提示、Esc 取消、Enter 确认；确认后立即隐藏覆盖窗口，再从冻结帧取子视图交给 pipeline。覆盖窗口显示期间再次触发时，关闭旧窗口、递增请求代号并重新采集。
 - 渲染后端使用 Slint 默认的 winit 后端与 GPU 渲染器（FemtoVG 或 Skia），软件渲染只作为 Wayland layer-shell 外壳的备选路径评估。
 - macOS：通过 Slint 的 winit 事件循环 builder 在启动时固定 `Accessory` 策略、禁止自动激活，避免 winit 把未打包进程改回 `Regular` 并抢占前台。`raw-window-handle-06` 取得 `NSWindow` 前，由首次呈现入口拦截 winit 的 `makeKeyAndOrderFront:`，在窗口真正上屏前完成无边框、层级、`canJoinAllSpaces`、`fullScreenAuxiliary` 与目标显示器 frame 配置，再交给 AppKit 显示；不要等 `show()` 后再改属性，否则从其他全屏空间触发会先播放切屏动画。覆盖窗口显示时隐藏系统光标并绘制自绘十字光标（指针位置由 Slint 指针事件更新），隐藏时恢复系统光标。权限卡保持浮动层级但支持拖动（顶部拖动区 + 原生窗口拖动）；HUD 使用 `orderFrontRegardless`、穿透点击、跨所有应用与全屏空间，不激活应用。失焦取消只在窗口真正成为过 key window 后生效，避免呈现阶段的激活过渡被误判为用户切换应用。
-- Windows：声明 per-monitor DPI aware，窗口创建后设置置顶，并隐藏在任务栏/Alt-Tab 中；无边框窗口按 `DisplayInfo.logical_bounds` 定位。
+- Windows：声明 per-monitor DPI aware，窗口几何按目标显示器的 `scale` 换算成物理像素后设置；覆盖窗口呈现在下一轮事件循环完成，用 `SetWindowPos(HWND_TOPMOST)` 置顶、精确对齐显示器物理矩形并加 `WS_EX_TOOLWINDOW` 移出任务栏/Alt-Tab。焦点用 `AttachThreadInput` + `SetForegroundWindow` 取得，失焦由 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 观察；覆盖窗口显示期间不全局隐藏系统光标，继续使用 Slint 自绘十字。HUD 不抢焦点且点击穿透。
 - Linux Wayland（KWin）：winit/Slint 后端不支持 layer-shell。先验证无边框全屏 toplevel 在 KWin 多显示器下能稳定落在目标输出并取得焦点；若不可靠，则用 `smithay-client-toolkit` 创建 `zwlr_layer_shell_v1` 的 `overlay` 层表面，锚定目标输出并设键盘交互 `exclusive`，渲染侧评估用 Slint 软件渲染器把同一份视图/`ViewModel` 画进 `wl_shm` 缓冲。控制器与 `ViewModel` 与平台无关，只有窗口/渲染适配不同。其他合成器后续再评估。
 - Linux X11：无边框置顶窗口按显示器逻辑边界排布；必要时使用 override-redirect（Slint/winit 未必暴露，作为已知风险在 X11 阶段验证）。
 
@@ -364,7 +364,7 @@ ONNX Runtime 通过 `ort` 的 `load-dynamic` 特性在运行时加载动态库�
 |------|--------|----------------|
 | Linux | `libonnxruntime.so` | CPU，可选 CUDA |
 | macOS | `libonnxruntime.dylib` | CPU；可选 CoreML（`--force-gpu`） |
-| Windows | `onnxruntime.dll` | DirectML，回退 CPU |
+| Windows | `onnxruntime.dll` | CPU（DirectML 待评估） |
 
 这样应用发布不绑定特定 ORT 版本，也便于用户使用系统自带的运行时；代价是需要在启动时检查库版本并给出可读的错误信息。
 
@@ -543,7 +543,7 @@ macOS 的 Retina 屏幕与 Windows 的高 DPI 会让实际像素量翻倍，预�
 2. macOS 闭环（已完成基础版本）：ScreenCaptureKit `SCScreenshotManager` 按需采集光标所在显示器，权限检查与提示；冻结帧覆盖窗口（Slint 视图 + `raw-window-handle-06` 调整 `NSWindow`）；走通“触发 → 采集 → 框选 → OCR → 文本进剪贴板”，记录延迟基线。多显示器/分数缩放验收与正式 `.app` 分发留到打包阶段。
 3. KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen` 采集，`.desktop` 权限声明；覆盖窗口先试无边框全屏 toplevel，不可靠则做 layer-shell 外壳；接入快捷键，走通端到端闭环。其他 Wayland 合成器放到可用性阶段之后评估。
 4. Linux X11：XShm + XRandR 按显示器采集与光标所在显示器判断，置顶覆盖窗口，接入快捷键并走通端到端。
-5. Windows：Windows.Graphics.Capture 按显示器采集与 D3D11 回读、per-monitor DPI、置顶覆盖窗口与排除自身窗口，接入快捷键并走通端到端。
+5. Windows（核心闭环代码已完成，待真机验证）：GDI BitBlt 按显示器采集、per-monitor DPI、置顶覆盖窗口与排除自身窗口，接入全局热键并走通端到端。单实例命名管道、托盘、开机自启、热键录制与打包在闭环验证后推进；HDR / 独占全屏需要时再评估 WGC 后端。
 6. 翻译与可用性（进行中）：本地 Opus-MT 翻译、把译文合成回选区截图的翻译窗口已完成；远程翻译、历史、缓存、控制台翻译设置界面与模型下载管理待做。
 7. 扩展与优化：其他 Wayland 合成器、多显示器同时覆盖的评估、常驻采集流 / 预热（仅在延迟实测需要时）、窗口选择、放大镜、Lua 钩子、量化、KV 缓存、执行提供者选择与三平台打包基准。
 

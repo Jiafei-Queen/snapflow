@@ -1,0 +1,116 @@
+# Windows 适配设计
+
+本文描述 Windows 平台当前实现的核心闭环：全局热键触发 → 采集光标所在显示器 → 冻结帧覆盖窗口框选 → OCR → 剪贴板 / 翻译窗口。单实例命名管道、托盘、开机自启、热键录制与安装包属于后续阶段，尚未接入。
+
+## 支持范围
+
+- 最低版本：Windows 10 2004（build 19041），64 位。
+- 屏幕采集：GDI `BitBlt`（`SRCCOPY | CAPTUREBLT`），输出 BGRA8 冻结帧。
+- 坐标：per-monitor DPI aware V2，内部以物理像素为权威坐标。
+- 不在范围内：HDR 精确色彩、受保护内容、独占全屏游戏画面。需要这些能力时再在 `CaptureBackend` 后面补 Windows.Graphics.Capture / DXGI 后端。
+
+最低版本选择 2004 是为了让自身窗口使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`：该值让窗口从采集结果中完全消失，而不是像 `WDA_MONITOR` 那样在截图里留一块黑色矩形。代码仍会在前者失败时回退到 `WDA_MONITOR`，以兼容远程桌面或旧系统。
+
+## 采集后端
+
+实现位于 `src/platform/windows/capture.rs`，遵循 `CaptureBackend` 契约，与 macOS 共用采集线程、请求代号、冻结帧与覆盖窗口代码。
+
+### 显示器与光标
+
+- `EnumDisplayMonitors` + `GetMonitorInfoW` 枚举显示器，`DisplayId` 取 `HMONITOR` 数值，`primary` 取 `MONITORINFOF_PRIMARY`。
+- `scale = GetDpiForMonitor(MDT_EFFECTIVE_DPI) / 96`，失败按 1.0 处理。
+- 进程声明 per-monitor DPI aware V2 后，`rcMonitor`、`GetCursorPos`、`BitBlt` 都使用物理像素。
+- `DisplayInfo.pixel_size` 是物理宽高；`logical_bounds` 是按该显示器 `scale` 缩放后的矩形（`origin / scale`、`size / scale`），延续上层 `logical_bounds + scale` 的模型。混合 DPI 下不存在跨显示器的统一逻辑坐标系，因此 `cursor_position` 先在物理坐标里找到光标所在显示器，再按该显示器的 `scale` 换算成逻辑坐标；`display_at` 才能匹配到同一块屏幕。
+- 纯换算逻辑集中在 `coords.rs`，不直接调用 Win32，可在任意平台单测。
+
+### 帧抓取
+
+每帧独立创建并释放 GDI 资源（屏幕 DC → 内存 DC → top-down 32bpp DIB 段 → `SelectObject` → `BitBlt`），位图、DC 由 RAII 守卫按逆序释放：
+
+1. 源矩形使用显示器物理 `rcMonitor`，虚拟桌面负坐标可直接传给 `BitBlt`。
+2. 先试 `SRCCOPY | CAPTUREBLT` 以包含分层窗口；失败时退回 `SRCCOPY`，仍失败才返回带显示器 ID 与坐标的 `CaptureFailed`。
+3. DIB 使用负高度表示 top-down，内存行序与图像一致；32bpp 的 `stride` 固定为 `width * 4`，满足 `Frame::validate`。
+4. GDI 位图的 alpha 字节未定义，拷贝进 `Frame` 时统一写为 `0xFF`。Slint 显示路径会原样复制 alpha，不强制不透明时覆盖窗口会出现透明黑块。
+5. `BitBlt` 不包含光标；光标由覆盖窗口上的十字与自绘指针呈现。
+
+限制：GDI 拿到的是 DWM 合成的 SDR 8-bit 画面，HDR/宽色域屏幕上可能被色调映射或截断；受 DRM 保护的内容、UAC 安全桌面、锁屏与独占全屏/硬件覆盖层窗口可能为黑或缺失。这些不影响屏幕文字识别主链路；后续若需要，可实现同一 trait 的 WGC / DXGI 后端替换。
+
+### DPI 声明
+
+`ensure_per_monitor_dpi_awareness()` 用 `OnceLock` 只调用一次 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`。覆盖两条入口：
+
+- `platform::window::prepare_app` 在创建任何窗口之前调用；
+- `WindowsCapture::new` 在采集线程或 `capture-frame` CLI 首次使用后端时调用。
+
+后续打包应同时在 exe manifest 中声明 `PerMonitorV2`，作为进程启动阶段的权威来源。
+
+## 窗口与坐标
+
+### 窗口几何
+
+应用层以 `DisplayInfo.logical_bounds` 和 `scale` 计算窗口逻辑位置。`platform::window::set_window_geometry` 统一处理摆放：
+
+- macOS 及其他平台维持逻辑坐标 `set_size` / `set_position`。
+- Windows 将逻辑坐标乘以目标显示器的 `scale`，用 Slint 的 `PhysicalSize` / `PhysicalPosition` 设置窗口。不能依赖 winit 按窗口当前缩放因子换算逻辑坐标，否则在混合 DPI 显示器上会落到错误位置。
+
+覆盖窗口在 `show()` 之后由呈现回调再次用 `SetWindowPos` 精确对齐物理矩形，抵消 winit 在 `WM_DPICHANGED` 时按建议矩形调整带来的偏差。
+
+### 呈现流程
+
+Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，winit 要到下一次事件循环才真正创建 HWND；窗口也必须在事件循环线程上操作。`src/platform/windows/window.rs` 的处理方式：
+
+1. `queue_*_presentation` 保存目标类型、`WindowHandle`（持有窗口适配器引用，窗口创建后可重新查询）、覆盖窗口物理矩形与回调，并记录当前非本进程的前台窗口，避免持有 `slint::Window` 引用。
+2. 零延迟定时器触发 `dispatch_pending`；若此时还拿不到 HWND，每 5ms 重试，最多约 500ms。取得 HWND 后按类型配置并执行回调；超时仍执行回调，让上层走正常报错路径。
+3. `cancel_queued_presentation` 清除待处理项；令牌号确保旧定时器不会误消费新请求。
+
+各窗口配置：
+
+| 窗口 | 样式与行为 |
+|------|------------|
+| 覆盖窗口 | `WS_EX_TOOLWINDOW`（移出任务栏 / Alt-Tab），`SetWindowPos(HWND_TOPMOST)` 置顶并精确覆盖目标显示器物理矩形 |
+| 权限卡、翻译窗 | `WS_EX_TOOLWINDOW`、置顶、排除出截图 |
+| 控制台 | 普通层级、排除出截图 |
+| HUD | `WS_EX_TOOLWINDOW`、`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`（不抢焦点、点击穿透）、置顶、排除出截图 |
+
+覆盖窗口本身不设置截图排除：发起新采集前旧覆盖窗口已关闭。
+
+### 焦点与交互
+
+- `focus_window` 复刻 `windowctl` 的 `foreground()`：`AttachThreadInput` 附加当前前台线程与目标线程 → `BringWindowToTop` → `SetForegroundWindow`，返回前解除附加。直接调用 `SetForegroundWindow` 会被前台锁间歇性拒绝。
+- 失焦取消用 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND, …, WINEVENT_OUTOFCONTEXT)` 监听前台变化：只有在覆盖窗口成为过前台之后，前台切到其他窗口才回调一次。out-of-context 事件投递到安装钩子的 UI 线程，回调保存在线程局部变量中，析构时 `UnhookWinEvent` 并清理。
+- 窗口拖动：`ReleaseCapture` + `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`。
+- 覆盖窗口显示期间不全局隐藏系统光标；Slint 视图继续绘制自绘十字。`restore_cursor` 为空操作，`initial_cursor_position` 由 `GetCursorPos` 与显示器逻辑原点换算。
+- 覆盖窗口与 HUD 展示前记录前台窗口；确认或取消后 `restore_previous_app` 尝试把焦点还给该窗口。
+
+## 入口与权限
+
+- Windows 没有屏幕录制权限，`preflight_screen_capture` / `request_screen_capture` 固定返回 `Granted`，权限卡与系统设置跳转不会触发；`open_screen_recording_settings` 为空操作。
+- `capture-frame` 的 `--list` 与 `--output` 可直接用于验证采集与坐标。
+- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘、单实例命名管道、注册表自启与热键录制仍待实现，当前通过 `snapflow run` 常驻并监听热键触发核心闭环。
+
+## 真机验证清单
+
+编译检查（macOS 主机）：
+
+```sh
+cargo check --target x86_64-pc-windows-msvc
+# 或本机装有 MinGW 时跳过 ORT 下载做完整类型检查
+ORT_SKIP_DOWNLOAD=1 cargo check --target x86_64-pc-windows-gnu
+```
+
+Windows 真机（按验收项逐条确认）：
+
+1. `cargo run -- capture-frame --list`：各显示器物理/逻辑尺寸、缩放比例、主屏标记正确；负坐标副屏正确；100% / 125% / 150% 混合缩放。
+2. `cargo run -- capture-frame --output shot.png`：PNG 尺寸等于显示器物理分辨率，颜色正确、无透明像素、无光标；在覆盖窗口、HUD、结果窗打开时采集，自身窗口不出现在截图中（`WDA_EXCLUDEFROMCAPTURE` 对 GDI `BitBlt` 是否生效）。
+3. `SNAPFLOW_DIAG=1 cargo run -- run`：热键触发的覆盖窗口精确盖满光标所在显示器，盖住任务栏，不出现在任务栏 / Alt-Tab；Esc 取消、拖拽框选、方向键微调、Enter 确认；确认后 OCR 文本进入剪贴板、HUD 出现后焦点回到原窗口。
+4. 在混合 DPI 显示器间移动光标分别触发，验证覆盖窗口、HUD、翻译窗位置与选区像素映射。
+5. 覆盖窗口显示时点击其他窗口应触发失焦取消。
+6. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
+
+## 后续阶段
+
+- 单实例命名管道（`platform/instance.rs`）：让 CLI 命令转发给常驻实例。
+- 托盘（`tray-icon` 或 `Shell_NotifyIcon`）、注册表自启、热键录制（低级键盘钩子或界面录制）。
+- exe manifest（PerMonitorV2、图标、版本信息）与便携 zip 打包，携带 `onnxruntime.dll`。
+- CPU / DirectML 执行提供者评估与延迟基线。
+- 仅在真实需求出现时评估 WGC / DXGI 采集后端，替换 HDR、独占全屏等受限场景。

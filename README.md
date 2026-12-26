@@ -2,7 +2,7 @@
 
 SnapFlow 是桌面截图工具，在框选后提供本机 OCR 与翻译，并允许用 Lua 脚本调整处理流程。
 
-当前仓库已实现 OCR 子系统、macOS 截屏后端（ScreenCaptureKit `SCScreenshotManager`，macOS 14+）、macOS 的冻结帧框选、OCR 到剪贴板闭环，以及本地英中互译与把译文合成回选区截图的翻译窗口。
+当前仓库已实现 OCR 子系统、macOS 截屏后端（ScreenCaptureKit `SCScreenshotManager`，macOS 14+）、Windows 截屏后端（GDI BitBlt，Windows 10 2004+，核心闭环待真机验收）、冻结帧框选、OCR 到剪贴板闭环，以及本地英中互译与把译文合成回选区截图的翻译窗口。
 
 ## 快速开始
 
@@ -19,13 +19,13 @@ cargo run --release -- ocr screenshot.png --json
 # 4. 查看各阶段耗时
 cargo run --release -- bench-ocr screenshot.png --rounds 5
 
-# 5. 查看显示器与光标位置（macOS）
+# 5. 查看显示器与光标位置（macOS / Windows）
 cargo run --release -- capture-frame --list
 
-# 6. 采集光标所在显示器并保存 PNG（macOS）
+# 6. 采集光标所在显示器并保存 PNG（macOS / Windows）
 cargo run --release -- capture-frame --output /tmp/snapflow-frame.png
 
-# 7. 框选屏幕文字并复制到剪贴板（macOS）
+# 7. 框选屏幕文字并复制到剪贴板（macOS / Windows）
 cargo run --release -- capture
 
 # 8. 下载本地翻译模型（英→中 / 中→英）
@@ -79,6 +79,7 @@ tools/package/macos.sh
 - [界面设计](docs/ui/design.md)
 - [图标设计](docs/ui/icon.md)
 - [macOS 打包](docs/distribution/macos.md)
+- [Windows 适配设计](docs/platform/windows/design.md)
 
 ## 测试
 
