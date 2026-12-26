@@ -5,18 +5,46 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<M-S-s>";
 pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<M-S-t>";
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub general: GeneralConfig,
     pub hotkeys: HotkeysConfig,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GeneralConfig {
+    pub open_console_on_launch: bool,
+    pub launch_at_login: bool,
+    pub onboarding_completed: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            general: GeneralConfig::default(),
+            hotkeys: HotkeysConfig::default(),
+        }
+    }
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            open_console_on_launch: true,
+            launch_at_login: false,
+            onboarding_completed: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct HotkeysConfig {
     pub ocr_to_clipboard: String,
@@ -47,6 +75,14 @@ pub enum ConfigError {
         path: PathBuf,
         #[source]
         source: toml::de::Error,
+    },
+    #[error("failed to serialize config: {0}")]
+    Serialize(#[from] toml::ser::Error),
+    #[error("failed to write config {}: {source}", path.display())]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
     },
 }
 
@@ -107,6 +143,32 @@ pub fn load_from(path: &Path) -> Result<Config, ConfigError> {
             source,
         }),
     }
+}
+
+pub fn save(config: &Config) -> Result<PathBuf, ConfigError> {
+    let path = config_path()?;
+    save_to(&path, config)?;
+    Ok(path)
+}
+
+pub fn save_to(path: &Path, config: &Config) -> Result<(), ConfigError> {
+    let text = toml::to_string_pretty(config)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    let temp = path.with_extension("toml.tmp");
+    fs::write(&temp, text).map_err(|source| ConfigError::Write {
+        path: temp.clone(),
+        source,
+    })?;
+    fs::rename(&temp, path).map_err(|source| ConfigError::Write {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -180,6 +242,45 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(config.hotkeys.ocr_to_clipboard, "<C-S-a>");
         assert_eq!(config.hotkeys.ocr_to_translate, DEFAULT_OCR_TO_TRANSLATE);
+    }
+
+    #[test]
+    fn defaults_open_console_and_skip_onboarding_status() {
+        let config = Config::default();
+        assert!(config.general.open_console_on_launch);
+        assert!(!config.general.launch_at_login);
+        assert!(!config.general.onboarding_completed);
+    }
+
+    #[test]
+    fn old_config_without_general_section_uses_defaults() {
+        let path = temp_config_path("old");
+        fs::write(&path, "[hotkeys]\nocr_to_clipboard = \"<C-S-a>\"\n").unwrap();
+        let config = load_from(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(config.general, GeneralConfig::default());
+        assert_eq!(config.hotkeys.ocr_to_clipboard, "<C-S-a>");
+    }
+
+    #[test]
+    fn save_roundtrips_general_and_hotkeys_and_creates_parent() {
+        let dir = temp_config_path("save-dir");
+        let path = dir.join("nested").join("config.toml");
+        let config = Config {
+            general: GeneralConfig {
+                open_console_on_launch: false,
+                launch_at_login: true,
+                onboarding_completed: true,
+            },
+            hotkeys: HotkeysConfig {
+                ocr_to_clipboard: "<C-S-a>".into(),
+                ocr_to_translate: "<M-S-t>".into(),
+            },
+        };
+        save_to(&path, &config).unwrap();
+        assert!(!path.with_extension("toml.tmp").exists());
+        assert_eq!(load_from(&path).unwrap(), config);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
