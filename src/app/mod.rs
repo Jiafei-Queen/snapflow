@@ -828,10 +828,12 @@ impl App {
         let _ = self.overlay.hide();
         self.overlay.set_frame(Image::default());
         platform::window::restore_cursor();
-        platform::window::restore_previous_app();
+        let action = session.action;
+        if action == HotkeyAction::OcrToClipboard {
+            platform::window::restore_previous_app();
+        }
 
         let generation = session.generation;
-        let action = session.action;
         let frame = session.frame.clone();
         let display = session.display.clone();
         let cancel = Arc::new(AtomicBool::new(false));
