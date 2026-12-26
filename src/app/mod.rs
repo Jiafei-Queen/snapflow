@@ -2311,10 +2311,14 @@ impl App {
             match RegisteredHotkeys::register(&bindings) {
                 Ok(registered) => self.registered = Some(registered),
                 Err(error) => {
-                    if let Ok(old) = parse_bindings(&self.config.hotkeys)
-                        && let Ok(restored) = RegisteredHotkeys::register(&old)
-                    {
+                    let restored = parse_bindings(&self.config.hotkeys)
+                        .ok()
+                        .and_then(|old| RegisteredHotkeys::register(&old).ok());
+                    if let Some(restored) = restored {
                         self.registered = Some(restored);
+                    } else {
+                        self.hotkeys_paused = true;
+                        self.update_tray();
                     }
                     let message = format!("无法注册快捷键（可能已被占用）：{error}");
                     self.hotkey_message = Some("该快捷键无法使用，已保留原键位".into());
