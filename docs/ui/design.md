@@ -136,6 +136,8 @@ Slint 只渲染并转发指针、键盘事件；选区状态机、坐标换算�
 - macOS 15+ 对直接使用 ScreenCaptureKit 的应用会显示“绕过系统私有窗口选择器”的确认，并周期性重新确认。该提示无法由应用侧预检或关闭；保留 `SCScreenshotManager` 直接采集就必须接受它。
 - 应用自己的权限说明卡只在预检未授权时出现；不会每次截图都额外显示。
 
+- 关闭控制台窗口只隐藏到后台，热键继续工作；单实例命令通道会对 `config.toml` 的 `[general]` 段（启动打开控制台、登录自启、引导完成标记）读写。详见 [控制台](console.md) 与 [通用设置](../config/general.md)。
+
 ## 诊断与验证
 
 - `SNAPFLOW_DIAG=1 snapflow capture` 在 stderr 输出采集、窗口呈现、OCR 与剪贴板耗时，以及覆盖窗口的 Space / key 状态。

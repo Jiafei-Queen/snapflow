@@ -433,8 +433,9 @@ end
 
 ```toml
 [general]
-history = true
-cache_limit_mb = 200
+open_console_on_launch = true
+launch_at_login = false
+onboarding_completed = false
 
 [hotkeys]
 ocr_to_clipboard = "<M-S-s>"

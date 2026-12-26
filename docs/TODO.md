@@ -1,5 +1,17 @@
 # TODO
 
+## 控制台
+
+- [x] 控制台窗口：概览、设置、诊断与 6 步首次引导；Slint 视图与纯 Rust 状态分离。
+- [x] 单实例命令通道（Unix socket）：`snapflow` / `snapflow console` 唤醒已有实例，`snapflow run` 保持无界面常驻。
+- [x] 菜单栏/托盘图标（macOS `NSStatusItem`）：打开控制台、快捷动作、暂停/恢复热键、退出。
+- [x] 设置：启动打开控制台、登录时启动（macOS LaunchAgent / Linux XDG autostart）、热键录制修改并立即生效。
+- [x] 权限与模型检查、诊断信息复制与脱敏、打开模型/配置文件夹。
+- [ ] 历史记录页与缓存管理（等待 `store`）。
+- [ ] 翻译设置与模型下载（等待翻译后端与模型管理）。
+- [ ] Windows/Linux 托盘、Windows 单实例命名管道与自启注册表。
+- [ ] 图形化菜单栏图标（当前为 `SF` 文本）。
+
 ## 截屏与覆盖窗口
 
 - [x] `capture`：`Frame` / `DisplayInfo` 契约，`Frame::view` 零拷贝子视图，采集线程与请求代号。

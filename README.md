@@ -30,7 +30,12 @@ cargo run --release -- capture
 
 # 8. 常驻监听全局热键：OCR 到剪贴板 / OCR 到翻译窗口
 cargo run --release -- run
+
+# 9. 打开控制台（首次使用会进入引导；默认启动行为可在设置中关闭）
+cargo run --release
 ```
+
+`snapflow` 无参数启动会按设置打开控制台（默认打开）；关闭控制台窗口只会隐藏到菜单栏 `SF` 图标，热键继续工作。`snapflow console` 可唤醒已运行实例的控制台，`snapflow run` 保持无界面常驻。控制台包含首次引导、权限与模型检查、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
 
 `capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
 
@@ -50,6 +55,8 @@ cargo run --release -- capture-frame --request-permission
 
 - [架构设计](docs/architecture.md)
 - [OCR 设计](docs/ocr/design.md)
+- [控制台](docs/ui/console.md)
+- [通用设置](docs/config/general.md)
 - [热键与配置](docs/config/hotkeys.md)
 - [界面设计](docs/ui/design.md)
 

@@ -23,7 +23,7 @@ ocr_to_translate = "<M-S-t>"
 2. Windows 且未设置 `XDG_CONFIG_HOME`：`%APPDATA%\snapflow\config.toml`
 3. 其他情况：`$HOME/.config/snapflow/config.toml`
 
-文件不存在时使用默认键位。TOML 语法错误、未知字段、键位语法错误、两个动作绑定同一个键，或键位被系统/其他应用占用时，`snapflow run` 会报错退出并指出具体字段或键位。修改配置后需要重启 `snapflow run`。
+文件不存在时使用默认键位。TOML 语法错误、未知字段、键位语法错误、两个动作绑定同一个键，或键位被系统/其他应用占用时，`snapflow run` 会报错退出并指出具体字段或键位。也可以在控制台“设置 → 热键”中录制修改，保存后会立即重新注册并写回同一份配置，无需重启。
 
 ## Vim 键位写法
 
