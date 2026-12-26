@@ -54,7 +54,9 @@ impl CaptureWorker {
         thread::Builder::new()
             .name("snapflow-capture".into())
             .spawn(move || worker_loop(backend, request_rx, result_tx))
-            .map_err(|error| CaptureError::Unavailable(format!("无法启动采集线程: {error}")))?;
+            .map_err(|error| {
+                CaptureError::Unavailable(format!("failed to start capture thread: {error}"))
+            })?;
         Ok(Self {
             requests: request_tx,
             results: result_rx,
@@ -67,7 +69,7 @@ impl CaptureWorker {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         self.requests
             .send(WorkerRequest { generation, target })
-            .map_err(|_| CaptureError::Unavailable("采集线程已退出".into()))?;
+            .map_err(|_| CaptureError::Unavailable("capture thread exited".into()))?;
         Ok(generation)
     }
 
@@ -83,10 +85,10 @@ impl CaptureWorker {
         match self.results.recv_timeout(timeout) {
             Ok(result) => Ok(result),
             Err(RecvTimeoutError::Timeout) => Err(CaptureError::CaptureTimeout {
-                stage: "等待采集结果",
+                stage: "waiting for capture result",
             }),
             Err(RecvTimeoutError::Disconnected) => {
-                Err(CaptureError::Unavailable("采集线程已退出".into()))
+                Err(CaptureError::Unavailable("capture thread exited".into()))
             }
         }
     }
@@ -102,7 +104,7 @@ impl CaptureWorker {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(CaptureError::CaptureTimeout {
-                    stage: "等待采集结果",
+                    stage: "waiting for capture result",
                 });
             }
             let result = self.recv_timeout(remaining)?;
@@ -175,7 +177,7 @@ fn capture_once(
 
     if frame.display != info.id {
         return Err(CaptureError::InvalidFrame(format!(
-            "帧来自显示器 {:?}, 期望 {:?}",
+            "frame is from display {:?}, expected {:?}",
             frame.display, info.id
         )));
     }
@@ -205,7 +207,7 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     } else if let Some(message) = payload.downcast_ref::<String>() {
         message.clone()
     } else {
-        "未知 panic".to_string()
+        "unknown panic".to_string()
     }
 }
 

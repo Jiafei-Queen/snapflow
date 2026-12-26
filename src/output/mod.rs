@@ -2,9 +2,9 @@
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClipboardError {
-    #[error("无法访问剪贴板: {0}")]
+    #[error("cannot access clipboard: {0}")]
     Access(String),
-    #[error("写入剪贴板失败: {0}")]
+    #[error("failed to write to clipboard: {0}")]
     Write(String),
 }
 

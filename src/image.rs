@@ -37,19 +37,19 @@ impl<'a> ImageRef<'a> {
     /// 校验缓冲区与尺寸是否自洽。
     pub fn validate(&self) -> Result<(), String> {
         if self.width == 0 || self.height == 0 {
-            return Err("图像宽高不能为 0".to_string());
+            return Err("image width and height must be non-zero".to_string());
         }
         let min_stride = self.width as usize * 4;
         if self.stride < min_stride {
             return Err(format!(
-                "stride 过小: {0} < {min_stride}, 每像素需 4 字节",
+                "stride too small: {0} < {min_stride}, 4 bytes per pixel required",
                 self.stride
             ));
         }
         let needed = (self.height as usize - 1) * self.stride + min_stride;
         if self.data.len() < needed {
             return Err(format!(
-                "图像缓冲区不完整: 需要 {needed} 字节, 实际 {}",
+                "incomplete image buffer: need {needed} bytes, got {}",
                 self.data.len()
             ));
         }

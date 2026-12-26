@@ -220,7 +220,7 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
                 if let Err(error) =
                     platform::window::begin_window_drag(app.permission_dialog.window())
                 {
-                    eprintln!("拖动权限窗口失败: {error}");
+                    eprintln!("Failed to drag permission window: {error}");
                 }
             }
         }
@@ -484,7 +484,7 @@ impl App {
                 self.show_permission(PermissionStage::Pending, Some(RESTART_REQUIRED_NOTE));
             }
             Err(error) => {
-                self.log_diag("采集失败");
+                self.log_diag("capture failed");
                 self.show_status(
                     StatusKind::Error,
                     &format!("采集失败：{error}"),
@@ -552,7 +552,7 @@ impl App {
 
     fn fail_and_finish(&mut self, message: &str) {
         self.hide_overlay_without_restore();
-        self.log_diag("失败");
+        self.log_diag("failed");
         self.show_status(StatusKind::Error, message, 1, ERROR_HUD_HOLD, None);
     }
 
@@ -717,7 +717,7 @@ impl App {
         });
         if let Err(error) = self.ocr_worker.submit(job) {
             self.awaiting_ocr = None;
-            self.log_diag("失败");
+            self.log_diag("failed");
             self.show_status(
                 StatusKind::Error,
                 &format!("无法提交识别任务：{error}"),
@@ -740,7 +740,7 @@ impl App {
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
-        self.log_diag("取消");
+        self.log_diag("cancelled");
         platform::window::restore_previous_app();
         self.exit_code = 0;
         let _ = slint::quit_event_loop();
@@ -770,7 +770,7 @@ impl App {
                 Ok(()) => {
                     self.diag.clipboard_at = Some(Instant::now());
                     let message = format!("已复制 {} 行文字", text.lines);
-                    self.log_diag("完成");
+                    self.log_diag("done");
                     self.show_status(
                         StatusKind::Success,
                         &message,
@@ -780,7 +780,7 @@ impl App {
                     );
                 }
                 Err(error) => {
-                    self.log_diag("剪贴板失败");
+                    self.log_diag("clipboard failed");
                     self.show_status(
                         StatusKind::Error,
                         &format!("已识别文字，但写入剪贴板失败：{error}"),
@@ -791,7 +791,7 @@ impl App {
                 }
             },
             Ok(None) => {
-                self.log_diag("无文字");
+                self.log_diag("no text");
                 self.show_status(
                     StatusKind::Empty,
                     "未识别到文字",
@@ -804,7 +804,7 @@ impl App {
                 let _ = slint::quit_event_loop();
             }
             Err(error) => {
-                self.log_diag("识别失败");
+                self.log_diag("OCR failed");
                 self.show_status(
                     StatusKind::Error,
                     &format!("识别失败：{error}"),
@@ -864,13 +864,13 @@ impl App {
             .window()
             .set_position(LogicalPosition::new(x as f32, y as f32));
         if let Err(error) = platform::window::queue_hud_presentation() {
-            eprintln!("准备状态提示失败: {error}");
+            eprintln!("Failed to prepare status HUD: {error}");
             let _ = slint::quit_event_loop();
             return;
         }
         if let Err(error) = self.status_hud.show() {
             platform::window::cancel_queued_presentation();
-            eprintln!("显示状态提示失败: {error}");
+            eprintln!("Failed to show status HUD: {error}");
             let _ = slint::quit_event_loop();
             return;
         }
@@ -909,18 +909,18 @@ impl App {
                     return;
                 };
                 if let Err(error) = platform::window::focus_window(ui.window()) {
-                    eprintln!("激活权限窗口失败: {error}");
+                    eprintln!("Failed to focus permission window: {error}");
                 }
                 ui.invoke_grab_focus();
             }) {
-                eprintln!("准备权限窗口失败: {error}");
+                eprintln!("Failed to prepare permission window: {error}");
                 self.exit_code = 1;
                 let _ = slint::quit_event_loop();
                 return;
             }
             if let Err(error) = self.permission_dialog.show() {
                 platform::window::cancel_queued_presentation();
-                eprintln!("显示权限说明失败: {error}");
+                eprintln!("Failed to show permission dialog: {error}");
                 self.exit_code = 1;
                 let _ = slint::quit_event_loop();
                 return;
@@ -1047,11 +1047,11 @@ impl App {
         let diag = &self.diag;
         let triggered = diag.triggered_at;
         let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
-        eprintln!("[diag] 结果: {outcome}");
+        eprintln!("[diag] outcome: {outcome}");
         if let Some(triggered) = triggered {
             if let Some(prepared) = diag.prepared_at {
                 eprintln!(
-                    "[diag] 触发→采集就绪 {:.1}ms（采集 {:.1}ms，BGRA→RGBA {:.1}ms）",
+                    "[diag] trigger→capture ready {:.1}ms (capture {:.1}ms, BGRA→RGBA {:.1}ms)",
                     ms(prepared.duration_since(triggered)),
                     ms(diag.capture.total),
                     ms(diag.swizzle)
@@ -1059,13 +1059,13 @@ impl App {
             }
             if let Some(shown) = diag.window_shown_at {
                 eprintln!(
-                    "[diag] 触发→窗口显示 {:.1}ms",
+                    "[diag] trigger→window shown {:.1}ms",
                     ms(shown.duration_since(triggered))
                 );
             }
             if let Some(first_render) = diag.first_render_at {
                 eprintln!(
-                    "[diag] 触发→首帧呈现 {:.1}ms，进程启动→首帧呈现 {:.1}ms",
+                    "[diag] trigger→first frame presented {:.1}ms, process start→first frame presented {:.1}ms",
                     ms(first_render.duration_since(triggered)),
                     ms(first_render.duration_since(self.process_started))
                 );
@@ -1074,7 +1074,7 @@ impl App {
         if let Some(confirmed) = diag.confirmed_at {
             if let Some(ocr_ready) = diag.ocr_ready_at {
                 eprintln!(
-                    "[diag] 确认→OCR 完成 {:.1}ms（模型加载 {:.1}ms，推理 {:.1}ms）",
+                    "[diag] confirm→OCR complete {:.1}ms (model load {:.1}ms, inference {:.1}ms)",
                     ms(ocr_ready.duration_since(confirmed)),
                     ms(diag.ocr.model_load),
                     ms(diag.ocr.ocr)
@@ -1082,7 +1082,7 @@ impl App {
             }
             if let Some(clipboard) = diag.clipboard_at {
                 eprintln!(
-                    "[diag] 确认→剪贴板 {:.1}ms",
+                    "[diag] confirm→clipboard {:.1}ms",
                     ms(clipboard.duration_since(confirmed))
                 );
             }

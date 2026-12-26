@@ -49,19 +49,19 @@ fn enumerate_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
     let error = unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) };
     if error != CGError::Success {
         return Err(CaptureError::Unavailable(format!(
-            "枚举显示器失败: CGError {}",
+            "failed to enumerate displays: CGError {}",
             error.0
         )));
     }
     if count == 0 {
-        return Err(CaptureError::Unavailable("没有可用显示器".into()));
+        return Err(CaptureError::Unavailable("no displays available".into()));
     }
 
     let mut ids = vec![0 as CGDirectDisplayID; count as usize];
     let error = unsafe { CGGetActiveDisplayList(count, ids.as_mut_ptr(), &mut count) };
     if error != CGError::Success {
         return Err(CaptureError::Unavailable(format!(
-            "读取显示器列表失败: CGError {}",
+            "failed to read display list: CGError {}",
             error.0
         )));
     }
@@ -76,7 +76,7 @@ fn enumerate_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
             return Err(CaptureError::CaptureFailed {
                 display: display_id,
                 message: format!(
-                    "显示器逻辑尺寸无效: {}×{}",
+                    "invalid display logical size: {}×{}",
                     bounds.size.width, bounds.size.height
                 ),
             });
@@ -102,31 +102,31 @@ fn display_pixel_size(id: CGDirectDisplayID) -> Result<(u32, u32), CaptureError>
     let display = DisplayId(u64::from(id));
     let mode = CGDisplayCopyDisplayMode(id).ok_or_else(|| CaptureError::CaptureFailed {
         display,
-        message: "无法读取当前显示模式".into(),
+        message: "failed to read current display mode".into(),
     })?;
     let mode: &CGDisplayMode = &mode;
     let width = CGDisplayMode::pixel_width(Some(mode));
     let height = CGDisplayMode::pixel_height(Some(mode));
     let width = u32::try_from(width).map_err(|_| CaptureError::CaptureFailed {
         display,
-        message: format!("显示模式像素宽度过大: {width}"),
+        message: format!("display mode pixel width too large: {width}"),
     })?;
     let height = u32::try_from(height).map_err(|_| CaptureError::CaptureFailed {
         display,
-        message: format!("显示模式像素高度过大: {height}"),
+        message: format!("display mode pixel height too large: {height}"),
     })?;
     if width == 0 || height == 0 {
         return Err(CaptureError::CaptureFailed {
             display,
-            message: format!("显示模式像素尺寸无效: {width}×{height}"),
+            message: format!("invalid display mode pixel size: {width}×{height}"),
         });
     }
     Ok((width, height))
 }
 
 fn cursor_position() -> Result<LogicalPoint, CaptureError> {
-    let event =
-        CGEvent::new(None).ok_or_else(|| CaptureError::Unavailable("无法读取光标位置".into()))?;
+    let event = CGEvent::new(None)
+        .ok_or_else(|| CaptureError::Unavailable("failed to read cursor position".into()))?;
     let event: &CGEvent = &event;
     let point = CGEvent::location(Some(event));
     Ok(LogicalPoint::new(point.x, point.y))
@@ -162,7 +162,7 @@ fn capture_display(display: DisplayId) -> Result<Frame, CaptureError> {
             stage: "ScreenCaptureKit",
         }),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(CaptureError::Unavailable(
-            "ScreenCaptureKit 回调通道已关闭".into(),
+            "ScreenCaptureKit callback channel closed".into(),
         )),
     }
 }
@@ -180,7 +180,7 @@ fn begin_capture(
     }
     if content.is_null() {
         return Err(CaptureError::ShareableContentFailed(
-            "ScreenCaptureKit 返回空内容".into(),
+            "ScreenCaptureKit returned empty content".into(),
         ));
     }
 
@@ -231,7 +231,7 @@ fn begin_capture(
         } else if image.is_null() {
             Err(CaptureError::CaptureFailed {
                 display,
-                message: "ScreenCaptureKit 返回空图像".into(),
+                message: "ScreenCaptureKit returned empty image".into(),
             })
         } else {
             // SAFETY: `image` 非空，且仅在本次回调内使用。
@@ -284,7 +284,7 @@ fn is_user_declined(error: *mut NSError) -> bool {
 
 fn ns_error_message(error: *mut NSError) -> String {
     if error.is_null() {
-        return "未知错误".into();
+        return "unknown error".into();
     }
     // SAFETY: `error` 非空。
     let error = unsafe { &*error };
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn cursor_position_is_finite() {
-        let point = cursor_position().expect("读取光标位置失败");
+        let point = cursor_position().expect("failed to read cursor position");
         assert!(point.x.is_finite());
         assert!(point.y.is_finite());
     }

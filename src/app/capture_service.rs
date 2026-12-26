@@ -29,14 +29,18 @@ impl CaptureService {
         thread::Builder::new()
             .name("snapflow-capture".into())
             .spawn(move || service_loop(worker, command_rx, sink))
-            .map_err(|error| CaptureError::Unavailable(format!("无法启动采集服务线程: {error}")))?;
+            .map_err(|error| {
+                CaptureError::Unavailable(format!(
+                    "failed to start capture service thread: {error}"
+                ))
+            })?;
         Ok(Self { commands })
     }
 
     pub fn trigger(&self, generation: u64) -> Result<(), CaptureError> {
         self.commands
             .send(Command::Capture(generation))
-            .map_err(|_| CaptureError::Unavailable("采集服务线程已退出".into()))
+            .map_err(|_| CaptureError::Unavailable("capture service thread exited".into()))
     }
 }
 

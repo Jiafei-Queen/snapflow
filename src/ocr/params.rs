@@ -129,36 +129,45 @@ impl OcrParams {
         if det.limit_side_len == 0 || det.max_side_len == 0 || det.align == 0 {
             return Err(invalid(
                 "det",
-                "limit_side_len / max_side_len / align 必须大于 0",
+                "limit_side_len / max_side_len / align must be greater than 0",
             ));
         }
         if det.max_side_len < det.limit_side_len {
-            return Err(invalid("det", "max_side_len 不能小于 limit_side_len"));
+            return Err(invalid(
+                "det",
+                "max_side_len cannot be less than limit_side_len",
+            ));
         }
         if !(0.0..1.0).contains(&det.thresh) || !(0.0..1.0).contains(&det.box_thresh) {
-            return Err(invalid("det", "thresh / box_thresh 必须在 (0, 1) 内"));
+            return Err(invalid("det", "thresh / box_thresh must be in (0, 1)"));
         }
         if det.unclip_ratio <= 0.0 || det.min_size <= 0.0 || det.max_candidates == 0 {
             return Err(invalid(
                 "det",
-                "unclip_ratio / min_size / max_candidates 必须大于 0",
+                "unclip_ratio / min_size / max_candidates must be greater than 0",
             ));
         }
 
         let rec = &self.rec;
         validate_norm("rec", rec.scale, &rec.mean, &rec.std)?;
         if rec.height == 0 || rec.min_width == 0 || rec.batch == 0 {
-            return Err(invalid("rec", "height / min_width / batch 必须大于 0"));
+            return Err(invalid(
+                "rec",
+                "height / min_width / batch must be greater than 0",
+            ));
         }
         if rec.max_width < rec.min_width {
-            return Err(invalid("rec", "max_width 不能小于 min_width"));
+            return Err(invalid("rec", "max_width cannot be less than min_width"));
         }
         if rec.charset.is_empty() {
-            return Err(invalid("rec", "charset 不能为空"));
+            return Err(invalid("rec", "charset cannot be empty"));
         }
 
         if self.cls.is_some() {
-            return Err(invalid("cls", "MVP 不支持方向分类模型"));
+            return Err(invalid(
+                "cls",
+                "MVP does not support orientation classification models",
+            ));
         }
         Ok(())
     }
@@ -178,13 +187,13 @@ fn validate_norm(
     std: &[f32; 3],
 ) -> Result<(), OcrError> {
     if !scale.is_finite() || scale <= 0.0 {
-        return Err(invalid(field, "scale 必须是有限正数"));
+        return Err(invalid(field, "scale must be a finite positive number"));
     }
     for (index, (mean, std)) in mean.iter().zip(std).enumerate() {
         if !mean.is_finite() || !std.is_finite() || *std == 0.0 {
             return Err(OcrError::Manifest {
                 field,
-                detail: format!("mean/std 第 {index} 项无效"),
+                detail: format!("invalid mean/std entry at index {index}"),
             });
         }
     }

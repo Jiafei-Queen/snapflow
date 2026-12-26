@@ -46,7 +46,9 @@ pub fn resize_bgra_to_chw(
 ) -> Result<(), OcrError> {
     src.validate().map_err(OcrError::InvalidImage)?;
     if dst_w == 0 || dst_h == 0 {
-        return Err(OcrError::InvalidImage("目标尺寸不能为 0".to_string()));
+        return Err(OcrError::InvalidImage(
+            "target size must be non-zero".to_string(),
+        ));
     }
 
     let src_w = src.width as usize;
@@ -96,18 +98,24 @@ pub fn resize_bgr_into_chw(
     channel_stride: usize,
 ) -> Result<(), OcrError> {
     if src_w == 0 || src_h == 0 || write_w == 0 || dst_h == 0 || dst_w == 0 {
-        return Err(OcrError::InvalidImage("识别输入尺寸不能为 0".to_string()));
+        return Err(OcrError::InvalidImage(
+            "recognition input size must be non-zero".to_string(),
+        ));
     }
     if write_w > dst_w {
         return Err(OcrError::InvalidImage(format!(
-            "写入宽度 {write_w} 超过批次宽度 {dst_w}"
+            "write width {write_w} exceeds batch width {dst_w}"
         )));
     }
     if src.len() < src_w * src_h * 3 {
-        return Err(OcrError::InvalidImage("裁剪缓冲区不完整".to_string()));
+        return Err(OcrError::InvalidImage(
+            "crop buffer is incomplete".to_string(),
+        ));
     }
     if out.len() < batch_base + 3 * channel_stride {
-        return Err(OcrError::InvalidImage("识别批张量缓冲区过小".to_string()));
+        return Err(OcrError::InvalidImage(
+            "recognition batch tensor buffer is too small".to_string(),
+        ));
     }
 
     let xs = axis_map(src_w, write_w);

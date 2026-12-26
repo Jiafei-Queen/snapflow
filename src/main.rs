@@ -11,7 +11,7 @@ use snapflow::platform;
 fn main() {
     let process_started = Instant::now();
     if let Err(error) = run(process_started) {
-        eprintln!("错误: {error}");
+        eprintln!("Error: {error}");
         std::process::exit(1);
     }
 }
@@ -35,7 +35,7 @@ fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
         "bench-ocr" => cmd_bench(parse_options(rest)?),
         "capture" => cmd_capture(rest, process_started),
         "capture-frame" => cmd_capture_frame(parse_capture_frame_options(rest)?),
-        other => Err(format!("未知命令: {other}，运行 --help 查看用法").into()),
+        other => Err(format!("Unknown command: {other}; run --help for usage").into()),
     }
 }
 
@@ -44,7 +44,7 @@ fn cmd_capture(
     process_started: Instant,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(arg) = args.into_iter().next() {
-        return Err(format!("capture 不接受参数: {arg}").into());
+        return Err(format!("capture does not accept arguments: {arg}").into());
     }
     let code = snapflow::app::run_capture(process_started)?;
     if code != 0 {
@@ -80,32 +80,32 @@ fn parse_options(
             "--json" => options.json = true,
             "--no-verify" => options.no_verify = true,
             "--threads" => {
-                let value = args.next().ok_or("--threads 需要一个数字")?;
+                let value = args.next().ok_or("--threads requires a number")?;
                 let threads: usize = value.parse()?;
                 if threads == 0 {
-                    return Err("--threads 必须大于 0".into());
+                    return Err("--threads must be greater than 0".into());
                 }
                 options.threads = Some(threads);
             }
             "--model" => {
-                let value = args.next().ok_or("--model 需要一个目录参数")?;
+                let value = args.next().ok_or("--model requires a directory argument")?;
                 options.model = PathBuf::from(value);
             }
             "--rounds" => {
-                let value = args.next().ok_or("--rounds 需要一个数字")?;
+                let value = args.next().ok_or("--rounds requires a number")?;
                 options.rounds = value.parse()?;
                 if options.rounds == 0 {
-                    return Err("--rounds 必须大于 0".into());
+                    return Err("--rounds must be greater than 0".into());
                 }
             }
             other if other.starts_with('-') => {
-                return Err(format!("未知参数: {other}").into());
+                return Err(format!("Unknown argument: {other}").into());
             }
             other => options.files.push(PathBuf::from(other)),
         }
     }
     if options.files.is_empty() {
-        return Err("至少需要一个图片路径".into());
+        return Err("At least one image path is required".into());
     }
     Ok(options)
 }
@@ -206,7 +206,7 @@ fn load_image(path: &Path) -> Result<(Vec<u8>, u32, u32), Box<dyn std::error::Er
 
 fn print_text(path: &Path, output: &OcrOutput) {
     eprintln!(
-        "{}: {} 个文本框, pre {:.1}ms / det {:.1}ms / crop {:.1}ms / rec {:.1}ms, {} 批",
+        "{}: {} text boxes, pre {:.1}ms / det {:.1}ms / crop {:.1}ms / rec {:.1}ms, {} batches",
         path.display(),
         output.blocks.len(),
         output.stats.pre_ms,
@@ -277,14 +277,14 @@ fn parse_capture_frame_options(
             "--request-permission" => options.request_permission = true,
             "--list" => options.list = true,
             "--display" => {
-                let value = args.next().ok_or("--display 需要显示器 ID")?;
+                let value = args.next().ok_or("--display requires a display ID")?;
                 options.display = Some(DisplayId(value.parse()?));
             }
             "--output" => {
-                let value = args.next().ok_or("--output 需要一个文件路径")?;
+                let value = args.next().ok_or("--output requires a file path")?;
                 options.output = Some(PathBuf::from(value));
             }
-            other => return Err(format!("未知参数: {other}").into()),
+            other => return Err(format!("Unknown argument: {other}").into()),
         }
     }
     Ok(options)
@@ -297,11 +297,13 @@ fn cmd_capture_frame(options: CaptureFrameOptions) -> Result<(), Box<dyn std::er
 
     if options.request_permission && !platform::preflight_screen_capture().is_granted() {
         eprintln!(
-            "SnapFlow 需要屏幕录制权限才能采集屏幕内容，即将发起系统授权申请。请在系统提示或 系统设置 → 隐私与安全性 → 屏幕录制 中允许 SnapFlow。"
+            "SnapFlow needs Screen Recording permission to capture the screen and will request system authorization. Allow SnapFlow in the system prompt or in System Settings → Privacy & Security → Screen Recording."
         );
         let state = platform::request_screen_capture();
         if !state.is_granted() {
-            eprintln!("授权尚未生效；完成授权后请重新运行命令（必要时重启终端或应用）。");
+            eprintln!(
+                "Permission is not active yet. After granting it, rerun the command (you may need to restart the terminal or app)."
+            );
             return Ok(());
         }
     }
@@ -336,13 +338,13 @@ fn list_displays() -> Result<(), Box<dyn std::error::Error>> {
     let cursor = backend.cursor_position()?;
     let displays = backend.displays()?;
 
-    println!("光标: ({:.1}, {:.1})", cursor.x, cursor.y);
+    println!("Cursor: ({:.1}, {:.1})", cursor.x, cursor.y);
     for display in displays {
         let bounds = display.logical_bounds;
         println!(
-            "显示器 {}{}: 逻辑 ({:.1}, {:.1}) {:.1}×{:.1}, 物理 {}×{}, scale {:.3}",
+            "Display {}{}: logical ({:.1}, {:.1}) {:.1}×{:.1}, physical {}×{}, scale {:.3}",
             display.id.0,
-            if display.primary { "（主）" } else { "" },
+            if display.primary { " (primary)" } else { "" },
             bounds.x,
             bounds.y,
             bounds.width,
@@ -383,31 +385,31 @@ fn print_capture_text(captured: &CapturedFrame, wall: Duration, output: Option<&
     let timings = &captured.timings;
     let bounds = display.logical_bounds;
     println!(
-        "显示器 {}{}",
+        "Display {}{}",
         display.id.0,
-        if display.primary { "（主）" } else { "" }
+        if display.primary { " (primary)" } else { "" }
     );
     println!(
-        "  逻辑范围: ({:.1}, {:.1}) {:.1}×{:.1}",
+        "  Logical bounds: ({:.1}, {:.1}) {:.1}×{:.1}",
         bounds.x, bounds.y, bounds.width, bounds.height
     );
     println!(
-        "  物理尺寸: {}×{}, scale {:.3}",
+        "  Physical size: {}×{}, scale {:.3}",
         display.pixel_size.0, display.pixel_size.1, display.scale
     );
     println!(
-        "帧: {}×{}, stride {}, BGRA8",
+        "Frame: {}×{}, stride {}, BGRA8",
         frame.width, frame.height, frame.stride
     );
     println!(
-        "耗时: 显示器查询 {:.1}ms, 采集 {:.1}ms, 工作线程 {:.1}ms, 命令总计 {:.1}ms",
+        "Timings: display lookup {:.1}ms, capture {:.1}ms, worker {:.1}ms, command total {:.1}ms",
         timings.display_lookup.as_secs_f64() * 1000.0,
         timings.capture.as_secs_f64() * 1000.0,
         timings.total.as_secs_f64() * 1000.0,
         wall.as_secs_f64() * 1000.0
     );
     if let Some(path) = output {
-        println!("已保存: {}", path.display());
+        println!("Saved: {}", path.display());
     }
 }
 
@@ -456,14 +458,14 @@ fn print_help() {
         "\
 SnapFlow
 
-用法:
+Usage:
   snapflow capture
-  snapflow ocr <图片>... [--model <目录>] [--json] [--no-verify] [--threads N]
-  snapflow bench-ocr <图片>... [--model <目录>] [--rounds N] [--no-verify] [--threads N]
+  snapflow ocr <image>... [--model <dir>] [--json] [--no-verify] [--threads N]
+  snapflow bench-ocr <image>... [--model <dir>] [--rounds N] [--no-verify] [--threads N]
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]
   snapflow capture-frame --list
 
-模型目录默认取 SNAPFLOW_MODEL_DIR，否则为 {DEFAULT_MODEL_DIR}。
-用 tools/fetch_ocr_models.py 生成模型目录。"
+The model directory defaults to SNAPFLOW_MODEL_DIR, otherwise {DEFAULT_MODEL_DIR}.
+Use tools/fetch_ocr_models.py to generate the model directory."
     );
 }

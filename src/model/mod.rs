@@ -11,19 +11,19 @@ use sha2::{Digest, Sha256};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("读取模型目录失败: {0}")]
+    #[error("failed to read model directory: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("解析 manifest 失败: {0}")]
+    #[error("failed to parse manifest: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("manifest 缺少文件记录: {0}")]
+    #[error("manifest is missing file entry: {0}")]
     MissingFile(String),
 
-    #[error("模型文件哈希不匹配: {0}")]
+    #[error("model file hash mismatch: {0}")]
     HashMismatch(String),
 
-    #[error("非法的模型文件名: {0}")]
+    #[error("invalid model file name: {0}")]
     InvalidPath(String),
 }
 

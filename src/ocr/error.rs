@@ -2,35 +2,37 @@ use crate::model::ModelError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum OcrError {
-    #[error("读取文件失败: {0}")]
+    #[error("failed to read file: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("模型目录错误: {0}")]
+    #[error("model directory error: {0}")]
     Model(#[from] ModelError),
 
-    #[error("模型加载或推理失败: {0}")]
+    #[error("failed to load model or run inference: {0}")]
     Session(#[from] ort::Error),
 
-    #[error("manifest 字段 {field} 无效: {detail}")]
+    #[error("invalid manifest field {field}: {detail}")]
     Manifest { field: &'static str, detail: String },
 
-    #[error("{what} 形状不符: 期望 {expected}, 实际 {got}")]
+    #[error("{what} shape mismatch: expected {expected}, got {got}")]
     ShapeMismatch {
         what: &'static str,
         expected: String,
         got: String,
     },
 
-    #[error("字典与模型不匹配: 输出 {output_dim} 类, 字典需要 {expected} 类")]
+    #[error(
+        "charset does not match model: output has {output_dim} classes, charset requires {expected} classes"
+    )]
     CharsetMismatch { output_dim: usize, expected: usize },
 
-    #[error("检测输出不是概率图, 最大值 {max}")]
+    #[error("detection output is not a probability map, max value {max}")]
     NotProbabilityMap { max: f32 },
 
-    #[error("图像无效: {0}")]
+    #[error("invalid image: {0}")]
     InvalidImage(String),
 
-    #[error("已取消")]
+    #[error("cancelled")]
     Cancelled,
 }
 

@@ -10,10 +10,10 @@ pub fn swizzle_bgra_to_rgba(frame: &Frame, dst: &mut [u8]) -> Result<(), Capture
     let needed = width
         .checked_mul(height)
         .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| CaptureError::InvalidFrame("RGBA 缓冲区大小溢出".into()))?;
+        .ok_or_else(|| CaptureError::InvalidFrame("RGBA buffer size overflow".into()))?;
     if dst.len() < needed {
         return Err(CaptureError::InvalidFrame(format!(
-            "RGBA 缓冲区过小: 需要 {needed} 字节, 实际 {}",
+            "RGBA buffer too small: need {needed} bytes, got {}",
             dst.len()
         )));
     }

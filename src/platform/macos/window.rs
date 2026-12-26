@@ -54,20 +54,20 @@ fn with_window<R>(
     window: &slint::Window,
     f: impl FnOnce(&NSWindow) -> R,
 ) -> Result<R, WindowError> {
-    let _mtm =
-        MainThreadMarker::new().ok_or_else(|| WindowError::Native("窗口操作不在主线程".into()))?;
+    let _mtm = MainThreadMarker::new()
+        .ok_or_else(|| WindowError::Native("window operation not on main thread".into()))?;
     let handle = window.window_handle();
     let raw = handle
         .window_handle()
         .map_err(|error| WindowError::Handle(error.to_string()))?;
     let RawWindowHandle::AppKit(appkit) = raw.as_raw() else {
-        return Err(WindowError::Handle("不是 AppKit 窗口句柄".into()));
+        return Err(WindowError::Handle("not an AppKit window handle".into()));
     };
     // SAFETY: AppKit 句柄指向有效 NSView，且当前在主线程。
     let view = unsafe { objc2::rc::Retained::retain(appkit.ns_view.as_ptr().cast()) }
-        .ok_or_else(|| WindowError::Handle("NSView 为空".into()))?;
+        .ok_or_else(|| WindowError::Handle("NSView is null".into()))?;
     let ns_window = objc2_app_kit::NSView::window(&view)
-        .ok_or_else(|| WindowError::Native("NSView 尚未挂到 NSWindow".into()))?;
+        .ok_or_else(|| WindowError::Native("NSView is not attached to an NSWindow".into()))?;
     Ok(f(&ns_window))
 }
 
@@ -91,7 +91,7 @@ pub fn prepare_app() -> Result<(), WindowError> {
 
 fn ensure_accessory_policy() -> Result<(), WindowError> {
     let mtm = MainThreadMarker::new()
-        .ok_or_else(|| WindowError::Native("应用初始化不在主线程".into()))?;
+        .ok_or_else(|| WindowError::Native("app initialization not on main thread".into()))?;
     let app = NSApplication::sharedApplication(mtm);
     if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -113,16 +113,19 @@ fn install_presentation_hook() -> Result<(), WindowError> {
         return Ok(());
     }
     let class = AnyClass::get(c"NSWindow")
-        .ok_or_else(|| WindowError::Native("找不到 NSWindow 类".into()))?;
+        .ok_or_else(|| WindowError::Native("NSWindow class not found".into()))?;
     let selector = objc2::sel!(makeKeyAndOrderFront:);
     // SAFETY: 只在 winit 窗口类上拦截首次呈现入口，其他窗口直接转交原实现。
     unsafe {
         let method = objc2::ffi::class_getInstanceMethod(class, selector);
         if method.is_null() {
-            return Err(WindowError::Native("winit 窗口缺少呈现方法".into()));
+            return Err(WindowError::Native(
+                "winit window is missing presentation method".into(),
+            ));
         }
-        let original = objc2::ffi::method_getImplementation(method)
-            .ok_or_else(|| WindowError::Native("无法读取 winit 呈现方法".into()))?;
+        let original = objc2::ffi::method_getImplementation(method).ok_or_else(|| {
+            WindowError::Native("failed to read winit presentation method".into())
+        })?;
         ORIGINAL_MAKE_KEY_AND_ORDER_FRONT
             .store(original as *const () as *mut c_void, Ordering::SeqCst);
         let hook: Imp =
@@ -334,7 +337,9 @@ fn queue_pending(presentation: PendingPresentation) -> Result<(), WindowError> {
     PENDING_PRESENTATION.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_some() {
-            return Err(WindowError::Native("已有待呈现的窗口".into()));
+            return Err(WindowError::Native(
+                "a window presentation is already pending".into(),
+            ));
         }
         *slot = Some(presentation);
         Ok(())
@@ -356,11 +361,11 @@ pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
 }
 
 pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    let mtm =
-        MainThreadMarker::new().ok_or_else(|| WindowError::Native("拖动不在主线程".into()))?;
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| WindowError::Native("drag is not on main thread".into()))?;
     let event = NSApplication::sharedApplication(mtm)
         .currentEvent()
-        .ok_or_else(|| WindowError::Native("没有当前鼠标事件".into()))?;
+        .ok_or_else(|| WindowError::Native("no current mouse event".into()))?;
     with_window(window, |ns_window| {
         ns_window.performWindowDragWithEvent(&event);
     })
@@ -380,7 +385,7 @@ pub fn open_screen_recording_settings() -> Result<(), WindowError> {
     let url = NSURL::URLWithString(&objc2_foundation::NSString::from_str(
         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
     ))
-    .ok_or_else(|| WindowError::Native("无法构造系统设置 URL".into()))?;
+    .ok_or_else(|| WindowError::Native("failed to construct System Settings URL".into()))?;
     NSWorkspace::sharedWorkspace().openURL(&url);
     Ok(())
 }

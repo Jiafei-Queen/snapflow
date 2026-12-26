@@ -40,27 +40,31 @@ pub(super) fn extract_frame(
     let row_bytes = expected.0 as usize * 4;
     if stride < row_bytes {
         return Err(CaptureError::InvalidFrame(format!(
-            "bytesPerRow {stride} 小于行宽 {row_bytes}"
+            "bytesPerRow {stride} is less than row bytes {row_bytes}"
         )));
     }
     let needed = (expected.1 as usize - 1)
         .checked_mul(stride)
         .and_then(|value| value.checked_add(row_bytes))
-        .ok_or_else(|| CaptureError::InvalidFrame("帧大小溢出".into()))?;
+        .ok_or_else(|| CaptureError::InvalidFrame("frame size overflow".into()))?;
 
-    let provider = CGImage::data_provider(Some(image))
-        .ok_or_else(|| CaptureError::UnsupportedPixelFormat("CGImage 没有数据提供者".into()))?;
-    let data = CGDataProvider::data(Some(&provider))
-        .ok_or_else(|| CaptureError::UnsupportedPixelFormat("无法复制 CGImage 像素".into()))?;
+    let provider = CGImage::data_provider(Some(image)).ok_or_else(|| {
+        CaptureError::UnsupportedPixelFormat("CGImage has no data provider".into())
+    })?;
+    let data = CGDataProvider::data(Some(&provider)).ok_or_else(|| {
+        CaptureError::UnsupportedPixelFormat("failed to copy CGImage pixels".into())
+    })?;
     let available = data.length();
     if available < 0 || (available as usize) < needed {
         return Err(CaptureError::InvalidFrame(format!(
-            "CGImage 像素数据不足: 需要 {needed} 字节, 实际 {available}"
+            "insufficient CGImage pixel data: need {needed} bytes, got {available}"
         )));
     }
     let ptr = data.byte_ptr();
     if ptr.is_null() {
-        return Err(CaptureError::InvalidFrame("CGImage 像素指针为空".into()));
+        return Err(CaptureError::InvalidFrame(
+            "CGImage pixel pointer is null".into(),
+        ));
     }
     // SAFETY: `data` 在复制期间保持存活，`available >= needed` 且指针非空。
     let bytes = unsafe { std::slice::from_raw_parts(ptr, needed) };
@@ -97,7 +101,7 @@ fn check_bgra_layout(
         Ok(())
     } else {
         Err(format!(
-            "需要 32bpp/8bpc、32Little、alphaFirst 的 BGRA8 SDR 图像，实际 bpp={bits_per_pixel}, bpc={bits_per_component}, byteOrder=0x{byte_order:x}, alpha={alpha}, pixelFormat=0x{pixel_format:x}"
+            "expected 32bpp/8bpc, 32Little, alphaFirst BGRA8 SDR image, got bpp={bits_per_pixel}, bpc={bits_per_component}, byteOrder=0x{byte_order:x}, alpha={alpha}, pixelFormat=0x{pixel_format:x}"
         ))
     }
 }

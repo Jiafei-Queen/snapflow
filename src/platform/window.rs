@@ -2,11 +2,11 @@
 
 #[derive(Debug, thiserror::Error)]
 pub enum WindowError {
-    #[error("当前平台尚未实现原生窗口管理: {0}")]
+    #[error("native window management is not implemented on this platform: {0}")]
     Unsupported(&'static str),
-    #[error("无法取得原生窗口句柄: {0}")]
+    #[error("failed to get native window handle: {0}")]
     Handle(String),
-    #[error("原生窗口操作失败: {0}")]
+    #[error("native window operation failed: {0}")]
     Native(String),
 }
 

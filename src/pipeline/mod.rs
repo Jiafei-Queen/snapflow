@@ -26,13 +26,13 @@ pub enum PipelineError {
     Ocr(#[from] OcrError),
     #[error("{0}")]
     View(#[from] CaptureError),
-    #[error("OCR 线程已退出")]
+    #[error("OCR thread exited")]
     WorkerExited,
-    #[error("无法启动 OCR 线程: {0}")]
+    #[error("failed to start OCR thread: {0}")]
     Spawn(String),
-    #[error("无法初始化推理环境: {0}")]
+    #[error("failed to initialize inference environment: {0}")]
     Runtime(String),
-    #[error("已取消")]
+    #[error("cancelled")]
     Cancelled,
 }
 

@@ -45,7 +45,7 @@ impl Detector {
         let outputs = self.session.run(ort::inputs![tensor])?;
         let value = match output_name.as_deref() {
             Some(name) => outputs.get(name).ok_or_else(|| OcrError::ShapeMismatch {
-                what: "检测输出",
+                what: "detection output",
                 expected: name.to_string(),
                 got: outputs
                     .iter()
@@ -56,8 +56,8 @@ impl Detector {
             None if outputs.len() != 0 => &outputs[0],
             None => {
                 return Err(OcrError::ShapeMismatch {
-                    what: "检测输出",
-                    expected: "至少一个输出".to_string(),
+                    what: "detection output",
+                    expected: "at least one output".to_string(),
                     got: "0".to_string(),
                 });
             }
@@ -70,7 +70,7 @@ impl Detector {
             [h, w] => (*w as usize, *h as usize),
             _ => {
                 return Err(OcrError::ShapeMismatch {
-                    what: "检测输出",
+                    what: "detection output",
                     expected: "[1,1,H,W]".to_string(),
                     got: format!("{dims:?}"),
                 });
@@ -78,8 +78,8 @@ impl Detector {
         };
         if prob_width == 0 || prob_height == 0 {
             return Err(OcrError::ShapeMismatch {
-                what: "检测输出",
-                expected: "非零宽高".to_string(),
+                what: "detection output",
+                expected: "non-zero width and height".to_string(),
                 got: format!("{dims:?}"),
             });
         }
@@ -112,8 +112,8 @@ fn validate_session(session: &Session) -> Result<(), OcrError> {
         && shape.len() != 4
     {
         return Err(OcrError::ShapeMismatch {
-            what: "检测输入",
-            expected: "4 维".to_string(),
+            what: "detection input",
+            expected: "4 dimensions".to_string(),
             got: format!("{shape}"),
         });
     }
@@ -122,14 +122,14 @@ fn validate_session(session: &Session) -> Result<(), OcrError> {
     {
         if shape.len() != 4 && shape.len() != 3 {
             return Err(OcrError::ShapeMismatch {
-                what: "检测输出",
-                expected: "3 或 4 维".to_string(),
+                what: "detection output",
+                expected: "3 or 4 dimensions".to_string(),
                 got: format!("{shape}"),
             });
         }
         if shape.len() == 4 && shape[1] > 0 && shape[1] != 1 {
             return Err(OcrError::ShapeMismatch {
-                what: "检测输出通道数",
+                what: "detection output channels",
                 expected: "1".to_string(),
                 got: shape[1].to_string(),
             });

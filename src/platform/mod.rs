@@ -35,5 +35,7 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
 
 #[cfg(not(target_os = "macos"))]
 pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError> {
-    Err(CaptureError::Unavailable("当前平台尚未实现截屏后端".into()))
+    Err(CaptureError::Unavailable(
+        "capture backend is not implemented on this platform".into(),
+    ))
 }

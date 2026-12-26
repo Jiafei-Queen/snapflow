@@ -52,12 +52,14 @@ impl CaptureBackend for FakeCapture {
 
         let (width, height) = info.pixel_size;
         if width == 0 || height == 0 {
-            return Err(CaptureError::InvalidFrame("假显示器尺寸为 0".into()));
+            return Err(CaptureError::InvalidFrame(
+                "fake display size is zero".into(),
+            ));
         }
         let stride = width as usize * 4;
         let len = stride
             .checked_mul(height as usize)
-            .ok_or_else(|| CaptureError::InvalidFrame("假帧大小溢出".into()))?;
+            .ok_or_else(|| CaptureError::InvalidFrame("fake frame size overflow".into()))?;
         let mut data = vec![0u8; len];
         for y in 0..height as usize {
             let row = &mut data[y * stride..(y + 1) * stride];

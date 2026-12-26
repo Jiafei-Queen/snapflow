@@ -27,13 +27,13 @@ impl Charset {
         if entries.is_empty() {
             return Err(OcrError::Manifest {
                 field: "charset",
-                detail: "字典为空".to_string(),
+                detail: "charset is empty".to_string(),
             });
         }
         if let Some(index) = entries.iter().position(String::is_empty) {
             return Err(OcrError::Manifest {
                 field: "charset",
-                detail: format!("第 {} 行为空", index + 1),
+                detail: format!("line {} is empty", index + 1),
             });
         }
         Ok(Self { entries })

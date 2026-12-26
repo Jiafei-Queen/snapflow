@@ -110,25 +110,28 @@ impl Frame {
     /// 校验帧尺寸、步长与缓冲区是否自洽。
     pub fn validate(&self) -> Result<(), CaptureError> {
         if self.width == 0 || self.height == 0 {
-            return Err(CaptureError::InvalidFrame("帧宽高不能为 0".into()));
+            return Err(CaptureError::InvalidFrame(
+                "frame width and height must be non-zero".into(),
+            ));
         }
-        let min_stride =
-            self.width
-                .checked_mul(4)
-                .ok_or_else(|| CaptureError::InvalidFrame("帧宽溢出".into()))? as usize;
+        let min_stride = self
+            .width
+            .checked_mul(4)
+            .ok_or_else(|| CaptureError::InvalidFrame("frame width overflow".into()))?
+            as usize;
         if self.stride < min_stride {
             return Err(CaptureError::InvalidFrame(format!(
-                "stride 过小: {} < {min_stride}",
+                "stride too small: {} < {min_stride}",
                 self.stride
             )));
         }
         let needed = (self.height as usize - 1)
             .checked_mul(self.stride)
             .and_then(|value| value.checked_add(min_stride))
-            .ok_or_else(|| CaptureError::InvalidFrame("帧大小溢出".into()))?;
+            .ok_or_else(|| CaptureError::InvalidFrame("frame size overflow".into()))?;
         if self.data.len() < needed {
             return Err(CaptureError::InvalidFrame(format!(
-                "像素缓冲区不完整: 需要 {needed} 字节, 实际 {}",
+                "incomplete pixel buffer: need {needed} bytes, got {}",
                 self.data.len()
             )));
         }
@@ -203,49 +206,49 @@ pub fn display_at(displays: &[DisplayInfo], point: LogicalPoint) -> Option<&Disp
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
     #[error(
-        "未获得屏幕录制权限：请在 系统设置 → 隐私与安全性 → 屏幕录制 中允许 SnapFlow，并可能需要重启应用"
+        "Screen Recording permission not granted: allow SnapFlow in System Settings → Privacy & Security → Screen Recording, then you may need to restart the app"
     )]
     PermissionNotGranted,
 
     #[error(
-        "屏幕录制权限被拒绝：请在 系统设置 → 隐私与安全性 → 屏幕录制 中允许 SnapFlow，并可能需要重启应用"
+        "Screen Recording permission denied: allow SnapFlow in System Settings → Privacy & Security → Screen Recording, then you may need to restart the app"
     )]
     PermissionDenied,
 
-    #[error("找不到显示器: {0:?}")]
+    #[error("display not found: {0:?}")]
     DisplayNotFound(DisplayId),
 
-    #[error("光标不在任何显示器内: ({x:.1}, {y:.1})")]
+    #[error("cursor is not on any display: ({x:.1}, {y:.1})")]
     CursorOutsideDisplays { x: f64, y: f64 },
 
-    #[error("无法获取可共享内容: {0}")]
+    #[error("failed to get shareable content: {0}")]
     ShareableContentFailed(String),
 
-    #[error("采集显示器 {display:?} 失败: {message}")]
+    #[error("failed to capture display {display:?}: {message}")]
     CaptureFailed { display: DisplayId, message: String },
 
-    #[error("采集超时: {stage}")]
+    #[error("capture timed out: {stage}")]
     CaptureTimeout { stage: &'static str },
 
-    #[error("不支持的像素格式: {0}")]
+    #[error("unsupported pixel format: {0}")]
     UnsupportedPixelFormat(String),
 
-    #[error("采集结果尺寸不符: 期望 {expected:?}, 实际 {actual:?}")]
+    #[error("captured size mismatch: expected {expected:?}, got {actual:?}")]
     UnexpectedFrameSize {
         expected: (u32, u32),
         actual: (u32, u32),
     },
 
-    #[error("帧数据无效: {0}")]
+    #[error("invalid frame data: {0}")]
     InvalidFrame(String),
 
-    #[error("选区无效: 帧 {frame:?} 内的选区 {rect:?}")]
+    #[error("invalid region: region {rect:?} in frame {frame:?}")]
     InvalidRegion { frame: (u32, u32), rect: PixelRect },
 
-    #[error("采集后端不可用: {0}")]
+    #[error("capture backend unavailable: {0}")]
     Unavailable(String),
 
-    #[error("采集后端异常退出: {0}")]
+    #[error("capture backend exited unexpectedly: {0}")]
     BackendPanicked(String),
 }
 

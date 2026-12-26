@@ -47,7 +47,7 @@ impl Recognizer {
         let outputs = self.session.run(ort::inputs![tensor])?;
         let value = match output_name.as_deref() {
             Some(name) => outputs.get(name).ok_or_else(|| OcrError::ShapeMismatch {
-                what: "识别输出",
+                what: "recognition output",
                 expected: name.to_string(),
                 got: outputs
                     .iter()
@@ -58,8 +58,8 @@ impl Recognizer {
             None if outputs.len() != 0 => &outputs[0],
             None => {
                 return Err(OcrError::ShapeMismatch {
-                    what: "识别输出",
-                    expected: "至少一个输出".to_string(),
+                    what: "recognition output",
+                    expected: "at least one output".to_string(),
                     got: "0".to_string(),
                 });
             }
@@ -70,7 +70,7 @@ impl Recognizer {
             [n, steps, classes] => (*n as usize, *steps as usize, *classes as usize),
             _ => {
                 return Err(OcrError::ShapeMismatch {
-                    what: "识别输出",
+                    what: "recognition output",
                     expected: "[N,T,C]".to_string(),
                     got: format!("{dims:?}"),
                 });
@@ -78,7 +78,7 @@ impl Recognizer {
         };
         if n != batch {
             return Err(OcrError::ShapeMismatch {
-                what: "识别批大小",
+                what: "recognition batch size",
                 expected: batch.to_string(),
                 got: n.to_string(),
             });
@@ -110,14 +110,14 @@ fn validate_session(
     {
         if shape.len() != 4 {
             return Err(OcrError::ShapeMismatch {
-                what: "识别输入",
-                expected: "4 维".to_string(),
+                what: "recognition input",
+                expected: "4 dimensions".to_string(),
                 got: format!("{shape}"),
             });
         }
         if shape[2] > 0 && shape[2] as u32 != height {
             return Err(OcrError::ShapeMismatch {
-                what: "识别输入高度",
+                what: "recognition input height",
                 expected: height.to_string(),
                 got: shape[2].to_string(),
             });
@@ -129,8 +129,8 @@ fn validate_session(
     {
         if shape.len() != 3 {
             return Err(OcrError::ShapeMismatch {
-                what: "识别输出",
-                expected: "3 维".to_string(),
+                what: "recognition output",
+                expected: "3 dimensions".to_string(),
                 got: format!("{shape}"),
             });
         }
