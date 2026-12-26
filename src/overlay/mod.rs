@@ -5,5 +5,6 @@ pub mod visual;
 
 pub use state::{OverlayInput, OverlayKey, OverlayOutcome, OverlayPhase, OverlayState};
 pub use visual::{
-    HINT_IDLE, HINT_SELECTED, OverlayVisual, ReadoutVisual, VisualRect, project, readout_text,
+    HINT_IDLE, HINT_IDLE_TRANSLATE, HINT_SELECTED, HINT_SELECTED_TRANSLATE, OverlayVisual,
+    ReadoutVisual, VisualRect, project, project_with_action, readout_text,
 };

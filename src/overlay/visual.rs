@@ -1,11 +1,14 @@
 //! 把框选状态投影成 Slint 视图所需的逻辑几何与文案。
 
+use crate::hotkey::HotkeyAction;
 use crate::platform::geometry::pixel_rect_to_logical;
 
 use super::state::{OverlayPhase, OverlayState};
 
 pub const HINT_IDLE: &str = "拖动选择区域 · Esc 取消";
 pub const HINT_SELECTED: &str = "方向键微调 1px · Shift 10px · Enter 复制文字 · Esc 取消";
+pub const HINT_IDLE_TRANSLATE: &str = "拖动选择区域 · 翻译模式 · Esc 取消";
+pub const HINT_SELECTED_TRANSLATE: &str = "方向键微调 1px · Shift 10px · Enter 翻译 · Esc 取消";
 
 const VIEWPORT_MARGIN: f32 = 8.0;
 const READOUT_HEIGHT: f32 = 22.0;
@@ -97,13 +100,22 @@ pub fn project(
     frame_size: (u32, u32),
     window_size: (f64, f64),
 ) -> OverlayVisual {
+    project_with_action(state, frame_size, window_size, HotkeyAction::OcrToClipboard)
+}
+
+pub fn project_with_action(
+    state: &OverlayState,
+    frame_size: (u32, u32),
+    window_size: (f64, f64),
+    action: HotkeyAction,
+) -> OverlayVisual {
     let width = window_size.0.max(0.0) as f32;
     let height = window_size.1.max(0.0) as f32;
     let viewport = (width, height);
 
     let Some(pixel_rect) = state.selection() else {
         let hint = match state.phase() {
-            OverlayPhase::Idle => HINT_IDLE,
+            OverlayPhase::Idle => idle_hint(action),
             OverlayPhase::Dragging | OverlayPhase::Selected => "",
         };
         return OverlayVisual::idle(viewport, state.phase(), hint);
@@ -147,8 +159,8 @@ pub fn project(
 
     let hint = match state.phase() {
         OverlayPhase::Dragging => "",
-        OverlayPhase::Selected => HINT_SELECTED,
-        OverlayPhase::Idle => HINT_IDLE,
+        OverlayPhase::Selected => selected_hint(action),
+        OverlayPhase::Idle => idle_hint(action),
     };
 
     OverlayVisual {
@@ -162,6 +174,20 @@ pub fn project(
         border_outer,
         readout,
         hint: hint.to_string(),
+    }
+}
+
+fn idle_hint(action: HotkeyAction) -> &'static str {
+    match action {
+        HotkeyAction::OcrToClipboard => HINT_IDLE,
+        HotkeyAction::OcrToTranslate => HINT_IDLE_TRANSLATE,
+    }
+}
+
+fn selected_hint(action: HotkeyAction) -> &'static str {
+    match action {
+        HotkeyAction::OcrToClipboard => HINT_SELECTED,
+        HotkeyAction::OcrToTranslate => HINT_SELECTED_TRANSLATE,
     }
 }
 
@@ -330,5 +356,31 @@ mod tests {
         });
         let visual = project(&state, FRAME, WINDOW);
         assert_rect(visual.border_inner, (99.5, 104.0, 52.0, 52.0));
+    }
+}
+
+#[cfg(test)]
+mod translate_hint_tests {
+    use super::*;
+    use crate::overlay::state::OverlayInput;
+    use crate::platform::geometry::PixelPoint;
+
+    const FRAME: (u32, u32) = (2000, 1200);
+    const WINDOW: (f64, f64) = (1000.0, 600.0);
+
+    #[test]
+    fn translate_mode_shows_mode_specific_hints() {
+        let mut state = OverlayState::new(FRAME.0, FRAME.1);
+        let idle = project_with_action(&state, FRAME, WINDOW, HotkeyAction::OcrToTranslate);
+        assert_eq!(idle.hint, HINT_IDLE_TRANSLATE);
+
+        state.handle(OverlayInput::PointerDown(PixelPoint::new(100, 100)));
+        let dragging = project_with_action(&state, FRAME, WINDOW, HotkeyAction::OcrToTranslate);
+        assert_eq!(dragging.hint, "");
+
+        state.handle(OverlayInput::PointerMove(PixelPoint::new(300, 260)));
+        state.handle(OverlayInput::PointerUp(PixelPoint::new(300, 260)));
+        let selected = project_with_action(&state, FRAME, WINDOW, HotkeyAction::OcrToTranslate);
+        assert_eq!(selected.hint, HINT_SELECTED_TRANSLATE);
     }
 }
