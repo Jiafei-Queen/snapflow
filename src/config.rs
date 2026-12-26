@@ -1,0 +1,197 @@
+//! 用户配置文件：路径解析、TOML 加载与默认值。
+
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<M-S-s>";
+pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<M-S-t>";
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub hotkeys: HotkeysConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct HotkeysConfig {
+    pub ocr_to_clipboard: String,
+    pub ocr_to_translate: String,
+}
+
+impl Default for HotkeysConfig {
+    fn default() -> Self {
+        Self {
+            ocr_to_clipboard: DEFAULT_OCR_TO_CLIPBOARD.into(),
+            ocr_to_translate: DEFAULT_OCR_TO_TRANSLATE.into(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot determine config directory: set XDG_CONFIG_HOME, APPDATA, or HOME")]
+    NoConfigDir,
+    #[error("failed to read config {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("invalid config {}: {source}", path.display())]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+}
+
+pub fn config_path() -> Result<PathBuf, ConfigError> {
+    let xdg = env_non_empty("XDG_CONFIG_HOME");
+    let appdata = env_non_empty("APPDATA");
+    let home = env_non_empty("HOME");
+    resolve_config_path(
+        xdg.as_deref(),
+        appdata.as_deref(),
+        home.as_deref(),
+        cfg!(windows),
+    )
+}
+
+fn env_non_empty(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).filter(|value| !value.is_empty())
+}
+
+fn resolve_config_path(
+    xdg_config_home: Option<&OsStr>,
+    appdata: Option<&OsStr>,
+    home: Option<&OsStr>,
+    windows: bool,
+) -> Result<PathBuf, ConfigError> {
+    let base = if let Some(xdg) = xdg_config_home.filter(|value| !value.is_empty()) {
+        PathBuf::from(xdg)
+    } else if windows {
+        PathBuf::from(
+            appdata
+                .filter(|value| !value.is_empty())
+                .ok_or(ConfigError::NoConfigDir)?,
+        )
+    } else {
+        PathBuf::from(
+            home.filter(|value| !value.is_empty())
+                .ok_or(ConfigError::NoConfigDir)?,
+        )
+        .join(".config")
+    };
+    Ok(base.join("snapflow").join("config.toml"))
+}
+
+pub fn load() -> Result<Config, ConfigError> {
+    let path = config_path()?;
+    load_from(&path)
+}
+
+pub fn load_from(path: &Path) -> Result<Config, ConfigError> {
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(source) => Err(ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_config_path(name: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock before epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!("snapflow-config-{name}-{nonce}.toml"))
+    }
+
+    #[test]
+    fn xdg_takes_precedence_on_every_platform() {
+        let path = resolve_config_path(
+            Some(OsStr::new("/xdg")),
+            Some(OsStr::new("C:/AppData/Roaming")),
+            Some(OsStr::new("/home/u")),
+            true,
+        )
+        .unwrap();
+        assert_eq!(path, PathBuf::from("/xdg/snapflow/config.toml"));
+    }
+
+    #[test]
+    fn windows_falls_back_to_appdata() {
+        let path = resolve_config_path(
+            None,
+            Some(OsStr::new("C:/AppData/Roaming")),
+            Some(OsStr::new("C:/Users/u")),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            path,
+            PathBuf::from("C:/AppData/Roaming")
+                .join("snapflow")
+                .join("config.toml")
+        );
+    }
+
+    #[test]
+    fn unix_falls_back_to_home_config() {
+        let path = resolve_config_path(None, None, Some(OsStr::new("/home/u")), false).unwrap();
+        assert_eq!(path, PathBuf::from("/home/u/.config/snapflow/config.toml"));
+    }
+
+    #[test]
+    fn missing_environment_is_an_error() {
+        assert!(resolve_config_path(None, None, None, false).is_err());
+        assert!(resolve_config_path(None, None, Some(OsStr::new("/home/u")), true).is_err());
+    }
+
+    #[test]
+    fn missing_file_uses_defaults() {
+        let path = temp_config_path("missing");
+        let config = load_from(&path).unwrap();
+        assert_eq!(config, Config::default());
+        assert_eq!(config.hotkeys.ocr_to_clipboard, DEFAULT_OCR_TO_CLIPBOARD);
+        assert_eq!(config.hotkeys.ocr_to_translate, DEFAULT_OCR_TO_TRANSLATE);
+    }
+
+    #[test]
+    fn parses_partial_hotkeys() {
+        let path = temp_config_path("partial");
+        fs::write(&path, "[hotkeys]\nocr_to_clipboard = \"<C-S-a>\"\n").unwrap();
+        let config = load_from(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(config.hotkeys.ocr_to_clipboard, "<C-S-a>");
+        assert_eq!(config.hotkeys.ocr_to_translate, DEFAULT_OCR_TO_TRANSLATE);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_syntax_errors() {
+        let path = temp_config_path("invalid");
+        fs::write(&path, "[hotkeys]\nunknown = \"<C-a>\"\n").unwrap();
+        let error = load_from(&path).unwrap_err();
+        assert!(matches!(error, ConfigError::Parse { .. }));
+
+        fs::write(&path, "not = [valid").unwrap();
+        let error = load_from(&path).unwrap_err();
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(error, ConfigError::Parse { .. }));
+    }
+}

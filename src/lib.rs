@@ -4,6 +4,8 @@
 
 pub mod app;
 pub mod capture;
+pub mod config;
+pub mod hotkey;
 pub mod image;
 pub mod model;
 pub mod ocr;
