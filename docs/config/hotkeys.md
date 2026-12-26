@@ -9,11 +9,11 @@
 
 ```toml
 [hotkeys]
-ocr_to_clipboard = "<M-S-s>"
-ocr_to_translate = "<M-S-t>"
+ocr_to_clipboard = "<M-S-s>"   # Windows 默认 <C-A-s>
+ocr_to_translate = "<M-S-t>"   # Windows 默认 <C-A-t>
 ```
 
-即 macOS 上的 Option+Shift+S / Option+Shift+T。
+即 macOS 上的 Option+Shift+S / Option+Shift+T；Windows 默认使用 Ctrl+Alt+S / Ctrl+Alt+T，避免 `<M-S-s>`（Win+Shift+S）被系统截图快捷键占用。
 
 ## 配置文件路径
 

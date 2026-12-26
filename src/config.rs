@@ -7,7 +7,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Windows 上 `<M-S-s>` 会占用系统截图快捷键 Win+Shift+S，因此默认改用 Ctrl+Alt 组合。
+#[cfg(target_os = "windows")]
+pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<C-A-s>";
+#[cfg(not(target_os = "windows"))]
 pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<M-S-s>";
+#[cfg(target_os = "windows")]
+pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<C-A-t>";
+#[cfg(not(target_os = "windows"))]
 pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<M-S-t>";
 pub const DEFAULT_ACTIVE_MODEL: &str = "pp-ocrv6-small";
 

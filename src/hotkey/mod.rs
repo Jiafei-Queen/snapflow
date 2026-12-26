@@ -83,11 +83,11 @@ mod tests {
         let bindings = parse_bindings(&HotkeysConfig::default()).unwrap();
         assert_eq!(
             bindings.chord(HotkeyAction::OcrToClipboard).to_string(),
-            "<M-S-s>"
+            crate::config::DEFAULT_OCR_TO_CLIPBOARD
         );
         assert_eq!(
             bindings.chord(HotkeyAction::OcrToTranslate).to_string(),
-            "<M-S-t>"
+            crate::config::DEFAULT_OCR_TO_TRANSLATE
         );
     }
 
