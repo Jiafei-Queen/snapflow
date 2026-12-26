@@ -24,7 +24,7 @@
 | `tray/windows/tray-light.ico`、`tray-dark.ico` | Windows 托盘图标（16/20/24/32/48/64），按系统浅色/深色主题选择 |
 | `tray/linux/{light,dark,symbolic}/<size>.png` | Linux 托盘图标（16–64）；`symbolic` 为单色模板 |
 
-托盘母版去掉了 App 图标的圆角底板，并将上下两段 S 沿切口法线各外移 10 单位（画布坐标），让切口在 16–18 px 下仍可见。
+托盘母版去掉了 App 图标的圆角底板，并将上下两段 S 沿切口法线各外移 18 单位（画布坐标），让切口在 16–18 px 下仍清晰可见。
 
 ## 各平台用法
 
