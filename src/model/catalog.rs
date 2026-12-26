@@ -37,6 +37,13 @@ pub const ALL: [ModelSpec; 3] = [
     },
 ];
 
+impl ModelSpec {
+    /// CLI 与列表展示使用的统一模型 id，如 `ocr:pp-ocrv6-small:1.0.0`。
+    pub fn model_id(&self) -> String {
+        format!("ocr:{}:{}", self.name, self.version)
+    }
+}
+
 /// 接受 tier（如 `small`）或完整模型名（如 `pp-ocrv6-small`）。
 pub fn resolve(input: &str) -> Option<&'static ModelSpec> {
     ALL.iter()

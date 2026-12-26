@@ -1,9 +1,9 @@
 //! `--help` 输出。
 
-use super::models::model_tiers;
+use super::models::model_ids;
 
 pub(super) fn print_help() {
-    let tiers = model_tiers("|");
+    let ids = model_ids(", ");
     let default_model = snapflow::config::DEFAULT_ACTIVE_MODEL;
     println!(
         "\
@@ -20,8 +20,13 @@ Usage:
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]
   snapflow capture-frame --list
   snapflow models list [--json]
-  snapflow models install <{tiers}> [--force]
-  snapflow models uninstall <{tiers}> [--force]
+  snapflow models install <model-id> [--force]
+  snapflow models uninstall <model-id> [--force]
+
+Model ids use <type>:<name>[:<version>] (version defaults to the built-in version):
+  ocr:pp-ocrv6-small:1.0.0
+  translate:opus-mt-zh-en:1.0.0
+Available models: {ids}
 
 OCR uses the CPU by default; on macOS, --force-gpu switches to the CoreML execution provider.
 
@@ -29,7 +34,9 @@ OCR uses the CPU by default; on macOS, --force-gpu switches to the CoreML execut
 (or %APPDATA%\\snapflow\\config.toml on Windows). Launching without arguments opens
 the console according to `[general] open_console_on_launch` (default true).
 Models are downloaded to the `models` directory next to the config file; the active
-model defaults to {default_model} and can be selected in the console or with
-`[models] active`. Set SNAPFLOW_MODEL_DIR to load only that specific model directory."
+OCR model defaults to {default_model} and can be selected in the console or with
+`[models] active`. Set SNAPFLOW_MODEL_DIR to load only that specific OCR model directory.
+Translation uses local Opus-MT models in the same models directory; set
+SNAPFLOW_TRANSLATE_MODEL_DIR to override the translation model root."
     );
 }
