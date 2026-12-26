@@ -9,9 +9,13 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub mod catalog;
+pub mod fetch;
+pub mod store;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    #[error("failed to read model directory: {0}")]
+    #[error("failed to access model directory: {0}")]
     Io(#[from] std::io::Error),
 
     #[error("failed to parse manifest: {0}")]
@@ -25,6 +29,27 @@ pub enum ModelError {
 
     #[error("invalid model file name: {0}")]
     InvalidPath(String),
+
+    #[error("failed to load config: {0}")]
+    Config(#[from] crate::config::ConfigError),
+
+    #[error("unknown model: {0}")]
+    UnknownModel(String),
+
+    #[error("model is not installed: {0}")]
+    NotInstalled(String),
+
+    #[error("model is currently active: {0}")]
+    ActiveModel(String),
+
+    #[error("invalid regex: {0}")]
+    Regex(#[from] regex::Error),
+
+    #[error("model download failed: {0}")]
+    Network(String),
+
+    #[error("invalid model source: {0}")]
+    Source(String),
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<M-S-s>";
 pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<M-S-t>";
+pub const DEFAULT_ACTIVE_MODEL: &str = "pp-ocrv6-small";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub general: GeneralConfig,
     pub hotkeys: HotkeysConfig,
+    pub models: ModelsConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -47,6 +49,20 @@ impl Default for HotkeysConfig {
         Self {
             ocr_to_clipboard: DEFAULT_OCR_TO_CLIPBOARD.into(),
             ocr_to_translate: DEFAULT_OCR_TO_TRANSLATE.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsConfig {
+    pub active: String,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        Self {
+            active: DEFAULT_ACTIVE_MODEL.into(),
         }
     }
 }
@@ -239,6 +255,7 @@ mod tests {
         assert_eq!(config, Config::default());
         assert_eq!(config.hotkeys.ocr_to_clipboard, DEFAULT_OCR_TO_CLIPBOARD);
         assert_eq!(config.hotkeys.ocr_to_translate, DEFAULT_OCR_TO_TRANSLATE);
+        assert_eq!(config.models.active, DEFAULT_ACTIVE_MODEL);
     }
 
     #[test]
@@ -249,6 +266,21 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(config.hotkeys.ocr_to_clipboard, "<C-S-a>");
         assert_eq!(config.hotkeys.ocr_to_translate, DEFAULT_OCR_TO_TRANSLATE);
+    }
+
+    #[test]
+    fn parses_models_section_and_rejects_unknown_fields() {
+        let path = temp_config_path("models");
+        fs::write(&path, "[models]\nactive = \"pp-ocrv6-tiny\"\n").unwrap();
+        let config = load_from(&path).unwrap();
+        assert_eq!(config.models.active, "pp-ocrv6-tiny");
+
+        fs::write(&path, "[models]\nunknown = \"x\"\n").unwrap();
+        assert!(matches!(
+            load_from(&path).unwrap_err(),
+            ConfigError::Parse { .. }
+        ));
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -282,6 +314,9 @@ mod tests {
             hotkeys: HotkeysConfig {
                 ocr_to_clipboard: "<C-S-a>".into(),
                 ocr_to_translate: "<M-S-t>".into(),
+            },
+            models: ModelsConfig {
+                active: "pp-ocrv6-tiny".into(),
             },
         };
         save_to(&path, &config).unwrap();

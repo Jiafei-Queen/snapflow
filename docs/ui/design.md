@@ -143,5 +143,5 @@ Slint 只渲染并转发指针、键盘事件；选区状态机、坐标换算�
 - `SNAPFLOW_DIAG=1 snapflow capture` 在 stderr 输出采集、窗口呈现、OCR 与剪贴板耗时，以及覆盖窗口的 Space / key 状态。
 - `SNAPFLOW_PREVIEW_PERMISSION=explain|pending` 可直接预览两张权限卡，不改变真实授权状态；仅用于界面验收与开发。
 - `cargo run --example ui_preview -- /tmp/snapflow-ui-preview` 不需要屏幕录制权限，直接把说明卡、HUD 与 Overlay 的典型状态通过 `Window::take_snapshot()` 渲染成 PNG（Overlay 使用真实 `project()` 投影与合成明暗测试底图），便于检查字体子集落字、直角几何与多行折行。
-- `SNAPFLOW_MODEL_DIR` 覆盖默认模型目录（默认 `models/pp-ocrv6-small/1.0.0`）。
+- `SNAPFLOW_MODEL_DIR` 覆盖当前模型，只加载该环境变量指定的具体模型目录；否则使用配置目录下 `models/` 中由 `[models] active` 选择的模型（默认 `pp-ocrv6-small`）。
 - 性能基线见 `docs/architecture.md` 第 13 节。

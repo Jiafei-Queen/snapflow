@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Image, LogicalPosition, LogicalSize, RenderingState, Timer};
+use slint::{ComponentHandle, Image, LogicalPosition, LogicalSize, ModelRc, RenderingState, Timer, VecModel};
 
 use crate::capture::{
     CaptureError, CaptureTimings, DisplayInfo, Frame, LogicalPoint, LogicalRect, PixelRect,
@@ -21,10 +21,11 @@ use crate::capture::{
 };
 use crate::config::{self, Config};
 use crate::console::{
-    self, ConsolePage, DiagnosticsInfo, ModelStatus, OnboardingContext, OnboardingStep,
-    diagnostics_text, onboarding_view,
+    self, ConsolePage, DiagnosticsInfo, ModelDownloadInfo, ModelStatus, OnboardingContext,
+    OnboardingStep, diagnostics_text, onboarding_view,
 };
 use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
+use crate::model::store::{self as model_store, Inventory};
 use crate::output;
 use crate::overlay::state::{OverlayInput, OverlayKey, OverlayOutcome, OverlayState};
 use crate::overlay::visual::{OverlayVisual, VisualRect, project_with_action};
@@ -36,8 +37,8 @@ use crate::platform::instance::{self, InstanceCommand};
 use crate::platform::tray::{TrayAction, TrayIcon};
 use crate::platform::{self, autostart};
 use crate::ui::{
-    ConsoleWindow, InputKey, Overlay, PermissionDialog, StatusHud, StatusKind, TranslateWindow,
-    UiRect,
+    ConsoleWindow, InputKey, ModelItem, Overlay, PermissionDialog, StatusHud, StatusKind,
+    TranslateWindow, UiRect,
 };
 
 use capture_service::CaptureService;
@@ -126,6 +127,14 @@ fn launch_desktop(
     }
     let config_path = config::config_path()?;
     let config = config::load_from(&config_path)?;
+    if model_store::override_dir().is_none() {
+        model_store::active_spec(&config).map_err(|error| {
+            format!(
+                "invalid [models] active in {}: {error}",
+                config_path.display()
+            )
+        })?;
+    }
     if !matches!(launch, DesktopLaunch::Headless) {
         let show_console = matches!(launch, DesktopLaunch::Console)
             || (matches!(launch, DesktopLaunch::Gui) && config.general.open_console_on_launch);
@@ -229,7 +238,7 @@ fn run(
 
     let capture_service = CaptureService::spawn(sink.clone())?;
     let ocr_sink = sink.clone();
-    let ocr_worker = OcrWorker::spawn(default_model_dir(), force_gpu, move |ready| {
+    let ocr_worker = OcrWorker::spawn(default_model_dir()?, force_gpu, move |ready| {
         ocr_sink.emit(AppEvent::OcrReady(ready));
     })?;
 
@@ -583,6 +592,38 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_download_model({
+        let weak = weak.clone();
+        move |tier| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().download_model(&tier);
+            }
+        }
+    });
+    app.borrow().console_window.on_remove_model({
+        let weak = weak.clone();
+        move |tier| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().remove_model(&tier);
+            }
+        }
+    });
+    app.borrow().console_window.on_activate_model({
+        let weak = weak.clone();
+        move |tier| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().activate_model(&tier);
+            }
+        }
+    });
+    app.borrow().console_window.on_download_active_model({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().start_active_model_download();
+            }
+        }
+    });
     app.borrow().console_window.on_open_config_folder({
         let weak = weak.clone();
         move || {
@@ -707,6 +748,11 @@ struct SessionDiag {
     clipboard_at: Option<Instant>,
 }
 
+struct ModelDownloadState {
+    info: ModelDownloadInfo,
+    activate_if_missing: bool,
+}
+
 struct App {
     overlay: Overlay,
     permission_dialog: PermissionDialog,
@@ -751,6 +797,12 @@ struct App {
     permission_requested: bool,
     model_status: ModelStatus,
     model_path: PathBuf,
+    models_root: PathBuf,
+    model_overridden: bool,
+    model_items: Vec<ModelItem>,
+    model_download: Option<ModelDownloadState>,
+    model_download_error: Option<String>,
+    pending_model_delete: Option<String>,
     last_result: Option<String>,
     last_error: Option<String>,
     toast: Option<String>,
@@ -778,8 +830,6 @@ impl App {
         registered: Option<RegisteredHotkeys>,
     ) -> Self {
         let first_render_at = Arc::new(Mutex::new(None));
-        let model_path = absolute_model_path();
-        let model_status = ModelStatus::inspect(&model_path);
         let permission_granted = platform::preflight_screen_capture().is_granted();
         let mut app = Self {
             overlay,
@@ -823,14 +873,21 @@ impl App {
             hotkeys_paused: false,
             permission_granted,
             permission_requested: false,
-            model_status,
-            model_path,
+            model_status: ModelStatus::Missing("尚未检查".into()),
+            model_path: PathBuf::new(),
+            models_root: PathBuf::new(),
+            model_overridden: false,
+            model_items: Vec::new(),
+            model_download: None,
+            model_download_error: None,
+            pending_model_delete: None,
             last_result: None,
             last_error: None,
             toast: None,
             toast_token: 0,
             tray: None,
         };
+        app.refresh_models();
         app.install_render_probe();
         app
     }
@@ -957,6 +1014,12 @@ impl App {
                 } else {
                     self.hotkey_key_input(&key.token, key.alt, key.ctrl, key.shift, key.meta);
                 }
+            }
+            AppEvent::ModelDownloadProgress { tier, info } => {
+                self.handle_model_download_progress(tier, info);
+            }
+            AppEvent::ModelDownloadFinished { tier, outcome } => {
+                self.handle_model_download_finished(tier, outcome);
             }
         }
     }
@@ -1840,9 +1903,11 @@ impl App {
     fn console_navigate(&mut self, page: i32) {
         self.console_page = match page {
             1 => ConsolePage::Settings,
-            2 => ConsolePage::Diagnostics,
+            2 => ConsolePage::Models,
+            3 => ConsolePage::Diagnostics,
             _ => ConsolePage::Overview,
         };
+        self.pending_model_delete = None;
         let left_onboarding = self.console_onboarding.take().is_some();
         self.clear_hotkey_capture();
         self.toast = None;
@@ -1866,7 +1931,8 @@ impl App {
         console.set_page(match self.console_page {
             ConsolePage::Overview => 0,
             ConsolePage::Settings => 1,
-            ConsolePage::Diagnostics => 2,
+            ConsolePage::Models => 2,
+            ConsolePage::Diagnostics => 3,
         });
         console.set_onboarding_active(self.console_onboarding.is_some());
         if let Some(step) = self.console_onboarding {
@@ -1876,6 +1942,10 @@ impl App {
                     permission_requested: self.permission_requested,
                     model_status: &self.model_status,
                     model_path: &self.model_path,
+                    model_installed: self.model_path.is_dir(),
+                    model_overridden: self.model_overridden,
+                    model_download: self.model_download.as_ref().map(|state| &state.info),
+                    model_download_error: self.model_download_error.as_deref(),
                     clipboard_hotkey: &self.config.hotkeys.ocr_to_clipboard,
                     translate_hotkey: &self.config.hotkeys.ocr_to_translate,
                     open_console_on_launch: self.config.general.open_console_on_launch,
@@ -1886,6 +1956,7 @@ impl App {
             console.set_onboarding_title(view.title.into());
             console.set_onboarding_body(view.body.into());
             console.set_onboarding_primary_label(view.primary_label.into());
+            console.set_onboarding_primary_enabled(view.primary_enabled);
             console.set_onboarding_secondary_label(view.secondary_label.into());
             console.set_onboarding_has_secondary(view.has_secondary);
         }
@@ -1913,8 +1984,53 @@ impl App {
         console.set_permission_status(permission_status.into());
         console.set_permission_granted(self.permission_granted);
         console.set_model_dot(model_dot);
+        let model_ready = self.model_status.is_ready();
+        let active_busy = self
+            .model_download
+            .as_ref()
+            .zip(model_store::active_spec(&self.config).ok())
+            .is_some_and(|(download, spec)| download.info.tier == spec.tier);
+        let download_label = if active_busy {
+            "下载中…"
+        } else if self.model_path.is_dir() {
+            "重新下载模型"
+        } else {
+            "下载模型"
+        };
+        let models_note = if self.model_overridden {
+            format!(
+                "由 SNAPFLOW_MODEL_DIR 指定，只加载该目录：{}\n配置目录：{}",
+                self.model_path.display(),
+                self.models_root.display()
+            )
+        } else {
+            format!(
+                "当前模型：{}（{}）\n模型目录：{}",
+                self.config.models.active,
+                self.model_path.display(),
+                self.models_root.display()
+            )
+        };
+        let mut model_items = self.model_items.clone();
+        for item in &mut model_items {
+            let downloading = self
+                .model_download
+                .as_ref()
+                .is_some_and(|state| state.info.tier == item.tier.as_str());
+            item.busy = downloading;
+            item.confirm_delete = self.pending_model_delete.as_deref() == Some(item.tier.as_str());
+            if downloading && let Some(state) = &self.model_download {
+                item.status = state.info.summary().into();
+            }
+        }
         console.set_model_status(self.model_status.summary().into());
         console.set_model_path(self.model_path.display().to_string().into());
+        console.set_model_ready(model_ready);
+        console.set_model_download_label(download_label.into());
+        console.set_models_root(self.models_root.display().to_string().into());
+        console.set_models_note(models_note.into());
+        console.set_models_overridden(self.model_overridden);
+        console.set_model_items(ModelRc::new(VecModel::from(model_items)));
         console.set_last_result_text(
             self.last_result
                 .clone()
@@ -1939,14 +2055,298 @@ impl App {
 
     fn refresh_checks(&mut self) {
         self.permission_granted = platform::preflight_screen_capture().is_granted();
-        self.model_path = absolute_model_path();
-        self.model_status = ModelStatus::inspect(&self.model_path);
+        self.refresh_models();
         if self.mode.is_resident() {
             self.config.general.launch_at_login = autostart::is_enabled();
         }
     }
 
+    fn refresh_models(&mut self) {
+        self.pending_model_delete = None;
+        match model_store::inventory(&self.config, &self.config_path) {
+            Ok(inventory) => {
+                self.models_root = inventory.root.clone();
+                self.model_overridden = inventory.overridden;
+                self.model_path = inventory.active_path.clone();
+                self.model_status = ModelStatus::inspect(&self.model_path);
+                self.model_items = build_model_items(&inventory, None);
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.model_status = ModelStatus::Corrupt(message.clone());
+                self.last_error = Some(message);
+                if let Ok(root) = model_store::models_root(&self.config_path) {
+                    self.models_root = root;
+                }
+                self.model_items.clear();
+            }
+        }
+    }
+
+    fn refresh_model_items(&mut self) {
+        match model_store::inventory(&self.config, &self.config_path) {
+            Ok(inventory) => {
+                self.models_root = inventory.root.clone();
+                self.model_overridden = inventory.overridden;
+                self.model_items =
+                    build_model_items(&inventory, self.pending_model_delete.as_deref());
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.last_error = Some(message.clone());
+                self.set_toast(format!("检查模型目录失败：{message}"));
+            }
+        }
+    }
+
+    fn start_model_download(&mut self, spec: &'static crate::model::catalog::ModelSpec) {
+        if self.model_download.is_some() {
+            self.set_toast("已有模型正在下载，请等待完成");
+            return;
+        }
+        if self.model_overridden {
+            self.set_toast("SNAPFLOW_MODEL_DIR 已设置，不能在此下载模型");
+            return;
+        }
+        let root = self.models_root.clone();
+        let target = model_store::spec_path(&root, spec);
+        let force = target.exists();
+        let activate_if_missing = !self.model_status.is_ready();
+        self.model_download = Some(ModelDownloadState {
+            info: ModelDownloadInfo {
+                tier: spec.tier.to_string(),
+                file: String::new(),
+                downloaded: 0,
+                total: None,
+            },
+            activate_if_missing,
+        });
+        self.model_download_error = None;
+        self.pending_model_delete = None;
+        self.sync_console();
+        let tier = spec.tier.to_string();
+        let spec = *spec;
+        let sink = self.sink.clone();
+        let spawn = std::thread::Builder::new()
+            .name("snapflow-model".into())
+            .spawn(move || {
+                let progress_sink = sink.clone();
+                let progress_tier = tier.clone();
+                let outcome = model_store::install(&spec, &root, force, move |progress| {
+                    progress_sink.emit(AppEvent::ModelDownloadProgress {
+                        tier: progress_tier.clone(),
+                        info: ModelDownloadInfo {
+                            tier: progress_tier.clone(),
+                            file: progress.file,
+                            downloaded: progress.downloaded,
+                            total: progress.total,
+                        },
+                    });
+                })
+                .map(|outcome| outcome.path().to_path_buf())
+                .map_err(|error| error.to_string());
+                sink.emit(AppEvent::ModelDownloadFinished { tier, outcome });
+            });
+        if let Err(error) = spawn {
+            self.model_download = None;
+            let message = format!("无法启动模型下载：{error}");
+            self.last_error = Some(message.clone());
+            self.set_toast(message);
+        }
+    }
+
+    fn start_active_model_download(&mut self) {
+        match model_store::active_spec(&self.config) {
+            Ok(spec) => self.start_model_download(spec),
+            Err(error) => {
+                let message = format!("无法确定当前模型：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn download_model(&mut self, tier: &str) {
+        match crate::model::catalog::resolve(tier) {
+            Some(spec) => self.start_model_download(spec),
+            None => self.set_toast(format!("未知模型：{tier}")),
+        }
+    }
+
+    fn handle_model_download_progress(&mut self, tier: String, info: ModelDownloadInfo) {
+        if let Some(state) = &mut self.model_download
+            && state.info.tier == tier
+        {
+            state.info = info;
+            self.sync_console();
+        }
+    }
+
+    fn handle_model_download_finished(&mut self, tier: String, outcome: Result<PathBuf, String>) {
+        let Some(state) = self.model_download.take() else {
+            return;
+        };
+        if state.info.tier != tier {
+            self.model_download = Some(state);
+            return;
+        }
+        match outcome {
+            Ok(path) => {
+                self.model_download_error = None;
+                let path = std::path::absolute(&path).unwrap_or(path);
+                let previous_path = self.model_path.clone();
+                let mut warning = None;
+                if state.activate_if_missing
+                    && !self.model_overridden
+                    && let Some(spec) = crate::model::catalog::resolve(&tier)
+                    && self.config.models.active != spec.name
+                {
+                    let previous_active = self.config.models.active.clone();
+                    self.config.models.active = spec.name.to_string();
+                    if let Err(error) = self.save_config() {
+                        self.config.models.active = previous_active;
+                        warning = Some(format!("当前模型设置未保存：{error}"));
+                    }
+                }
+                self.refresh_checks();
+                let active_changed = previous_path != self.model_path;
+                if (active_changed || path == self.model_path)
+                    && let Err(error) = self.ocr_worker.switch_model(self.model_path.clone())
+                {
+                    warning = Some(format!("OCR 线程无法切换模型：{error}"));
+                }
+                if let Some(warning) = &warning {
+                    self.last_error = Some(warning.clone());
+                }
+                let message = match warning {
+                    Some(warning) => {
+                        format!("模型已下载到：{}（{warning}）", path.display())
+                    }
+                    None => format!("模型已下载到：{}", path.display()),
+                };
+                self.set_toast(message);
+            }
+            Err(error) => {
+                let message = format!("模型下载失败：{error}");
+                self.model_download_error = Some(error);
+                self.last_error = Some(message.clone());
+                self.refresh_checks();
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn activate_model(&mut self, tier: &str) {
+        if self.model_overridden {
+            self.set_toast("SNAPFLOW_MODEL_DIR 已设置，不能切换模型");
+            return;
+        }
+        let spec = match crate::model::catalog::resolve(tier) {
+            Some(spec) => spec,
+            None => {
+                self.set_toast(format!("未知模型：{tier}"));
+                return;
+            }
+        };
+        let path = model_store::spec_path(&self.models_root, spec);
+        if !path.is_dir() {
+            self.set_toast(format!("模型尚未下载：{}", spec.name));
+            return;
+        }
+        let status = ModelStatus::inspect(&path);
+        if !status.is_ready() {
+            self.set_toast(format!(
+                "无法切换为 {}：{}",
+                spec.name,
+                status.summary()
+            ));
+            return;
+        }
+        self.pending_model_delete = None;
+        if self.config.models.active == spec.name {
+            self.refresh_checks();
+            self.set_toast(format!("当前模型：{}（{}）", spec.name, path.display()));
+            return;
+        }
+        let previous = self.config.models.active.clone();
+        self.config.models.active = spec.name.to_string();
+        if let Err(error) = self.save_config() {
+            self.config.models.active = previous;
+            let message = format!("保存配置失败：{error}");
+            self.last_error = Some(message.clone());
+            self.set_toast(message);
+            return;
+        }
+        self.model_download_error = None;
+        self.refresh_checks();
+        if let Err(error) = self.ocr_worker.switch_model(self.model_path.clone()) {
+            self.last_error = Some(format!("OCR 线程无法切换模型：{error}"));
+        }
+        self.set_toast(format!(
+            "当前模型已切换为 {}（{}）",
+            spec.name,
+            self.model_path.display()
+        ));
+    }
+
+    fn remove_model(&mut self, tier: &str) {
+        if self.model_overridden {
+            self.set_toast("SNAPFLOW_MODEL_DIR 已设置，不能在此删除模型");
+            return;
+        }
+        let spec = match crate::model::catalog::resolve(tier) {
+            Some(spec) => spec,
+            None => {
+                self.set_toast(format!("未知模型：{tier}"));
+                return;
+            }
+        };
+        let target = model_store::spec_path(&self.models_root, spec);
+        if !target.is_dir() {
+            self.refresh_checks();
+            self.set_toast(format!("模型尚未安装：{}", spec.name));
+            return;
+        }
+        let active = self
+            .model_path
+            .canonicalize()
+            .ok()
+            .zip(target.canonicalize().ok())
+            .is_some_and(|(left, right)| left == right);
+        if self.pending_model_delete.as_deref() != Some(spec.tier) {
+            self.pending_model_delete = Some(spec.tier.to_string());
+            self.refresh_model_items();
+            self.set_toast(if active {
+                format!("再次点击「确认删除」删除当前模型 {}", spec.name)
+            } else {
+                format!("再次点击「确认删除」删除 {}", spec.name)
+            });
+            return;
+        }
+        self.pending_model_delete = None;
+        if active {
+            let _ = self.ocr_worker.unload_model();
+        }
+        match model_store::uninstall(spec, &self.models_root, active, &self.model_path) {
+            Ok(path) => {
+                self.model_download_error = None;
+                self.refresh_checks();
+                if active {
+                    let _ = self.ocr_worker.switch_model(self.model_path.clone());
+                }
+                self.set_toast(format!("已删除模型：{}", path.display()));
+            }
+            Err(error) => {
+                let message = format!("删除模型失败：{error}");
+                self.last_error = Some(message.clone());
+                self.refresh_checks();
+                self.set_toast(message);
+            }
+        }
+    }
+
     fn console_refresh_checks(&mut self) {
+        self.model_download_error = None;
         self.refresh_checks();
         self.set_toast("已重新检查权限与模型状态");
     }
@@ -2022,7 +2422,7 @@ impl App {
 
     fn open_model_folder(&mut self) {
         self.refresh_checks();
-        let path = self.model_path.clone();
+        let path = self.models_root.clone();
         self.open_folder(path, "模型文件夹");
     }
 
@@ -2193,15 +2593,15 @@ impl App {
                 }
             }
             Some(OnboardingStep::Model) => {
+                self.refresh_checks();
                 if self.model_status.is_ready() {
                     self.set_onboarding(Some(OnboardingStep::Hotkeys));
+                } else if self.model_download.is_some() {
+                    self.sync_console();
+                } else if self.model_overridden {
+                    self.set_toast("模型仍未就绪：请确认 SNAPFLOW_MODEL_DIR 指向有效模型目录后重新检查");
                 } else {
-                    self.refresh_checks();
-                    if self.model_status.is_ready() {
-                        self.set_toast("模型已就绪");
-                    } else {
-                        self.set_toast("模型仍未就绪：请检查模型目录后重新检查");
-                    }
+                    self.start_active_model_download();
                 }
             }
             Some(OnboardingStep::Hotkeys) => {
@@ -2221,6 +2621,7 @@ impl App {
         match self.console_onboarding {
             Some(OnboardingStep::Permission) => self.console_permission_settings(),
             Some(OnboardingStep::Model) => self.open_model_folder(),
+
             Some(OnboardingStep::Hotkeys) => self.reset_hotkeys(),
             Some(OnboardingStep::TryIt) => self.set_onboarding(Some(OnboardingStep::Done)),
             _ => {}
@@ -2554,9 +2955,28 @@ fn to_ui_rect(rect: VisualRect) -> UiRect {
     }
 }
 
-fn absolute_model_path() -> PathBuf {
-    let path = default_model_dir();
-    std::path::absolute(&path).unwrap_or(path)
+fn build_model_items(inventory: &Inventory, pending_delete: Option<&str>) -> Vec<ModelItem> {
+    inventory
+        .slots
+        .iter()
+        .map(|slot| {
+            let (installed, status) = if slot.installed {
+                (true, ModelStatus::inspect(&slot.path).summary())
+            } else {
+                (false, "未安装".to_string())
+            };
+            ModelItem {
+                tier: slot.spec.tier.into(),
+                title: slot.spec.title.into(),
+                status: status.into(),
+                path: slot.path.display().to_string().into(),
+                installed,
+                active: slot.active,
+                busy: false,
+                confirm_delete: pending_delete == Some(slot.spec.tier),
+            }
+        })
+        .collect()
 }
 
 fn dialog_position(bounds: LogicalRect, width: f32, height: f32) -> (f64, f64) {

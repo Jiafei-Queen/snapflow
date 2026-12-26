@@ -7,13 +7,18 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, Rgba8Pixel, SharedPixelBuffer, Timer};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer,
+    VecModel,
+};
 
 use snapflow::app::permission::{self, PENDING_NOTE, PermissionAction, PermissionStage};
 use snapflow::app::status;
 use snapflow::overlay::state::{OverlayInput, OverlayState};
 use snapflow::platform::geometry::PixelPoint;
-use snapflow::ui::{ConsoleWindow, Overlay, PermissionDialog, StatusHud, StatusKind, UiRect};
+use snapflow::ui::{
+    ConsoleWindow, ModelItem, Overlay, PermissionDialog, StatusHud, StatusKind, UiRect,
+};
 
 enum PreviewCase {
     Permission {
@@ -86,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         PreviewCase::Hud {
             kind: StatusKind::Error,
-            message: "识别失败：模型目录错误：找不到 manifest.json，请检查 SNAPFLOW_MODEL_DIR 或 models/pp-ocrv6-small/1.0.0 是否存在并包含完整文件",
+            message: "识别失败：模型目录错误：找不到 manifest.json，请检查 SNAPFLOW_MODEL_DIR 或配置目录下 models/pp-ocrv6-small/1.0.0 是否存在并包含完整文件",
             file: "hud-error.png",
         },
         PreviewCase::Overlay {
@@ -111,6 +116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PreviewCase::Console {
             setup: console_settings,
             file: "console-settings.png",
+        },
+        PreviewCase::Console {
+            setup: console_models,
+            file: "console-models.png",
         },
         PreviewCase::Console {
             setup: console_diagnostics,
@@ -320,6 +329,16 @@ fn set_console_base(console: &ConsoleWindow) {
     console.set_permission_status("已授权，可正常截取屏幕".into());
     console.set_model_status("已就绪（PP-OCRv6 small 1.0.0）".into());
     console.set_model_path("/Users/you/Code/snapflow/models/pp-ocrv6-small/1.0.0".into());
+    console.set_model_ready(true);
+    console.set_model_download_label("重新下载模型".into());
+    console.set_models_root("/Users/you/.config/snapflow/models".into());
+    console.set_models_note(
+        "当前模型：pp-ocrv6-small（/Users/you/.config/snapflow/models/pp-ocrv6-small/1.0.0）\n模型目录：/Users/you/.config/snapflow/models"
+            .into(),
+    );
+    console.set_models_overridden(false);
+    console.set_model_items(ModelRc::new(VecModel::from(Vec::new())));
+    console.set_onboarding_primary_enabled(true);
     console.set_hotkey_clipboard_text("<M-S-s>".into());
     console.set_hotkey_translate_text("<M-S-t>".into());
     console.set_last_result_text("上次结果：已复制 12 行文字 · 确认到剪贴板约 1.1s".into());
@@ -339,7 +358,48 @@ fn console_overview(console: &ConsoleWindow) {
     console.set_permission_status("未授权：点击「申请权限」或到系统设置允许".into());
     console.set_permission_dot(slint::Color::from_rgb_u8(181, 67, 74));
     console.set_model_status("未安装：找不到 manifest.json".into());
+    console.set_model_ready(false);
+    console.set_model_download_label("下载模型".into());
     console.set_model_dot(slint::Color::from_rgb_u8(181, 67, 74));
+}
+
+fn console_models(console: &ConsoleWindow) {
+    set_console_base(console);
+    console.set_page(2);
+    console.set_onboarding_active(false);
+    let items = vec![
+        ModelItem {
+            tier: "tiny".into(),
+            title: "PP-OCRv6 Tiny".into(),
+            status: "已就绪（pp-ocrv6-tiny 1.0.0）".into(),
+            path: "/Users/you/.config/snapflow/models/pp-ocrv6-tiny/1.0.0".into(),
+            installed: true,
+            active: false,
+            busy: false,
+            confirm_delete: false,
+        },
+        ModelItem {
+            tier: "small".into(),
+            title: "PP-OCRv6 Small".into(),
+            status: "已就绪（pp-ocrv6-small 1.0.0）".into(),
+            path: "/Users/you/.config/snapflow/models/pp-ocrv6-small/1.0.0".into(),
+            installed: true,
+            active: true,
+            busy: false,
+            confirm_delete: false,
+        },
+        ModelItem {
+            tier: "medium".into(),
+            title: "PP-OCRv6 Medium".into(),
+            status: "未安装".into(),
+            path: "/Users/you/.config/snapflow/models/pp-ocrv6-medium/1.0.0".into(),
+            installed: false,
+            active: false,
+            busy: false,
+            confirm_delete: false,
+        },
+    ];
+    console.set_model_items(ModelRc::new(VecModel::from(items)));
 }
 
 fn console_settings(console: &ConsoleWindow) {
@@ -354,7 +414,7 @@ fn console_settings(console: &ConsoleWindow) {
 
 fn console_diagnostics(console: &ConsoleWindow) {
     set_console_base(console);
-    console.set_page(2);
+    console.set_page(3);
     console.set_onboarding_active(false);
 }
 

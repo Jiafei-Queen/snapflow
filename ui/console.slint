@@ -120,6 +120,125 @@ component ProgressStep inherits Rectangle {
     }
 }
 
+export struct ModelItem {
+    tier: string,
+    title: string,
+    status: string,
+    path: string,
+    installed: bool,
+    active: bool,
+    busy: bool,
+    confirm-delete: bool,
+}
+
+component ModelCard inherits Rectangle {
+    in property <string> tier;
+    in property <string> title;
+    in property <string> status;
+    in property <string> path;
+    in property <bool> installed;
+    in property <bool> active;
+    in property <bool> busy;
+    in property <bool> confirm-delete;
+    in property <bool> overridden;
+    callback download(tier: string);
+    callback remove(tier: string);
+    callback activate(tier: string);
+
+    height: 104px;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: root.active ? Theme.primary : Theme.accent;
+
+    HorizontalLayout {
+        x: 16px;
+        y: 10px;
+        width: parent.width - 32px;
+        height: parent.height - 20px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+
+            HorizontalLayout {
+                height: 24px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 14px;
+                    font-weight: 600;
+                    horizontal-stretch: 0;
+                }
+
+                if root.active : Text {
+                    text: "当前模型";
+                    color: Theme.primary;
+                    font-family: Theme.font-ui;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+            }
+
+            Text {
+                text: root.status;
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 400;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.path;
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 11px;
+                font-weight: 400;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            if !root.installed : ActionButton {
+                label: root.busy ? "下载中…" : "下载";
+                primary: true;
+                enabled: !root.busy && !root.overridden;
+                clicked => { root.download(root.tier); }
+            }
+
+            if root.installed : ActionButton {
+                label: root.active ? "当前模型" : "设为当前";
+                primary: !root.active;
+                enabled: !root.active && !root.busy && !root.overridden;
+                clicked => { root.activate(root.tier); }
+            }
+
+            if root.installed : ActionButton {
+                label: "重新下载";
+                enabled: !root.busy && !root.overridden;
+                clicked => { root.download(root.tier); }
+            }
+
+            if root.installed : ActionButton {
+                label: root.confirm-delete ? "确认删除" : "删除";
+                enabled: !root.busy && !root.overridden;
+                clicked => { root.remove(root.tier); }
+            }
+        }
+    }
+}
+
 export component ConsoleWindow inherits Window {
     in property <int> page: 0;
 
@@ -128,6 +247,7 @@ export component ConsoleWindow inherits Window {
     in property <string> onboarding-title;
     in property <string> onboarding-body;
     in property <string> onboarding-primary-label;
+    in property <bool> onboarding-primary-enabled: true;
     in property <string> onboarding-secondary-label;
     in property <bool> onboarding-has-secondary;
 
@@ -138,6 +258,12 @@ export component ConsoleWindow inherits Window {
     in property <color> model-dot;
     in property <string> model-status;
     in property <string> model-path;
+    in property <bool> model-ready;
+    in property <string> model-download-label;
+    in property <string> models-root;
+    in property <string> models-note;
+    in property <bool> models-overridden;
+    in property <[ModelItem]> model-items;
     in property <string> last-result-text;
 
     in property <string> hotkey-clipboard-text;
@@ -172,6 +298,10 @@ export component ConsoleWindow inherits Window {
     callback permission-settings();
     callback permission-recheck();
     callback open-model-folder();
+    callback download-model(tier: string);
+    callback remove-model(tier: string);
+    callback activate-model(tier: string);
+    callback download-active-model();
     callback toggle-open-console();
     callback toggle-launch-at-login();
     callback edit-hotkey(action: int);
@@ -366,9 +496,15 @@ export component ConsoleWindow inherits Window {
                 }
 
                 NavItem {
-                    label: "诊断";
+                    label: "模型";
                     selected: !root.onboarding-active && root.page == 2;
                     clicked => { root.navigate(2); }
+                }
+
+                NavItem {
+                    label: "诊断";
+                    selected: !root.onboarding-active && root.page == 3;
+                    clicked => { root.navigate(3); }
                 }
 
                 Rectangle {
@@ -544,6 +680,7 @@ export component ConsoleWindow inherits Window {
                     ActionButton {
                         label: root.onboarding-primary-label;
                         primary: true;
+                        enabled: root.onboarding-primary-enabled;
                         clicked => { root.onboarding-primary(); }
                     }
                 }
@@ -712,9 +849,20 @@ export component ConsoleWindow inherits Window {
                                     }
                                 }
 
+                                if !root.model-ready && !root.models-overridden : ActionButton {
+                                    label: root.model-download-label;
+                                    primary: true;
+                                    clicked => { root.download-active-model(); }
+                                }
+
                                 ActionButton {
                                     label: "模型文件夹";
                                     clicked => { root.open-model-folder(); }
+                                }
+
+                                ActionButton {
+                                    label: "模型管理";
+                                    clicked => { root.navigate(2); }
                                 }
 
                                 ActionButton {
@@ -1051,8 +1199,74 @@ export component ConsoleWindow inherits Window {
                 }
             }
 
-            // 诊断
+            // 模型管理
             if !root.onboarding-active && root.page == 2 : Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                background: Theme.bg;
+
+                VerticalLayout {
+                    x: 28px;
+                    y: 22px;
+                    width: parent.width - 56px;
+                    height: parent.height - 44px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: "模型";
+                        color: Theme.text;
+                        font-family: Theme.font-ui;
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+
+                    Text {
+                        text: root.models-note;
+                        color: Theme.primary;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 400;
+                        wrap: word-wrap;
+                    }
+
+                    for item in root.model-items : ModelCard {
+                        tier: item.tier;
+                        title: item.title;
+                        status: item.status;
+                        path: item.path;
+                        installed: item.installed;
+                        active: item.active;
+                        busy: item.busy;
+                        confirm-delete: item.confirm-delete;
+                        overridden: root.models-overridden;
+                        download(tier) => { root.download-model(tier); }
+                        remove(tier) => { root.remove-model(tier); }
+                        activate(tier) => { root.activate-model(tier); }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.clear;
+                    }
+
+                    Text {
+                        text: root.models-overridden
+                            ? "已设置 SNAPFLOW_MODEL_DIR：只加载该目录，下载与删除暂不可用。"
+                            : "下载会从 HuggingFace 获取官方模型并校验文件哈希；删除当前模型后需要重新下载或切换。";
+                        color: Theme.primary;
+                        font-family: Theme.font-ui;
+                        font-size: 11px;
+                        font-weight: 400;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // 诊断
+            if !root.onboarding-active && root.page == 3 : Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width;

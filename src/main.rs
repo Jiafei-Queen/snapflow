@@ -3,9 +3,10 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use snapflow::capture::{CaptureTarget, CaptureWorker, CapturedFrame, DisplayId, Frame};
+use snapflow::console::ModelStatus;
 use snapflow::image::ImageRef;
+use snapflow::model::{ModelDir, ModelError, catalog, fetch, store};
 use snapflow::ocr::{OcrEngine, OcrEngineOptions, OcrOutput};
-use snapflow::pipeline::DEFAULT_MODEL_DIR;
 use snapflow::platform;
 
 fn main() {
@@ -43,6 +44,7 @@ fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
         "run" => cmd_run(process_started, parse_force_gpu(rest, "run")?),
         "console" => cmd_console(process_started, parse_force_gpu(rest, "console")?),
         "capture-frame" => cmd_capture_frame(parse_capture_frame_options(rest)?),
+        "models" => cmd_models(rest),
         other => Err(format!("Unknown command: {other}; run --help for usage").into()),
     }
 }
@@ -100,7 +102,7 @@ fn cmd_run(process_started: Instant, force_gpu: bool) -> Result<(), Box<dyn std:
 }
 
 struct Options {
-    model: PathBuf,
+    model: Option<PathBuf>,
     json: bool,
     no_verify: bool,
     threads: Option<usize>,
@@ -113,7 +115,7 @@ fn parse_options(
     args: impl Iterator<Item = String>,
 ) -> Result<Options, Box<dyn std::error::Error>> {
     let mut options = Options {
-        model: snapflow::pipeline::default_model_dir(),
+        model: None,
         json: false,
         no_verify: false,
         threads: None,
@@ -138,7 +140,7 @@ fn parse_options(
             }
             "--model" => {
                 let value = args.next().ok_or("--model requires a directory argument")?;
-                options.model = PathBuf::from(value);
+                options.model = Some(PathBuf::from(value));
             }
             "--rounds" => {
                 let value = args.next().ok_or("--rounds requires a number")?;
@@ -232,9 +234,13 @@ fn open_engine(
     env: &ort::environment::Environment,
     options: &Options,
 ) -> Result<OcrEngine, Box<dyn std::error::Error>> {
+    let model_dir = match &options.model {
+        Some(path) => path.clone(),
+        None => snapflow::pipeline::default_model_dir()?,
+    };
     let engine = OcrEngine::open_with_options(
         env,
-        &options.model,
+        &model_dir,
         OcrEngineOptions {
             verify: !options.no_verify,
             threads: options.threads,
@@ -503,7 +509,268 @@ fn print_capture_json(
     Ok(())
 }
 
+fn cmd_models(args: impl Iterator<Item = String>) -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = args.collect();
+    let Some(subcommand) = args.first() else {
+        return Err("models requires a subcommand: list, install, or uninstall".into());
+    };
+    let rest = &args[1..];
+    match subcommand.as_str() {
+        "list" => models_list(rest),
+        "install" => models_install(rest),
+        "uninstall" => models_uninstall(rest),
+        other => Err(format!(
+            "Unknown models subcommand: {other}; run --help for usage"
+        )
+        .into()),
+    }
+}
+
+fn models_list(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => json = true,
+            other => return Err(format!("models list does not accept argument: {other}").into()),
+        }
+    }
+    let config_path = snapflow::config::config_path()?;
+    let config = snapflow::config::load_from(&config_path)?;
+    let inventory = store::inventory(&config, &config_path)?;
+    let mut entries = Vec::new();
+    if inventory.overridden {
+        let path = inventory.active_path.clone();
+        let installed = path.is_dir();
+        let status = ModelStatus::inspect(&path);
+        let (name, version) = ModelDir::open(&path)
+            .map(|model| {
+                (
+                    model.manifest().name.clone(),
+                    model.manifest().version.clone(),
+                )
+            })
+            .unwrap_or_else(|_| (inventory.active_name.clone(), "1.0.0".into()));
+        let tier = catalog::by_name(&name).map(|spec| spec.tier).unwrap_or("");
+        if json {
+            entries.push(serde_json::json!({
+                "tier": tier,
+                "name": name,
+                "version": version,
+                "path": path.display().to_string(),
+                "installed": installed,
+                "active": true,
+                "status": status.summary(),
+            }));
+        } else {
+            println!(
+                "由 SNAPFLOW_MODEL_DIR 指定，只加载该目录：{}",
+                path.display()
+            );
+            println!(
+                "* {name} {version}  {}  {}",
+                status.summary(),
+                path.display()
+            );
+        }
+        if json {
+            let value = serde_json::json!({
+                "root": inventory.root.display().to_string(),
+                "overridden": true,
+                "active": inventory.active_name,
+                "models": entries,
+            });
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        }
+        return Ok(());
+    }
+
+    if !json {
+        println!("模型目录：{}", inventory.root.display());
+    }
+    for slot in &inventory.slots {
+        let path = &slot.path;
+        let installed = slot.installed;
+        let status = if installed {
+            ModelStatus::inspect(path).summary()
+        } else {
+            "未安装".to_string()
+        };
+        if json {
+            entries.push(serde_json::json!({
+                "tier": slot.spec.tier,
+                "name": slot.spec.name,
+                "version": slot.spec.version,
+                "path": path.display().to_string(),
+                "installed": installed,
+                "active": slot.active,
+                "status": status,
+            }));
+        } else {
+            let marker = if slot.active { "*" } else { " " };
+            println!(
+                "{marker} {:<16} {:<7} {}  {}",
+                slot.spec.name,
+                slot.spec.version,
+                status,
+                path.display()
+            );
+        }
+    }
+    if json {
+        let value = serde_json::json!({
+            "root": inventory.root.display().to_string(),
+            "overridden": false,
+            "active": inventory.active_name,
+            "models": entries,
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    }
+    Ok(())
+}
+
+fn parse_model_operation(
+    args: &[String],
+    command: &str,
+) -> Result<(String, bool), Box<dyn std::error::Error>> {
+    let mut force = false;
+    let mut target = None;
+    for arg in args {
+        match arg.as_str() {
+            "--force" => force = true,
+            other if other.starts_with('-') => {
+                return Err(format!("Unknown argument for models {command}: {other}").into());
+            }
+            other => {
+                if target.is_some() {
+                    return Err(format!("models {command} accepts one model name").into());
+                }
+                target = Some(other.to_string());
+            }
+        }
+    }
+    let target = target.ok_or_else(|| format!("models {command} requires a model name"))?;
+    Ok((target, force))
+}
+
+fn model_tiers(separator: &str) -> String {
+    catalog::ALL
+        .iter()
+        .map(|spec| spec.tier)
+        .collect::<Vec<_>>()
+        .join(separator)
+}
+
+fn models_install(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (target, force) = parse_model_operation(args, "install")?;
+    let spec = catalog::resolve(&target).ok_or_else(|| {
+        format!(
+            "Unknown model: {target}; available: {}",
+            model_tiers(", ")
+        )
+    })?;
+    if store::override_dir().is_some() {
+        return Err(
+            "SNAPFLOW_MODEL_DIR is set; unset it to manage models with `snapflow models`".into(),
+        );
+    }
+    let config_path = snapflow::config::config_path()?;
+    let mut config = snapflow::config::load_from(&config_path)?;
+    let root = store::models_root(&config_path)?;
+    let active_path = store::active_dir(&config, &config_path)?;
+    let active_ready = ModelStatus::inspect(&active_path).is_ready();
+
+    let last_file = std::cell::RefCell::new(String::new());
+    let last_bucket = std::cell::Cell::new(u64::MAX);
+    let outcome = store::install(spec, &root, force, |progress| {
+        let percent_bucket = match progress.total {
+            Some(total) if total > 0 => {
+                progress.downloaded.saturating_mul(20) / total
+            }
+            _ => 0,
+        };
+        let changed = *last_file.borrow() != progress.file
+            || last_bucket.get() != percent_bucket
+            || progress.downloaded == 0
+            || progress.total == Some(progress.downloaded);
+        if changed {
+            *last_file.borrow_mut() = progress.file.clone();
+            last_bucket.set(percent_bucket);
+            let detail = match progress.total {
+                Some(total) if total > 0 => format!(
+                    "{}% ({}/{})",
+                    (progress.downloaded.saturating_mul(100) / total).min(100),
+                    snapflow::console::format_bytes(progress.downloaded),
+                    snapflow::console::format_bytes(total)
+                ),
+                _ => snapflow::console::format_bytes(progress.downloaded),
+            };
+            eprint!("\r  下载 {}：{}   ", progress.file, detail);
+        }
+    });
+    let printed_progress = !last_file.borrow().is_empty();
+    if printed_progress {
+        eprintln!();
+    }
+    let outcome = outcome?;
+    let path = outcome.path().to_path_buf();
+    match &outcome {
+        fetch::InstallOutcome::Installed(_) => println!("模型已下载到：{}", path.display()),
+        fetch::InstallOutcome::AlreadyInstalled(_) => {
+            println!("模型已安装，跳过下载：{}", path.display())
+        }
+    }
+
+    if !active_ready && config.models.active != spec.name {
+        let previous = config.models.active.clone();
+        config.models.active = spec.name.to_string();
+        match snapflow::config::save_to(&config_path, &config) {
+            Ok(()) => println!("已设为当前模型：{}", spec.name),
+            Err(error) => {
+                config.models.active = previous;
+                eprintln!("Warning: 模型已安装，但保存当前模型设置失败：{error}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn models_uninstall(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (target, force) = parse_model_operation(args, "uninstall")?;
+    let spec = catalog::resolve(&target).ok_or_else(|| {
+        format!(
+            "Unknown model: {target}; available: {}",
+            model_tiers(", ")
+        )
+    })?;
+    if store::override_dir().is_some() {
+        return Err(
+            "SNAPFLOW_MODEL_DIR is set; unset it to manage models with `snapflow models`".into(),
+        );
+    }
+    let config_path = snapflow::config::config_path()?;
+    let config = snapflow::config::load_from(&config_path)?;
+    let root = store::models_root(&config_path)?;
+    let active_path = store::active_dir(&config, &config_path)?;
+    let removed = match store::uninstall(spec, &root, force, &active_path) {
+        Ok(path) => path,
+        Err(ModelError::ActiveModel(name)) => {
+            return Err(format!(
+                "无法删除当前模型 {name}：请先切换当前模型，或加上 --force"
+            )
+            .into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    println!("已删除模型：{}", removed.display());
+    if config.models.active == spec.name {
+        println!("当前模型仍指向 {}，可在控制台或重新安装后使用", spec.name);
+    }
+    Ok(())
+}
+
 fn print_help() {
+    let tiers = model_tiers("|");
+    let default_model = snapflow::config::DEFAULT_ACTIVE_MODEL;
     println!(
         "\
 SnapFlow
@@ -518,14 +785,18 @@ Usage:
   snapflow bench-ocr <image>... [--model <dir>] [--rounds N] [--no-verify] [--threads N] [--force-gpu]
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]
   snapflow capture-frame --list
+  snapflow models list [--json]
+  snapflow models install <{tiers}> [--force]
+  snapflow models uninstall <{tiers}> [--force]
 
 OCR uses the CPU by default; on macOS, --force-gpu switches to the CoreML execution provider.
 
 `run` listens for global hotkeys configured in $XDG_CONFIG_HOME/snapflow/config.toml
 (or %APPDATA%\\snapflow\\config.toml on Windows). Launching without arguments opens
 the console according to `[general] open_console_on_launch` (default true).
-The model directory defaults to SNAPFLOW_MODEL_DIR, otherwise {DEFAULT_MODEL_DIR}.
-Use tools/fetch_ocr_models.py to generate the model directory."
+Models are downloaded to the `models` directory next to the config file; the active
+model defaults to {default_model} and can be selected in the console or with
+`[models] active`. Set SNAPFLOW_MODEL_DIR to load only that specific model directory."
     );
 }
 
@@ -551,5 +822,25 @@ mod tests {
     fn force_gpu_flag_is_accepted_by_app_launch_commands() {
         assert!(parse_force_gpu(["--force-gpu".to_string()].into_iter(), "run").unwrap());
         assert!(!parse_force_gpu([].into_iter(), "run").unwrap());
+    }
+
+    #[test]
+    fn model_operation_parsing_accepts_force_and_rejects_bad_input() {
+        let (target, force) =
+            parse_model_operation(&["small".to_string(), "--force".to_string()], "install")
+                .unwrap();
+        assert_eq!(target, "small");
+        assert!(force);
+        let (target, force) =
+            parse_model_operation(&["pp-ocrv6-tiny".to_string()], "uninstall").unwrap();
+        assert_eq!(target, "pp-ocrv6-tiny");
+        assert!(!force);
+        assert!(parse_model_operation(&[], "install").is_err());
+        assert!(
+            parse_model_operation(&["small".to_string(), "--bad".to_string()], "install").is_err()
+        );
+        assert!(
+            parse_model_operation(&["small".to_string(), "tiny".to_string()], "install").is_err()
+        );
     }
 }

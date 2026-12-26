@@ -330,29 +330,30 @@ for t in 0..T:
 
 任何一项失败都返回可读错误，包含模型名、版本与具体字段，不做静默降级。
 
-## 7. 模型打包
+## 7. 模型打包与下载
 
-开发期脚本 `tools/fetch_ocr_models.py` 负责生成模型目录，运行时不下载：
+运行期由 `src/model/fetch.rs` 下载并生成模型目录，`snapflow models install <tier>` 或控制台/首次引导触发：
 
-1. 从 HuggingFace 下载 `PaddlePaddle/PP-OCRv6_small_det_onnx` 与 `PP-OCRv6_small_rec_onnx` 的 `inference.onnx` 与 `inference.yml`。
+1. 从 HuggingFace 下载 `PaddlePaddle/PP-OCRv6_{tier}_det_onnx` 与 `PP-OCRv6_{tier}_rec_onnx` 的 `inference.onnx` 与 `inference.yml`。
 2. 从识别模型的 `inference.yml` 解析 `PostProcess.character_dict`，写为 `charset.txt`。
 3. 从同一份 yml 解析检测阈值，与预处理器参数一起写入 manifest。
-4. 计算所有文件的 SHA-256。
-5. 输出到 `models/pp-ocrv6-small/1.0.0/`。
+4. 计算所有文件的 SHA-256，校验临时目录后原子替换到最终目录。
 
 ```text
-models/pp-ocrv6-small/1.0.0/
+<config_dir>/models/pp-ocrv6-small/1.0.0/
   manifest.json
   det.onnx
   rec.onnx
   charset.txt
 ```
 
+默认模型根目录是 `config.toml` 所在目录的 `models`，当前模型由 `[models] active` 选择；`SNAPFLOW_MODEL_DIR` 设置时只加载指定目录。详见[OCR 模型下载与管理](../models/design.md)。开发期仍可用 `tools/fetch_ocr_models.py` 生成兼容目录用于对照。
+
 字符表必须随模型一起版本化。官方 ONNX 没有 `character` 元数据，不能依赖运行时从模型读取。
 
 解析字符表时按换行切分，只去掉行尾的 `\r`，不要做 trim：v6 字典中存在全角空格等空白项，trim 会破坏索引。字符数按 Unicode 标量值统计，不按字节数。
 
-`tools/fetch_ocr_models.py` 用最小 YAML 标量解析处理单引号项（如 `''''` 表示单引号），不引入 PyYAML 依赖。
+下载器的标量解析与脚本一致，处理单引号项（如 `''''` 表示单引号），不引入 YAML 依赖。
 
 ## 8. 线程、取消与内存
 
@@ -482,8 +483,8 @@ pub enum OcrError {
 ## 14. 使用方式
 
 ```bash
-# 下载模型并生成 manifest（约 30MB，运行时不下载）
-python3 tools/fetch_ocr_models.py --tier small
+# 下载模型（默认保存到配置目录下的 models）
+cargo run --release -- models install small
 
 # 输出文本
 cargo run --release -- ocr screenshot.png
@@ -498,6 +499,6 @@ cargo run --release -- bench-ocr screenshot.png --rounds 5
 cargo run --release -- bench-ocr screenshot.png --force-gpu
 ```
 
-模型目录默认取环境变量 `SNAPFLOW_MODEL_DIR`，否则为 `models/pp-ocrv6-small/1.0.0`。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`bench-ocr`、`capture`、`run` 和无参数启动。
+模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`bench-ocr`、`capture`、`run` 和无参数启动。
 
 输入图片由 CLI 转为 BGRA8 后交给 `ImageRef`；接入截图流程时直接使用采集缓冲，不需要这层转换。

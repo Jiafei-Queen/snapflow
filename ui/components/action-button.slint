@@ -4,10 +4,12 @@ export component ActionButton {
     in property <string> label;
     in property <bool> primary: false;
     in property <bool> focused: false;
+    in property <bool> enabled: true;
     callback clicked();
 
     height: 32px;
     min-width: max(84px, button-layout.preferred-width);
+    opacity: root.enabled ? 1.0 : 0.45;
 
     background := Rectangle {
         background: root.primary
@@ -46,7 +48,8 @@ export component ActionButton {
     }
 
     touch := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
 
         clicked => {
             root.clicked();

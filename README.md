@@ -7,8 +7,8 @@ SnapFlow 是桌面截图工具，在框选后提供本机 OCR 与翻译，并允
 ## 快速开始
 
 ```bash
-# 1. 下载 PP-OCRv6 small 模型并生成 manifest（约 30MB，仅开发期执行）
-python3 tools/fetch_ocr_models.py --tier small
+# 1. 下载 PP-OCRv6 small 模型（默认保存到配置目录下的 models）
+cargo run --release -- models install small
 
 # 2. 识别图片
 cargo run --release -- ocr screenshot.png
@@ -41,7 +41,7 @@ cargo run --release
 
 `run` 默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
 
-模型默认从 `models/pp-ocrv6-small/1.0.0/` 加载，也可以用 `--model` 或环境变量 `SNAPFLOW_MODEL_DIR` 指定。OCR 默认使用 CPU；macOS 上传入 `--force-gpu` 可切换到 CoreML 执行提供者（当前模型下更慢，详见 [OCR 设计](docs/ocr/design.md)）。
+模型默认从 `$XDG_CONFIG_HOME/snapflow/models/pp-ocrv6-small/1.0.0/`（或 `~/.config/snapflow/models/...`、Windows `%APPDATA%\snapflow\models\...`）加载，也可以在配置中用 `[models] active` 切换 tiny / small / medium，或用 `--model`、环境变量 `SNAPFLOW_MODEL_DIR` 指定具体模型目录。模型可在控制台“模型”页或 `snapflow models list/install/uninstall` 管理，详见[OCR 模型下载与管理](docs/models/design.md)。OCR 默认使用 CPU；macOS 上传入 `--force-gpu` 可切换到 CoreML 执行提供者（当前模型下更慢，详见 [OCR 设计](docs/ocr/design.md)）。
 
 macOS 首次采集需要屏幕录制权限，可显式发起申请：
 
@@ -55,8 +55,10 @@ cargo run --release -- capture-frame --request-permission
 
 - [架构设计](docs/architecture.md)
 - [OCR 设计](docs/ocr/design.md)
+- [OCR 模型下载与管理](docs/models/design.md)
 - [控制台](docs/ui/console.md)
 - [通用设置](docs/config/general.md)
+- [模型配置](docs/config/models.md)
 - [热键与配置](docs/config/hotkeys.md)
 - [界面设计](docs/ui/design.md)
 
@@ -66,7 +68,7 @@ cargo run --release -- capture-frame --request-permission
 cargo test
 ```
 
-端到端测试需要模型与样例图：
+端到端测试需要模型与样例图（可先运行 `cargo run --release -- models install small` 并指定默认模型目录，或手动指定其他已安装模型）：
 
 ```bash
 SNAPFLOW_MODEL_DIR=models/pp-ocrv6-small/1.0.0 \

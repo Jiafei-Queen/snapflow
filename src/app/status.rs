@@ -214,7 +214,7 @@ mod tests {
     fn long_message_wraps_and_grows() {
         let hud = layout(
             StatusKind::Error,
-            "识别失败：模型目录错误：找不到 manifest.json，请检查 SNAPFLOW_MODEL_DIR 或 models/pp-ocrv6-small/1.0.0 是否存在并包含完整文件",
+            "识别失败：模型目录错误：找不到 manifest.json，请检查 SNAPFLOW_MODEL_DIR 或配置目录下 models/pp-ocrv6-small/1.0.0 是否存在并包含完整文件",
         );
         assert_eq!(hud.width, 440.0);
         assert!(hud.height > 44.0);
@@ -229,7 +229,7 @@ mod tests {
     fn long_english_token_wraps_at_space_instead_of_mid_word() {
         let hud = layout(
             StatusKind::Error,
-            "识别失败：模型目录错误：找不到 manifest.json，请检查 SNAPFLOW_MODEL_DIR 或 models/pp-ocrv6-small/1.0.0 是否存在并包含完整文件",
+            "识别失败：模型目录错误：找不到 manifest.json，请检查 SNAPFLOW_MODEL_DIR 或配置目录下 models/pp-ocrv6-small/1.0.0 是否存在并包含完整文件",
         );
         let lines: Vec<&str> = hud.text.lines().collect();
         assert!(

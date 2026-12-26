@@ -7,8 +7,9 @@
 - [x] 菜单栏/托盘图标（macOS `NSStatusItem`）：打开控制台、快捷动作、暂停/恢复热键、退出。
 - [x] 设置：启动打开控制台、登录时启动（macOS LaunchAgent / Linux XDG autostart）、热键录制修改并立即生效。
 - [x] 权限与模型检查、诊断信息复制与脱敏、打开模型/配置文件夹。
+- [x] OCR 模型下载、列表、切换与删除（Console 模型页、首次引导下载、`snapflow models list/install/uninstall`）。
 - [ ] 历史记录页与缓存管理（等待 `store`）。
-- [ ] 翻译设置与模型下载（等待翻译后端与模型管理）。
+- [ ] 翻译设置与翻译模型下载（等待翻译后端）。
 - [ ] Windows/Linux 托盘、Windows 单实例命名管道与自启注册表。
 - [ ] 图形化菜单栏图标（当前为 `SF` 文本）。
 

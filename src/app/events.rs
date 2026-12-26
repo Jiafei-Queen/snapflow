@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
+use crate::console::ModelDownloadInfo;
 use crate::hotkey::HotkeyAction;
 use crate::pipeline::OcrReady;
 use crate::platform::hotkey_capture::CapturedKey;
@@ -46,6 +47,14 @@ pub enum AppEvent {
         token: u64,
     },
     CapturedKey(CapturedKey),
+    ModelDownloadProgress {
+        tier: String,
+        info: ModelDownloadInfo,
+    },
+    ModelDownloadFinished {
+        tier: String,
+        outcome: Result<std::path::PathBuf, String>,
+    },
 }
 
 pub struct EventSink {

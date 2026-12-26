@@ -10,14 +10,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::capture::{CaptureError, Frame, PixelRect};
+use crate::model::{ModelError, store as model_store};
 use crate::ocr::{OcrEngine, OcrEngineOptions, OcrError, OcrOutput};
 
-pub const DEFAULT_MODEL_DIR: &str = "models/pp-ocrv6-small/1.0.0";
-
-pub fn default_model_dir() -> PathBuf {
-    std::env::var_os("SNAPFLOW_MODEL_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL_DIR))
+pub fn default_model_dir() -> Result<PathBuf, ModelError> {
+    model_store::active_dir_from_environment()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -64,7 +61,13 @@ pub struct OcrJob {
 }
 
 pub struct OcrWorker {
-    jobs: Sender<OcrJob>,
+    messages: Sender<WorkerMessage>,
+}
+
+enum WorkerMessage {
+    Job(OcrJob),
+    Switch(PathBuf),
+    Unload(Sender<()>),
 }
 
 impl OcrWorker {
@@ -74,16 +77,34 @@ impl OcrWorker {
         on_result: impl Fn(OcrReady) + Send + 'static,
     ) -> Result<Self, PipelineError> {
         let model_dir = model_dir.as_ref().to_path_buf();
-        let (jobs, job_rx) = mpsc::channel();
+        let (messages, message_rx) = mpsc::channel();
         thread::Builder::new()
             .name("snapflow-ocr".into())
-            .spawn(move || worker_loop(&model_dir, force_gpu, job_rx, on_result))
+            .spawn(move || worker_loop(model_dir, force_gpu, message_rx, on_result))
             .map_err(|error| PipelineError::Spawn(error.to_string()))?;
-        Ok(Self { jobs })
+        Ok(Self { messages })
     }
 
     pub fn submit(&self, job: OcrJob) -> Result<(), PipelineError> {
-        self.jobs.send(job).map_err(|_| PipelineError::WorkerExited)
+        self.messages
+            .send(WorkerMessage::Job(job))
+            .map_err(|_| PipelineError::WorkerExited)
+    }
+
+    /// 切换模型目录；下一次任务会重新打开模型。
+    pub fn switch_model(&self, model_dir: impl Into<PathBuf>) -> Result<(), PipelineError> {
+        self.messages
+            .send(WorkerMessage::Switch(model_dir.into()))
+            .map_err(|_| PipelineError::WorkerExited)
+    }
+
+    /// 卸载当前会话并等待完成，便于随后删除模型文件。
+    pub fn unload_model(&self) -> Result<(), PipelineError> {
+        let (done, wait) = mpsc::channel();
+        self.messages
+            .send(WorkerMessage::Unload(done))
+            .map_err(|_| PipelineError::WorkerExited)?;
+        wait.recv().map_err(|_| PipelineError::WorkerExited)
     }
 }
 
@@ -110,38 +131,50 @@ struct Session {
 }
 
 fn worker_loop(
-    model_dir: &Path,
+    mut model_dir: PathBuf,
     force_gpu: bool,
-    job_rx: Receiver<OcrJob>,
+    message_rx: Receiver<WorkerMessage>,
     on_result: impl Fn(OcrReady),
 ) {
     let mut session: Option<Session> = None;
-    while let Ok(job) = job_rx.recv() {
-        let started = Instant::now();
-        let result = process_job(&mut session, model_dir, force_gpu, &job);
-        let (outcome, timings) = match result {
-            Ok((outcome, model_load, ocr)) => (
-                outcome,
-                OcrTimings {
-                    model_load,
-                    ocr,
-                    total: started.elapsed(),
-                },
-            ),
-            Err((error, model_load, ocr)) => (
-                Err(error),
-                OcrTimings {
-                    model_load,
-                    ocr,
-                    total: started.elapsed(),
-                },
-            ),
-        };
-        on_result(OcrReady {
-            generation: job.generation,
-            outcome,
-            timings,
-        });
+    while let Ok(message) = message_rx.recv() {
+        match message {
+            WorkerMessage::Job(job) => {
+                let started = Instant::now();
+                let result = process_job(&mut session, &model_dir, force_gpu, &job);
+                let (outcome, timings) = match result {
+                    Ok((outcome, model_load, ocr)) => (
+                        outcome,
+                        OcrTimings {
+                            model_load,
+                            ocr,
+                            total: started.elapsed(),
+                        },
+                    ),
+                    Err((error, model_load, ocr)) => (
+                        Err(error),
+                        OcrTimings {
+                            model_load,
+                            ocr,
+                            total: started.elapsed(),
+                        },
+                    ),
+                };
+                on_result(OcrReady {
+                    generation: job.generation,
+                    outcome,
+                    timings,
+                });
+            }
+            WorkerMessage::Switch(path) => {
+                model_dir = path;
+                session = None;
+            }
+            WorkerMessage::Unload(done) => {
+                session = None;
+                let _ = done.send(());
+            }
+        }
     }
 }
 
@@ -236,14 +269,5 @@ mod tests {
     fn empty_output_has_no_text() {
         assert!(assemble_text(&output(&[])).is_none());
         assert!(assemble_text(&output(&["", "   "])).is_none());
-    }
-
-    #[test]
-    fn default_model_dir_prefers_environment() {
-        if let Some(value) = std::env::var_os("SNAPFLOW_MODEL_DIR") {
-            assert_eq!(default_model_dir(), PathBuf::from(value));
-        } else {
-            assert_eq!(default_model_dir(), PathBuf::from(DEFAULT_MODEL_DIR));
-        }
     }
 }

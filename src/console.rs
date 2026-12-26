@@ -9,6 +9,7 @@ use crate::model::{ModelDir, ModelError};
 pub enum ConsolePage {
     Overview,
     Settings,
+    Models,
     Diagnostics,
 }
 
@@ -68,6 +69,52 @@ impl OnboardingStep {
             6 => Some(Self::Done),
             _ => None,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelDownloadInfo {
+    pub tier: String,
+    pub file: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+impl ModelDownloadInfo {
+    pub fn progress_text(&self) -> String {
+        match self.total {
+            Some(total) if total > 0 => {
+                let percent = (self.downloaded.min(total) as f64 / total as f64 * 100.0).round();
+                format!(
+                    "{}% （{} / {}）",
+                    percent,
+                    format_bytes(self.downloaded),
+                    format_bytes(total)
+                )
+            }
+            _ => format_bytes(self.downloaded),
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        if self.file.is_empty() {
+            "准备下载模型…".to_string()
+        } else {
+            format!("正在下载 {}：{}", self.file, self.progress_text())
+        }
+    }
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    let bytes_f = bytes as f64;
+    if bytes_f >= MIB {
+        format!("{:.1} MB", bytes_f / MIB)
+    } else if bytes_f >= KIB {
+        format!("{:.1} KB", bytes_f / KIB)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -181,6 +228,10 @@ pub struct OnboardingContext<'a> {
     pub permission_requested: bool,
     pub model_status: &'a ModelStatus,
     pub model_path: &'a Path,
+    pub model_installed: bool,
+    pub model_overridden: bool,
+    pub model_download: Option<&'a ModelDownloadInfo>,
+    pub model_download_error: Option<&'a str>,
     pub clipboard_hotkey: &'a str,
     pub translate_hotkey: &'a str,
     pub open_console_on_launch: bool,
@@ -190,6 +241,7 @@ pub struct OnboardingView {
     pub title: String,
     pub body: String,
     pub primary_label: String,
+    pub primary_enabled: bool,
     pub secondary_label: String,
     pub has_secondary: bool,
 }
@@ -199,6 +251,7 @@ pub fn onboarding_view(step: OnboardingStep, context: &OnboardingContext<'_>) ->
         title: String::new(),
         body: String::new(),
         primary_label: String::new(),
+        primary_enabled: true,
         secondary_label: String::new(),
         has_secondary: false,
     };
@@ -236,6 +289,8 @@ pub fn onboarding_view(step: OnboardingStep, context: &OnboardingContext<'_>) ->
         }
         OnboardingStep::Model => {
             let status = context.model_status.summary();
+            view.secondary_label = "打开模型文件夹".into();
+            view.has_secondary = true;
             if context.model_status.is_ready() {
                 view.title = "OCR 模型已就绪".into();
                 view.body = format!(
@@ -243,16 +298,47 @@ pub fn onboarding_view(step: OnboardingStep, context: &OnboardingContext<'_>) ->
                     context.model_path.display()
                 );
                 view.primary_label = "下一步".into();
-            } else {
+            } else if let Some(download) = context.model_download {
+                view.title = "正在下载 OCR 模型".into();
+                view.body = format!(
+                    "当前状态：{status}\n模型目录：{}\n\n正在下载 {}（{}）\n下载完成后会校验文件哈希，并在这里显示模型的绝对路径。",
+                    context.model_path.display(),
+                    download.file,
+                    download.progress_text()
+                );
+                view.primary_label = "下载中…".into();
+                view.primary_enabled = false;
+            } else if context.model_overridden {
                 view.title = "准备 OCR 模型".into();
                 view.body = format!(
-                    "当前状态：{status}\n模型目录：{}\n\n请把 OCR 模型文件放到模型目录中（包含 manifest.json），然后点击「重新检查」。",
+                    "当前状态：{status}\n模型目录：{}\n\n模型目录由 SNAPFLOW_MODEL_DIR 指定，SnapFlow 只加载该目录。请确认其中包含有效的模型文件（manifest.json），然后点击「重新检查」。",
                     context.model_path.display()
                 );
                 view.primary_label = "重新检查".into();
+            } else if let Some(error) = context.model_download_error {
+                view.title = "OCR 模型下载失败".into();
+                view.body = format!(
+                    "当前状态：{status}\n模型目录：{}\n\n下载失败：{error}\n\n请检查网络后重试；也可以手动把模型文件放到模型目录中，再点击「重新检查」。",
+                    context.model_path.display()
+                );
+                view.primary_label = if context.model_installed {
+                    "重新下载模型".into()
+                } else {
+                    "重试下载".into()
+                };
+            } else {
+                let primary = if context.model_installed {
+                    "重新下载模型"
+                } else {
+                    "下载模型"
+                };
+                view.title = "下载 OCR 模型".into();
+                view.body = format!(
+                    "当前状态：{status}\n模型目录：{}\n\n点击「{primary}」从 HuggingFace 下载官方 PP-OCRv6 模型并校验文件哈希。下载完成后会显示模型的绝对路径。",
+                    context.model_path.display()
+                );
+                view.primary_label = primary.into();
             }
-            view.secondary_label = "打开模型文件夹".into();
-            view.has_secondary = true;
         }
         OnboardingStep::Hotkeys => {
             view.title = "确认快捷键".into();
@@ -520,7 +606,11 @@ mod tests {
             permission_granted: false,
             permission_requested: false,
             model_status: &missing,
-            model_path: Path::new("models/pp-ocrv6-small/1.0.0"),
+            model_path: Path::new("/home/u/.config/snapflow/models/pp-ocrv6-small/1.0.0"),
+            model_installed: false,
+            model_overridden: false,
+            model_download: None,
+            model_download_error: None,
             clipboard_hotkey: "<M-S-s>",
             translate_hotkey: "<M-S-t>",
             open_console_on_launch: true,
@@ -537,8 +627,40 @@ mod tests {
         assert_eq!(permission.primary_label, "重新检查");
 
         let model = onboarding_view(OnboardingStep::Model, &requested);
+        assert_eq!(model.primary_label, "下载模型");
+        assert!(model.primary_enabled);
+        assert!(model.body.contains("/home/u/.config"));
+
+        let download = ModelDownloadInfo {
+            tier: "small".into(),
+            file: "det.onnx".into(),
+            downloaded: 1_000_000,
+            total: Some(2_000_000),
+        };
+        let downloading = OnboardingContext {
+            model_download: Some(&download),
+            ..requested
+        };
+        let model = onboarding_view(OnboardingStep::Model, &downloading);
+        assert_eq!(model.primary_label, "下载中…");
+        assert!(!model.primary_enabled);
+        assert!(model.body.contains("50%"));
+
+        let failed = OnboardingContext {
+            model_download_error: Some("timeout"),
+            ..requested
+        };
+        let model = onboarding_view(OnboardingStep::Model, &failed);
+        assert_eq!(model.primary_label, "重试下载");
+        assert!(model.body.contains("timeout"));
+
+        let overridden = OnboardingContext {
+            model_overridden: true,
+            ..requested
+        };
+        let model = onboarding_view(OnboardingStep::Model, &overridden);
         assert_eq!(model.primary_label, "重新检查");
-        assert!(model.body.contains("找不到 manifest.json"));
+        assert!(model.body.contains("SNAPFLOW_MODEL_DIR"));
 
         let ready = ModelStatus::Ready {
             name: "PP-OCRv6".into(),
@@ -551,6 +673,7 @@ mod tests {
         };
         let model = onboarding_view(OnboardingStep::Model, &context);
         assert_eq!(model.primary_label, "下一步");
+        assert!(model.body.contains("已就绪"));
         let done = onboarding_view(OnboardingStep::Done, &context);
         assert!(done.body.contains("snapflow console"));
         assert!(done.body.contains("启动时打开控制台"));
