@@ -12,7 +12,7 @@
 
 ## 菜单栏图标
 
-macOS 使用 `NSStatusItem`，按钮文字为 `SF`，悬停提示“SnapFlow — 监听中 / 已暂停”。菜单项：
+macOS 使用 `NSStatusItem`，按钮显示 `assets/icons/tray/macos/tray-template@2x.png` 模板图标（18 pt，随菜单栏外观自动反色；解码失败时回退为 `SF` 文本），悬停提示“SnapFlow — 监听中 / 已暂停”。菜单项：
 
 - 打开控制台
 - OCR 到剪贴板

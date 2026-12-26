@@ -2,13 +2,15 @@
 
 use std::cell::RefCell;
 
+use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
+    NSCellImagePosition, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem,
+    NSVariableStatusItemLength,
 };
-use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
+use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSSize, NSString};
 
 use super::super::tray::{TrayAction, TrayError};
 
@@ -17,6 +19,26 @@ const TAG_CAPTURE_CLIPBOARD: isize = 2;
 const TAG_CAPTURE_TRANSLATE: isize = 3;
 const TAG_TOGGLE_PAUSE: isize = 4;
 const TAG_QUIT: isize = 5;
+
+/// 36 px (@2x) template PNG rendered from `assets/icons/src/snapflow-tray-template.svg`.
+/// The tray button displays it at 18 pt; template images let AppKit recolor the
+/// glyph for light, dark, and tinted menu bars automatically.
+const TRAY_TEMPLATE_2X: &[u8] =
+    include_bytes!("../../../assets/icons/tray/macos/tray-template@2x.png");
+
+fn tray_template_image() -> Option<Retained<NSImage>> {
+    // SAFETY: the byte pointer is valid for `TRAY_TEMPLATE_2X.len()` bytes.
+    let data = unsafe {
+        NSData::dataWithBytes_length(TRAY_TEMPLATE_2X.as_ptr().cast(), TRAY_TEMPLATE_2X.len())
+    };
+    let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+    image.setSize(NSSize {
+        width: 18.0,
+        height: 18.0,
+    });
+    image.setTemplate(true);
+    Some(image)
+}
 
 type TrayCallback = Box<dyn Fn(TrayAction)>;
 
@@ -122,7 +144,14 @@ impl MacosTray {
         let button = status_item
             .button(mtm)
             .ok_or_else(|| TrayError::Native("status item has no button".into()))?;
-        button.setTitle(&NSString::from_str("SF"));
+        // 优先使用图形化模板图标；图片解码失败时回退到文本占位，保证托盘仍可用。
+        if let Some(image) = tray_template_image() {
+            button.setImage(Some(&image));
+            button.setImagePosition(NSCellImagePosition::ImageOnly);
+            button.setTitle(&NSString::from_str(""));
+        } else {
+            button.setTitle(&NSString::from_str("SF"));
+        }
         button.setToolTip(Some(&NSString::from_str("SnapFlow — 监听中")));
 
         Ok(Self {
