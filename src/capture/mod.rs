@@ -2,9 +2,11 @@
 //!
 //! 采集层统一输出 BGRA8 冻结帧；坐标一律以显示器本地物理像素表示选区。
 
+mod convert;
 mod fake;
 mod worker;
 
+pub use convert::swizzle_bgra_to_rgba;
 pub use fake::FakeCapture;
 pub use worker::{CaptureResult, CaptureTarget, CaptureTimings, CaptureWorker, CapturedFrame};
 

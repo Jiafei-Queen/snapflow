@@ -2,6 +2,9 @@
 
 use crate::capture::{CaptureBackend, CaptureError, PermissionState};
 
+pub mod geometry;
+pub mod window;
+
 #[cfg(target_os = "macos")]
 mod macos;
 

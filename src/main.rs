@@ -5,18 +5,18 @@ use std::time::{Duration, Instant};
 use snapflow::capture::{CaptureTarget, CaptureWorker, CapturedFrame, DisplayId, Frame};
 use snapflow::image::ImageRef;
 use snapflow::ocr::{OcrEngine, OcrOutput};
+use snapflow::pipeline::DEFAULT_MODEL_DIR;
 use snapflow::platform;
 
-const DEFAULT_MODEL: &str = "models/pp-ocrv6-small/1.0.0";
-
 fn main() {
-    if let Err(error) = run() {
+    let process_started = Instant::now();
+    if let Err(error) = run(process_started) {
         eprintln!("错误: {error}");
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty()
         || args[0] == "help"
@@ -33,9 +33,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match command.as_str() {
         "ocr" => cmd_ocr(parse_options(rest)?),
         "bench-ocr" => cmd_bench(parse_options(rest)?),
+        "capture" => cmd_capture(rest, process_started),
         "capture-frame" => cmd_capture_frame(parse_capture_frame_options(rest)?),
         other => Err(format!("未知命令: {other}，运行 --help 查看用法").into()),
     }
+}
+
+fn cmd_capture(
+    args: impl Iterator<Item = String>,
+    process_started: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(arg) = args.into_iter().next() {
+        return Err(format!("capture 不接受参数: {arg}").into());
+    }
+    let code = snapflow::app::run_capture(process_started)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 struct Options {
@@ -51,9 +66,7 @@ fn parse_options(
     args: impl Iterator<Item = String>,
 ) -> Result<Options, Box<dyn std::error::Error>> {
     let mut options = Options {
-        model: std::env::var_os("SNAPFLOW_MODEL_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_MODEL)),
+        model: snapflow::pipeline::default_model_dir(),
         json: false,
         no_verify: false,
         threads: None,
@@ -444,12 +457,13 @@ fn print_help() {
 SnapFlow
 
 用法:
+  snapflow capture
   snapflow ocr <图片>... [--model <目录>] [--json] [--no-verify] [--threads N]
   snapflow bench-ocr <图片>... [--model <目录>] [--rounds N] [--no-verify] [--threads N]
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]
   snapflow capture-frame --list
 
-模型目录默认取 SNAPFLOW_MODEL_DIR，否则为 {DEFAULT_MODEL}。
+模型目录默认取 SNAPFLOW_MODEL_DIR，否则为 {DEFAULT_MODEL_DIR}。
 用 tools/fetch_ocr_models.py 生成模型目录。"
     );
 }

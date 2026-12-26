@@ -1,0 +1,258 @@
+import { Theme } from "theme.slint";
+
+export struct UiRect {
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+}
+
+export enum InputKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Enter,
+    Escape,
+    Other,
+}
+
+export component Overlay inherits Window {
+    in property <image> frame;
+    in property <bool> has-selection;
+    in property <UiRect> mask-top;
+    in property <UiRect> mask-bottom;
+    in property <UiRect> mask-left;
+    in property <UiRect> mask-right;
+    in property <UiRect> border-inner;
+    in property <UiRect> border-outer;
+    in property <UiRect> readout-rect;
+    in property <bool> has-readout;
+    in property <string> readout-text;
+    in property <string> hint-text;
+    in property <bool> has-cursor;
+    in property <length> cursor-x;
+    in property <length> cursor-y;
+
+    callback pointer-down(x: length, y: length);
+    callback pointer-move(x: length, y: length);
+    callback pointer-up(x: length, y: length);
+    callback pointer-cancel();
+    callback pointer-hover(x: length, y: length);
+    callback key-input(key: InputKey, shift: bool);
+    callback pump();
+
+    public function grab-focus() {
+        key-focus.focus();
+    }
+
+    title: "SnapFlow";
+    no-frame: true;
+    background: Theme.ink;
+    forward-focus: key-focus;
+
+    Image {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        source: root.frame;
+        image-fit: fill;
+    }
+
+    Rectangle {
+        x: root.mask-top.x;
+        y: root.mask-top.y;
+        width: root.mask-top.width;
+        height: root.mask-top.height;
+        background: Theme.mask;
+    }
+    Rectangle {
+        x: root.mask-bottom.x;
+        y: root.mask-bottom.y;
+        width: root.mask-bottom.width;
+        height: root.mask-bottom.height;
+        background: Theme.mask;
+    }
+    Rectangle {
+        x: root.mask-left.x;
+        y: root.mask-left.y;
+        width: root.mask-left.width;
+        height: root.mask-left.height;
+        background: Theme.mask;
+    }
+    Rectangle {
+        x: root.mask-right.x;
+        y: root.mask-right.y;
+        width: root.mask-right.width;
+        height: root.mask-right.height;
+        background: Theme.mask;
+    }
+
+    if root.has-selection : Rectangle {
+        x: root.border-outer.x;
+        y: root.border-outer.y;
+        width: root.border-outer.width;
+        height: root.border-outer.height;
+        border-width: 1px;
+        border-color: Theme.ink;
+        background: Theme.clear;
+    }
+    if root.has-selection : Rectangle {
+        x: root.border-inner.x;
+        y: root.border-inner.y;
+        width: root.border-inner.width;
+        height: root.border-inner.height;
+        border-width: 1px;
+        border-color: Theme.paper;
+        background: Theme.clear;
+    }
+
+    if root.has-readout : Rectangle {
+        x: root.readout-rect.x;
+        y: root.readout-rect.y;
+        width: root.readout-rect.width;
+        height: 22px;
+        border-radius: 3px;
+        background: Theme.signal;
+
+        Text {
+            x: 8px;
+            y: 0;
+            width: parent.width - 16px;
+            height: parent.height;
+            text: root.readout-text;
+            color: Theme.ink;
+            font-family: Theme.font-readout;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: left;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.hint-text != "" : HorizontalLayout {
+        x: 16px;
+        y: parent.height - 44px;
+        width: parent.width - 32px;
+        height: 28px;
+        alignment: center;
+
+        hint-pill := Rectangle {
+            height: 28px;
+            border-radius: 14px;
+            background: Theme.hint-surface;
+            border-width: 1px;
+            border-color: Theme.line;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                alignment: center;
+
+                Text {
+                    text: root.hint-text;
+                    color: Theme.muted;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    key-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.key-input(InputKey.Escape, event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.key-input(InputKey.Enter, event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) {
+                root.key-input(InputKey.Left, event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.key-input(InputKey.Right, event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.key-input(InputKey.Up, event.modifiers.shift);
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.key-input(InputKey.Down, event.modifiers.shift);
+                return accept;
+            }
+            root.key-input(InputKey.Other, event.modifiers.shift);
+            reject
+        }
+    }
+
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: crosshair;
+
+        pointer-event(event) => {
+            root.pointer-hover(self.mouse-x, self.mouse-y);
+            if (event.kind == PointerEventKind.down) {
+                if (event.button == PointerEventButton.left) {
+                    root.pointer-down(self.mouse-x, self.mouse-y);
+                }
+            } else if (event.kind == PointerEventKind.move) {
+                if (self.pressed) {
+                    root.pointer-move(self.mouse-x, self.mouse-y);
+                }
+            } else if (event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.left) {
+                    root.pointer-up(self.mouse-x, self.mouse-y);
+                }
+            } else if (event.kind == PointerEventKind.cancel) {
+                root.pointer-cancel();
+            }
+        }
+    }
+
+    if root.has-cursor : Rectangle {
+        x: root.cursor-x - 11px;
+        y: root.cursor-y - 1px;
+        width: 23px;
+        height: 3px;
+        background: Theme.ink;
+
+        Rectangle {
+            x: 0;
+            y: 1px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.paper;
+        }
+    }
+
+    if root.has-cursor : Rectangle {
+        x: root.cursor-x - 1px;
+        y: root.cursor-y - 11px;
+        width: 3px;
+        height: 23px;
+        background: Theme.ink;
+
+        Rectangle {
+            x: 1px;
+            y: 0;
+            width: 1px;
+            height: parent.height;
+            background: Theme.paper;
+        }
+    }
+}

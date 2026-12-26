@@ -1,0 +1,53 @@
+import { Theme } from "../theme.slint";
+
+export component ActionButton {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> focused: false;
+    callback clicked();
+
+    height: 32px;
+    min-width: max(84px, button-layout.preferred-width);
+
+    background := Rectangle {
+        background: root.primary
+            ? (touch.pressed ? Theme.signal-pressed : (touch.has-hover ? Theme.signal-hover : Theme.signal))
+            : (touch.pressed ? Theme.line : (touch.has-hover ? Theme.line : Theme.clear));
+        border-width: root.primary ? 0px : 1px;
+        border-color: root.focused ? Theme.signal : Theme.line;
+        border-radius: Theme.radius-control;
+    }
+
+    if root.focused : Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-width: 1px;
+        border-radius: 8px;
+        border-color: Theme.signal;
+        background: Theme.clear;
+    }
+
+    button-layout := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.primary ? Theme.ink : Theme.paper;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}

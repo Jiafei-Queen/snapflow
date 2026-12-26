@@ -1,0 +1,157 @@
+import { Theme } from "theme.slint";
+import { ActionButton } from "components/action-button.slint";
+
+export component PermissionDialog inherits Window {
+    in property <string> title-text;
+    in property <string> body-text;
+    in property <string> note-text;
+    in property <bool> has-note;
+    in property <string> primary-label;
+    in property <string> secondary-label;
+    in property <bool> has-secondary;
+    in property <string> cancel-label;
+    in property <int> focused-action;
+
+    callback primary-clicked();
+    callback secondary-clicked();
+    callback cancel-clicked();
+    callback drag-window();
+    callback navigate(delta: int);
+    callback activate();
+    callback pump();
+
+    public function grab-focus() {
+        key-focus.focus();
+    }
+
+    title: "SnapFlow";
+    no-frame: true;
+    width: 460px;
+    height: 292px;
+    background: Theme.surface;
+    forward-focus: key-focus;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line;
+
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            padding: 24px;
+            spacing: 12px;
+
+            Text {
+                text: root.title-text;
+                color: Theme.paper;
+                font-family: Theme.font-ui;
+                font-size: 16px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: root.body-text;
+                color: Theme.muted;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            if root.has-note : Text {
+                text: root.note-text;
+                color: Theme.muted;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.clear;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+
+                ActionButton {
+                    label: root.cancel-label;
+                    focused: root.focused-action == 2;
+                    clicked => {
+                        root.cancel-clicked();
+                    }
+                }
+
+                if root.has-secondary : ActionButton {
+                    label: root.secondary-label;
+                    focused: root.focused-action == 1;
+                    clicked => {
+                        root.secondary-clicked();
+                    }
+                }
+
+                ActionButton {
+                    label: root.primary-label;
+                    primary: true;
+                    focused: root.focused-action == 0;
+                    clicked => {
+                        root.primary-clicked();
+                    }
+                }
+            }
+        }
+    }
+
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 24px;
+        mouse-cursor: move;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.drag-window();
+            }
+        }
+    }
+
+    key-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel-clicked();
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.activate();
+                return accept;
+            }
+            if (event.text == Key.Tab) {
+                root.navigate(event.modifiers.shift ? -1 : 1);
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.UpArrow) {
+                root.navigate(-1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow || event.text == Key.DownArrow) {
+                root.navigate(1);
+                return accept;
+            }
+            reject
+        }
+    }
+}

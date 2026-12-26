@@ -1,0 +1,54 @@
+import { Theme } from "theme.slint";
+
+export enum StatusKind {
+    Success,
+    Empty,
+    Error,
+}
+
+export component StatusHud inherits Window {
+    in property <StatusKind> kind;
+    in property <string> message;
+
+    callback pump();
+
+    title: "SnapFlow";
+    no-frame: true;
+    width: 280px;
+    height: 44px;
+    background: Theme.hud-surface;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.hud-surface;
+        border-width: 1px;
+        border-color: Theme.line;
+
+        Rectangle {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.kind == StatusKind.Success
+                ? Theme.ok
+                : (root.kind == StatusKind.Error ? Theme.danger : Theme.muted);
+        }
+
+        Text {
+            x: 32px;
+            y: 0;
+            width: parent.width - 48px;
+            height: parent.height;
+            text: root.message;
+            color: Theme.paper;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: no-wrap;
+        }
+    }
+}

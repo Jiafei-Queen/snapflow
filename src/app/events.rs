@@ -1,0 +1,56 @@
+//! 工作线程与主线程之间的事件通道。
+
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use slint::{Rgba8Pixel, SharedPixelBuffer};
+
+use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
+use crate::pipeline::OcrReady;
+
+pub struct PreparedCapture {
+    pub display: DisplayInfo,
+    pub frame: Arc<Frame>,
+    pub rgba: SharedPixelBuffer<Rgba8Pixel>,
+    pub capture: CaptureTimings,
+    pub swizzle: Duration,
+    pub prepared_at: Instant,
+}
+
+pub enum AppEvent {
+    CaptureReady {
+        generation: u64,
+        outcome: Result<PreparedCapture, CaptureError>,
+    },
+    OcrReady(OcrReady),
+    FocusLost {
+        generation: u64,
+    },
+    OverlayPresented {
+        generation: u64,
+    },
+    DismissStatus {
+        token: u64,
+    },
+}
+
+pub struct EventSink {
+    sender: Sender<AppEvent>,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl EventSink {
+    pub fn new(sender: Sender<AppEvent>, wake: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            sender,
+            wake: Box::new(wake),
+        })
+    }
+
+    pub fn emit(&self, event: AppEvent) {
+        if self.sender.send(event).is_ok() {
+            (self.wake)();
+        }
+    }
+}

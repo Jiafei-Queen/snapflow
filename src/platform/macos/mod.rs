@@ -3,6 +3,7 @@
 mod capture;
 mod permission;
 mod pixels;
+pub mod window;
 
 pub use capture::MacosCapture;
 pub use permission::{preflight_screen_capture, request_screen_capture};
