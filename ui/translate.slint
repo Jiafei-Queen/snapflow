@@ -1,0 +1,209 @@
+import { Theme } from "theme.slint";
+import { ActionButton } from "components/action-button.slint";
+
+export component TranslateWindow inherits Window {
+    in property <string> source-text;
+    in property <string> translation-text;
+    in property <string> status-text;
+    in property <bool> has-status;
+
+    callback copy-clicked();
+    callback close-clicked();
+    callback drag-window();
+
+    public function grab-focus() {
+        key-focus.focus();
+    }
+
+    title: "SnapFlow";
+    no-frame: true;
+    width: 560px;
+    height: 420px;
+    background: Theme.bg;
+    forward-focus: key-focus;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.line;
+
+        VerticalLayout {
+            x: 24px;
+            y: 20px;
+            width: parent.width - 48px;
+            height: parent.height - 20px - 84px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                Rectangle {
+                    min-width: 10px;
+                    max-width: 10px;
+
+                    Rectangle {
+                        x: 0;
+                        y: (parent.height - self.height) / 2 + 1px;
+                        width: 10px;
+                        height: 10px;
+                        background: Theme.primary;
+                    }
+                }
+
+                Text {
+                    text: "翻译";
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            Text {
+                text: "原文";
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            Rectangle {
+                height: 108px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                Text {
+                    x: 12px;
+                    y: 10px;
+                    width: parent.width - 24px;
+                    height: parent.height - 20px;
+                    text: root.source-text;
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+            }
+
+            Text {
+                text: "译文";
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                Text {
+                    x: 12px;
+                    y: 10px;
+                    width: parent.width - 24px;
+                    height: parent.height - 20px;
+                    text: root.translation-text;
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                    overflow: clip;
+                }
+            }
+        }
+
+        Rectangle {
+            x: 1px;
+            y: parent.height - 65px;
+            width: parent.width - 2px;
+            height: 64px;
+            background: Theme.surface;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: Theme.line;
+            }
+
+            if root.has-status : Text {
+                x: 24px;
+                y: 16px;
+                width: 250px;
+                height: 32px;
+                text: root.status-text;
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 400;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                x: parent.width - 24px - 176px;
+                y: 16px;
+                width: 176px;
+                height: 32px;
+                alignment: end;
+                spacing: 8px;
+
+                ActionButton {
+                    label: "复制原文";
+                    primary: true;
+                    clicked => {
+                        root.copy-clicked();
+                    }
+                }
+
+                ActionButton {
+                    label: "关闭";
+                    clicked => {
+                        root.close-clicked();
+                    }
+                }
+            }
+        }
+    }
+
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 24px;
+        mouse-cursor: move;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.drag-window();
+            }
+        }
+    }
+
+    key-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+}
