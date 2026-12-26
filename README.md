@@ -2,13 +2,13 @@
 
 SnapFlow 是桌面截图工具，在框选后提供本机 OCR 与翻译，并允许用 Lua 脚本调整处理流程。
 
-当前仓库已实现 OCR 子系统、macOS 截屏后端（ScreenCaptureKit `SCScreenshotManager`，macOS 14+）以及 macOS 的冻结帧框选、OCR 到剪贴板闭环；翻译尚未实现。
+当前仓库已实现 OCR 子系统、macOS 截屏后端（ScreenCaptureKit `SCScreenshotManager`，macOS 14+）、macOS 的冻结帧框选、OCR 到剪贴板闭环，以及本地英中互译与把译文合成回选区截图的翻译窗口。
 
 ## 快速开始
 
 ```bash
 # 1. 下载 PP-OCRv6 small 模型（默认保存到配置目录下的 models）
-cargo run --release -- models install small
+cargo run --release -- models install ocr:pp-ocrv6-small:1.0.0
 
 # 2. 识别图片
 cargo run --release -- ocr screenshot.png
@@ -28,20 +28,26 @@ cargo run --release -- capture-frame --output /tmp/snapflow-frame.png
 # 7. 框选屏幕文字并复制到剪贴板（macOS）
 cargo run --release -- capture
 
-# 8. 常驻监听全局热键：OCR 到剪贴板 / OCR 到翻译窗口
+# 8. 下载本地翻译模型（英→中 / 中→英）
+cargo run --release -- models install translate:opus-mt-en-zh:1.0.0
+cargo run --release -- models install translate:opus-mt-zh-en:1.0.0
+
+# 9. 常驻监听全局热键：OCR 到剪贴板 / OCR 到翻译窗口
 cargo run --release -- run
 
-# 9. 打开控制台（首次使用会进入引导；默认启动行为可在设置中关闭）
+# 10. 打开控制台（首次使用会进入引导；默认启动行为可在设置中关闭）
 cargo run --release
 ```
 
-`snapflow` 无参数启动会按设置打开控制台（默认打开）；关闭控制台窗口只会隐藏到菜单栏 `SF` 图标，热键继续工作。`snapflow console` 可唤醒已运行实例的控制台，`snapflow run` 保持无界面常驻。控制台包含首次引导、权限与模型检查、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
+`snapflow` 无参数启动会按设置打开控制台（默认打开）；关闭控制台窗口只会隐藏到菜单栏 `SF` 图标，热键继续工作。`snapflow console` 可唤醒已运行实例的控制台，`snapflow run` 保持无界面常驻。控制台包含首次引导、权限与模型检查（OCR 与翻译模型统一在“模型”页管理，并提供翻译目标语言切换）、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
 
 `capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
 
 `run` 默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
 
-模型默认从 `$XDG_CONFIG_HOME/snapflow/models/pp-ocrv6-small/1.0.0/`（或 `~/.config/snapflow/models/...`、Windows `%APPDATA%\snapflow\models\...`）加载，也可以在配置中用 `[models] active` 切换 tiny / small / medium，或用 `--model`、环境变量 `SNAPFLOW_MODEL_DIR` 指定具体模型目录。模型可在控制台“模型”页或 `snapflow models list/install/uninstall` 管理，详见[OCR 模型下载与管理](docs/models/design.md)。OCR 默认使用 CPU；macOS 上传入 `--force-gpu` 可切换到 CoreML 执行提供者（当前模型下更慢，详见 [OCR 设计](docs/ocr/design.md)）。
+翻译窗口把译文合成回选区截图并在选区旁边显示：背景干净的文本原位替换，复杂背景或放不下时改用卡片覆盖；窗口内可切换显示原文、复制原文或译文。默认目标语言为中文（`[translate] target` 可改为 `en`），详见[翻译配置](docs/config/translate.md)与[翻译与译画面板](docs/translate/design.md)。
+
+模型默认从 `$XDG_CONFIG_HOME/snapflow/models/pp-ocrv6-small/1.0.0/`（或 `~/.config/snapflow/models/...`、Windows `%APPDATA%\snapflow\models\...`）加载，也可以在配置中用 `[models] active` 切换 tiny / small / medium，或用 `--model`、环境变量 `SNAPFLOW_MODEL_DIR` 指定具体模型目录。OCR 与翻译模型统一在控制台“模型”页管理，也可以用 `snapflow models list/install/uninstall` 管理，模型 id 形如 `ocr:pp-ocrv6-small:1.0.0` 或 `translate:opus-mt-zh-en:1.0.0`，详见[模型下载与管理](docs/models/design.md)。OCR 默认使用 CPU；macOS 上传入 `--force-gpu` 可切换到 CoreML 执行提供者（当前模型下更慢，详见 [OCR 设计](docs/ocr/design.md)）。
 
 macOS 首次采集需要屏幕录制权限，可显式发起申请：
 
@@ -55,11 +61,13 @@ cargo run --release -- capture-frame --request-permission
 
 - [架构设计](docs/architecture.md)
 - [OCR 设计](docs/ocr/design.md)
-- [OCR 模型下载与管理](docs/models/design.md)
+- [模型下载与管理](docs/models/design.md)
 - [控制台](docs/ui/console.md)
 - [通用设置](docs/config/general.md)
 - [模型配置](docs/config/models.md)
 - [热键与配置](docs/config/hotkeys.md)
+- [翻译配置](docs/config/translate.md)
+- [翻译与译画面板](docs/translate/design.md)
 - [界面设计](docs/ui/design.md)
 
 ## 测试
@@ -68,7 +76,7 @@ cargo run --release -- capture-frame --request-permission
 cargo test
 ```
 
-端到端测试需要模型与样例图（可先运行 `cargo run --release -- models install small` 并指定默认模型目录，或手动指定其他已安装模型）：
+端到端测试需要模型与样例图（可先运行 `cargo run --release -- models install ocr:pp-ocrv6-small:1.0.0` 并指定默认模型目录，或手动指定其他已安装模型）：
 
 ```bash
 SNAPFLOW_MODEL_DIR=models/pp-ocrv6-small/1.0.0 \

@@ -332,7 +332,7 @@ for t in 0..T:
 
 ## 7. 模型打包与下载
 
-运行期由 `src/model/fetch.rs` 下载并生成模型目录，`snapflow models install <tier>` 或控制台/首次引导触发：
+运行期由 `src/model/fetch.rs` 下载并生成模型目录，`snapflow models install ocr:<name>:<version>` 或控制台/首次引导触发：
 
 1. 从 HuggingFace 下载 `PaddlePaddle/PP-OCRv6_{tier}_det_onnx` 与 `PP-OCRv6_{tier}_rec_onnx` 的 `inference.onnx` 与 `inference.yml`。
 2. 从识别模型的 `inference.yml` 解析 `PostProcess.character_dict`，写为 `charset.txt`。
@@ -347,7 +347,7 @@ for t in 0..T:
   charset.txt
 ```
 
-默认模型根目录是 `config.toml` 所在目录的 `models`，当前模型由 `[models] active` 选择；`SNAPFLOW_MODEL_DIR` 设置时只加载指定目录。详见[OCR 模型下载与管理](../models/design.md)。开发期仍可用 `tools/fetch_ocr_models.py` 生成兼容目录用于对照。
+默认模型根目录是 `config.toml` 所在目录的 `models`，当前模型由 `[models] active` 选择；`SNAPFLOW_MODEL_DIR` 设置时只加载指定目录。详见[模型下载与管理](../models/design.md)。开发期仍可用 `tools/fetch_ocr_models.py` 生成兼容目录用于对照。
 
 字符表必须随模型一起版本化。官方 ONNX 没有 `character` 元数据，不能依赖运行时从模型读取。
 
@@ -484,7 +484,7 @@ pub enum OcrError {
 
 ```bash
 # 下载模型（默认保存到配置目录下的 models）
-cargo run --release -- models install small
+cargo run --release -- models install ocr:pp-ocrv6-small:1.0.0
 
 # 输出文本
 cargo run --release -- ocr screenshot.png

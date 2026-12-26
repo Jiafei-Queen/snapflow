@@ -305,7 +305,7 @@ flowchart LR
 
 默认使用 Opus-MT（Marian 架构）按语言对加载，模型约 7400 万参数。ONNX 版本通常包含 `encoder_model.onnx`、`decoder_model.onnx`、`decoder_with_past_model.onnx` 和 `tokenizer.json`，其中 tokenizer 可以直接交给 `tokenizers` crate，不需要在 Rust 里重新实现 SentencePiece。
 
-MVP 阶段解码只做贪心搜索，且不接 KV 缓存：每一步都重跑一次 decoder。OCR 结果通常只有几十个 token，这样做的额外开销可以接受，实现也简单得多。等延迟数据出来后再接 `decoder_with_past`，把历史 key/value 缓存起来。
+当前已实现英中双向（`opus-mt-en-zh` / `opus-mt-zh-en`）：使用 Xenova 仓库的 int8 量化 encoder + decoder（各约 50–60MB）与 `tokenizer.json`，按语言对懒加载、同时只保留一个会话；加载前校验 `manifest.json` 的 SHA-256，可通过 `snapflow models install translate:opus-mt-<pair>:1.0.0` 下载。解码为贪心搜索、不接 KV 缓存：每一步都重跑一次 decoder。OCR 结果通常只有几十个 token，这样做的额外开销可以接受（实测短文本 20–150ms），实现也简单得多。极短词条出现尾部周期重复时截断，ASCII 片段（产品名、路径、版本号）用占位符保护，避免模型误译。段落分组、底图修复与译文排版见 `docs/translate/design.md`。等延迟数据出来后再接 `decoder_with_past`，把历史 key/value 缓存起来；远程 OpenAI 兼容后端（7.2）尚未实现。
 
 备选方案与取舍：
 
@@ -544,7 +544,7 @@ macOS 的 Retina 屏幕与 Windows 的高 DPI 会让实际像素量翻倍，预�
 3. KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen` 采集，`.desktop` 权限声明；覆盖窗口先试无边框全屏 toplevel，不可靠则做 layer-shell 外壳；接入快捷键，走通端到端闭环。其他 Wayland 合成器放到可用性阶段之后评估。
 4. Linux X11：XShm + XRandR 按显示器采集与光标所在显示器判断，置顶覆盖窗口，接入快捷键并走通端到端。
 5. Windows：Windows.Graphics.Capture 按显示器采集与 D3D11 回读、per-monitor DPI、置顶覆盖窗口与排除自身窗口，接入快捷键并走通端到端。
-6. 翻译与可用性：本地 / 远程翻译、结果窗口、历史、缓存、设置界面与错误提示（沿用第 7–12 节的设计）。
+6. 翻译与可用性（进行中）：本地 Opus-MT 翻译、把译文合成回选区截图的翻译窗口已完成；远程翻译、历史、缓存、控制台翻译设置界面与模型下载管理待做。
 7. 扩展与优化：其他 Wayland 合成器、多显示器同时覆盖的评估、常驻采集流 / 预热（仅在延迟实测需要时）、窗口选择、放大镜、Lua 钩子、量化、KV 缓存、执行提供者选择与三平台打包基准。
 
 平台实施顺序为 macOS → KWin Wayland → Linux X11 → Windows。每个平台阶段结束都应能在该平台完整走通一次“截图 → 框选 → OCR → 文本进剪贴板”的流程，并记录热键→覆盖窗口可见、确认→剪贴板文本两个延迟；性能数据出来后再决定是否调整 OCR 参数与采集预热策略。
