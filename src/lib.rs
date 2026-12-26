@@ -5,6 +5,7 @@
 pub mod app;
 pub mod capture;
 pub mod config;
+pub mod console;
 pub mod hotkey;
 pub mod image;
 pub mod model;
