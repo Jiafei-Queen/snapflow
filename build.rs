@@ -1,3 +1,3 @@
 fn main() {
-    slint_build::compile("ui/snapflow.slint").expect("编译 Slint 界面失败");
+    slint_build::compile("ui/snapflow.slint").expect("failed to compile Slint UI");
 }

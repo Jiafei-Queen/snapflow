@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn enumerate_displays_is_consistent() {
-        let displays = enumerate_displays().expect("至少应有一块活动显示器");
+        let displays = enumerate_displays().expect("there should be at least one active display");
         assert!(!displays.is_empty());
         for display in &displays {
             assert!(display.logical_bounds.width > 0.0);

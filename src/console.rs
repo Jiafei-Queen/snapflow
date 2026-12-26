@@ -131,7 +131,7 @@ impl ModelStatus {
         let model = match ModelDir::open(dir) {
             Ok(model) => model,
             Err(ModelError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Self::Missing("找不到 manifest.json".into());
+                return Self::Missing("manifest.json not found".into());
             }
             Err(error) => return Self::Corrupt(error.to_string()),
         };
@@ -148,9 +148,9 @@ impl ModelStatus {
         for file in [&params.det.file, &params.rec.file, &params.rec.charset] {
             match model.path(file) {
                 Ok(path) if path.is_file() => {}
-                Ok(_) => return Self::Incomplete(format!("缺少文件：{file}")),
+                Ok(_) => return Self::Incomplete(format!("missing file: {file}")),
                 Err(ModelError::MissingFile(_)) => {
-                    return Self::Incomplete(format!("manifest 缺少文件项：{file}"));
+                    return Self::Incomplete(format!("manifest is missing file entry: {file}"));
                 }
                 Err(error) => return Self::Corrupt(error.to_string()),
             }
@@ -172,6 +172,16 @@ impl ModelStatus {
             Self::Missing(message) => format!("未安装：{message}"),
             Self::Incomplete(message) => format!("文件不完整：{message}"),
             Self::Corrupt(message) => format!("校验失败：{message}"),
+        }
+    }
+
+    /// 供命令行输出使用的英文状态摘要。
+    pub fn summary_en(&self) -> String {
+        match self {
+            Self::Ready { name, version } => format!("ready ({name} {version})"),
+            Self::Missing(message) => format!("not installed: {message}"),
+            Self::Incomplete(message) => format!("incomplete: {message}"),
+            Self::Corrupt(message) => format!("verification failed: {message}"),
         }
     }
 }
@@ -511,6 +521,10 @@ mod tests {
         let dir = temp_dir("missing");
         let status = ModelStatus::inspect(&dir.join("absent"));
         assert!(matches!(status, ModelStatus::Missing(_)));
+        assert_eq!(
+            status.summary_en(),
+            "not installed: manifest.json not found"
+        );
         assert!(!status.is_ready());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -558,6 +572,7 @@ mod tests {
             }
         );
         assert!(ready.summary().contains("fake-ocr 1.0.0"));
+        assert_eq!(ready.summary_en(), "ready (fake-ocr 1.0.0)");
 
         fs::write(dir.join("rec.onnx"), b"tampered").unwrap();
         assert!(matches!(

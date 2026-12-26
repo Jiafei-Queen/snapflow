@@ -1388,7 +1388,10 @@ impl App {
         if self.awaiting_ocr.as_ref().map(|wait| wait.generation) != Some(ready.generation) {
             return;
         }
-        let wait = self.awaiting_ocr.take().expect("刚刚校验过等待中的 OCR");
+        let wait = self
+            .awaiting_ocr
+            .take()
+            .expect("awaiting OCR was just validated");
         let ready_at = Instant::now();
         self.diag.ocr_ready_at = Some(ready_at);
         self.diag.ocr = ready.timings;

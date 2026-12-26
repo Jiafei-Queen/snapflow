@@ -64,7 +64,7 @@ pub fn install_with_base(
             return Ok(InstallOutcome::AlreadyInstalled(target));
         }
         return Err(ModelError::Source(format!(
-            "{} 已存在但校验失败，请使用 --force 重新下载",
+            "{} already exists but failed verification; use --force to download it again",
             target.display()
         )));
     }
@@ -298,7 +298,9 @@ pub fn parse_character_dict(text: &str) -> Result<Vec<String>, ModelError> {
     let start = lines
         .iter()
         .position(|line| line.trim() == "character_dict:")
-        .ok_or_else(|| ModelError::Source("inference.yml 中找不到 PostProcess.character_dict".into()))?;
+        .ok_or_else(|| {
+            ModelError::Source("PostProcess.character_dict not found in inference.yml".into())
+        })?;
 
     let mut entries = Vec::new();
     for line in &lines[start + 1..] {
@@ -309,11 +311,12 @@ pub fn parse_character_dict(text: &str) -> Result<Vec<String>, ModelError> {
     }
 
     if entries.is_empty() {
-        return Err(ModelError::Source("character_dict 为空".into()));
+        return Err(ModelError::Source("character_dict is empty".into()));
     }
     if entries.iter().any(|entry| entry.is_empty()) {
         return Err(ModelError::Source(
-            "character_dict 含空项，拒绝生成不完整字典".into(),
+            "character_dict contains an empty entry; refusing to generate an incomplete charset"
+                .into(),
         ));
     }
     Ok(entries)

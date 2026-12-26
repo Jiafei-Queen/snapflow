@@ -6,27 +6,30 @@ use snapflow::platform;
 #[test]
 fn macos_capture_when_configured() {
     if std::env::var_os("SNAPFLOW_CAPTURE_TEST").is_none() {
-        eprintln!("跳过 macOS 采集测试：未设置 SNAPFLOW_CAPTURE_TEST");
+        eprintln!("Skipping macOS capture test: SNAPFLOW_CAPTURE_TEST is not set");
         return;
     }
     if !platform::preflight_screen_capture().is_granted() {
-        eprintln!("跳过 macOS 采集测试：当前进程未获得屏幕录制权限");
+        eprintln!(
+            "Skipping macOS capture test: the current process does not have Screen Recording permission"
+        );
         return;
     }
 
-    let mut backend = platform::create_capture_backend().expect("创建 macOS 采集后端失败");
-    let displays = backend.displays().expect("枚举显示器失败");
-    assert!(!displays.is_empty(), "没有可用显示器");
+    let mut backend =
+        platform::create_capture_backend().expect("failed to create macOS capture backend");
+    let displays = backend.displays().expect("failed to enumerate displays");
+    assert!(!displays.is_empty(), "no displays available");
     let display = displays
         .iter()
         .find(|display| display.primary)
         .unwrap_or(&displays[0]);
 
-    let frame = backend.capture(display.id).expect("采集失败");
+    let frame = backend.capture(display.id).expect("capture failed");
     assert_eq!(frame.display, display.id);
     assert_eq!((frame.width, frame.height), display.pixel_size);
     assert!(frame.stride >= frame.width as usize * 4);
-    frame.validate().expect("帧数据不自洽");
+    frame.validate().expect("frame data is inconsistent");
     let _ = frame.view(snapflow::capture::PixelRect::new(
         0,
         0,

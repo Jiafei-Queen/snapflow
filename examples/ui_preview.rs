@@ -202,24 +202,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .collect();
                         save_png(&out_dir, snapshot.0, &rgba, w, h);
                     }
-                    Err(error) => eprintln!("截图 {} 失败: {error}", snapshot.0),
+                    Err(error) => eprintln!("Failed to capture {}: {error}", snapshot.0),
                 }
                 *cursor.borrow_mut() = (index + 1, 0);
             }
         }
     });
 
-    slint::run_event_loop_until_quit().map_err(|error| format!("事件循环异常退出: {error}"))?;
+    slint::run_event_loop_until_quit()
+        .map_err(|error| format!("event loop exited unexpectedly: {error}"))?;
     drop(timer);
-    println!("预览图已输出到 {}", out_dir.display());
+    println!("Preview images written to {}", out_dir.display());
     Ok(())
 }
 
 fn save_png(out_dir: &Path, name: &str, rgba: &[u8], width: u32, height: u32) {
     let path = out_dir.join(name);
     match image::save_buffer(&path, rgba, width, height, image::ExtendedColorType::Rgba8) {
-        Ok(()) => println!("已保存 {} ({}×{})", path.display(), width, height),
-        Err(error) => eprintln!("保存 {} 失败: {error}", path.display()),
+        Ok(()) => println!("Saved {} ({}×{})", path.display(), width, height),
+        Err(error) => eprintln!("Failed to save {}: {error}", path.display()),
     }
 }
 

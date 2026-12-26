@@ -559,16 +559,16 @@ fn models_list(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 "path": path.display().to_string(),
                 "installed": installed,
                 "active": true,
-                "status": status.summary(),
+                "status": status.summary_en(),
             }));
         } else {
             println!(
-                "由 SNAPFLOW_MODEL_DIR 指定，只加载该目录：{}",
+                "Set by SNAPFLOW_MODEL_DIR; only this directory is loaded: {}",
                 path.display()
             );
             println!(
                 "* {name} {version}  {}  {}",
-                status.summary(),
+                status.summary_en(),
                 path.display()
             );
         }
@@ -585,15 +585,15 @@ fn models_list(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if !json {
-        println!("模型目录：{}", inventory.root.display());
+        println!("Models directory: {}", inventory.root.display());
     }
     for slot in &inventory.slots {
         let path = &slot.path;
         let installed = slot.installed;
         let status = if installed {
-            ModelStatus::inspect(path).summary()
+            ModelStatus::inspect(path).summary_en()
         } else {
-            "未安装".to_string()
+            "not installed".to_string()
         };
         if json {
             entries.push(serde_json::json!({
@@ -704,7 +704,7 @@ fn models_install(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 _ => snapflow::console::format_bytes(progress.downloaded),
             };
-            eprint!("\r  下载 {}：{}   ", progress.file, detail);
+            eprint!("\r  Downloading {}: {}   ", progress.file, detail);
         }
     });
     let printed_progress = !last_file.borrow().is_empty();
@@ -714,9 +714,12 @@ fn models_install(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let outcome = outcome?;
     let path = outcome.path().to_path_buf();
     match &outcome {
-        fetch::InstallOutcome::Installed(_) => println!("模型已下载到：{}", path.display()),
+        fetch::InstallOutcome::Installed(_) => println!("Model downloaded to: {}", path.display()),
         fetch::InstallOutcome::AlreadyInstalled(_) => {
-            println!("模型已安装，跳过下载：{}", path.display())
+            println!(
+                "Model already installed, skipping download: {}",
+                path.display()
+            )
         }
     }
 
@@ -724,10 +727,12 @@ fn models_install(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let previous = config.models.active.clone();
         config.models.active = spec.name.to_string();
         match snapflow::config::save_to(&config_path, &config) {
-            Ok(()) => println!("已设为当前模型：{}", spec.name),
+            Ok(()) => println!("Set as active model: {}", spec.name),
             Err(error) => {
                 config.models.active = previous;
-                eprintln!("Warning: 模型已安装，但保存当前模型设置失败：{error}");
+                eprintln!(
+                    "Warning: model installed, but failed to save active model setting: {error}"
+                );
             }
         }
     }
@@ -755,15 +760,18 @@ fn models_uninstall(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         Ok(path) => path,
         Err(ModelError::ActiveModel(name)) => {
             return Err(format!(
-                "无法删除当前模型 {name}：请先切换当前模型，或加上 --force"
+                "Cannot remove active model {name}: switch to another model first, or use --force"
             )
             .into());
         }
         Err(error) => return Err(error.into()),
     };
-    println!("已删除模型：{}", removed.display());
+    println!("Removed model: {}", removed.display());
     if config.models.active == spec.name {
-        println!("当前模型仍指向 {}，可在控制台或重新安装后使用", spec.name);
+        println!(
+            "The active model still points to {}; reinstall it before using it in the console",
+            spec.name
+        );
     }
     Ok(())
 }

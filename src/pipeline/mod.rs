@@ -223,7 +223,7 @@ fn process_job(
         *session = Some(Session { _env: env, engine });
     }
 
-    let session = session.as_mut().expect("会话刚刚初始化");
+    let session = session.as_mut().expect("session was just initialized");
     let started = Instant::now();
     let outcome = match job.frame.view(job.rect) {
         Ok(view) => match session.engine.run(view, &job.cancel) {
