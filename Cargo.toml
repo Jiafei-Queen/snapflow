@@ -34,3 +34,8 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSError", "NSFormatter", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSString", "NSURL", "NSZone", "block2"] }
 objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCError", "SCScreenshotManager", "SCShareableContent", "SCStream", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 raw-window-handle = "0.6.2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
