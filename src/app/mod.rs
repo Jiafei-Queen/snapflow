@@ -108,20 +108,22 @@ fn launch_desktop(
     process_started: Instant,
     launch: DesktopLaunch,
 ) -> Result<i32, Box<dyn std::error::Error>> {
-    match launch {
-        DesktopLaunch::Headless => {
-            if instance::probe() {
-                return Ok(0);
-            }
-        }
-        DesktopLaunch::Gui | DesktopLaunch::Console => {
-            if instance::send(InstanceCommand::ShowConsole).is_ok() {
-                return Ok(0);
-            }
-        }
+    if matches!(launch, DesktopLaunch::Headless) && instance::probe()? {
+        return Ok(0);
     }
     let config_path = config::config_path()?;
     let config = config::load_from(&config_path)?;
+    if !matches!(launch, DesktopLaunch::Headless) {
+        let show_console = matches!(launch, DesktopLaunch::Console)
+            || (matches!(launch, DesktopLaunch::Gui) && config.general.open_console_on_launch);
+        if show_console {
+            if instance::send(InstanceCommand::ShowConsole).is_ok() {
+                return Ok(0);
+            }
+        } else if instance::probe()? {
+            return Ok(0);
+        }
+    }
     let bindings = parse_bindings(&config.hotkeys)
         .map_err(|error| format!("invalid hotkeys in {}: {error}", config_path.display()))?;
     run(
@@ -178,6 +180,8 @@ fn run(
         ),
     };
 
+    let show_on_existing = matches!(launch, DesktopLaunch::Console)
+        || (matches!(launch, DesktopLaunch::Gui) && config.general.open_console_on_launch);
     let _instance_guard = if mode.is_resident() {
         match instance::bind_or_probe({
             let sink = sink.clone();
@@ -185,15 +189,12 @@ fn run(
         }) {
             Ok(Some(guard)) => Some(guard),
             Ok(None) => {
-                if launch != DesktopLaunch::Headless {
+                if show_on_existing {
                     let _ = instance::send(InstanceCommand::ShowConsole);
                 }
                 return Ok(0);
             }
-            Err(error) => {
-                eprintln!("Warning: single-instance channel unavailable: {error}");
-                None
-            }
+            Err(error) => return Err(error.into()),
         }
     } else {
         None
@@ -442,6 +443,15 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             if let Some(app) = weak.upgrade() {
                 app.borrow_mut().close_console();
             }
+        }
+    });
+    app.borrow().console_window.window().on_close_requested({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().close_console();
+            }
+            slint::CloseRequestResponse::HideWindow
         }
     });
     app.borrow().console_window.on_quit_clicked({
@@ -913,7 +923,11 @@ impl App {
                     self.quit_if_oneshot();
                 }
             }
-            AppEvent::Hotkey { action } => self.trigger_hotkey(action),
+            AppEvent::Hotkey { action } => {
+                if self.hotkey_capture.is_none() {
+                    self.trigger_hotkey(action);
+                }
+            }
             AppEvent::Instance(command) => self.handle_instance_command(command),
             AppEvent::Tray(action) => self.handle_tray_action(action),
             AppEvent::DismissToast { token } => {
@@ -940,6 +954,7 @@ impl App {
 
     fn trigger_hotkey(&mut self, action: HotkeyAction) {
         if !self.mode.is_resident()
+            || self.hotkey_capture.is_some()
             || self.overlay_session.is_some()
             || self.awaiting_capture.is_some()
             || self.permission_visible
@@ -1792,9 +1807,7 @@ impl App {
     }
 
     fn close_console(&mut self) {
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        self.clear_hotkey_capture();
         if self.console_visible {
             let _ = self.console_window.hide();
             self.console_visible = false;
@@ -1802,9 +1815,7 @@ impl App {
     }
 
     fn hide_console_without_restore(&mut self) {
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        self.clear_hotkey_capture();
         if self.console_visible {
             let _ = self.console_window.hide();
             self.console_visible = false;
@@ -1817,11 +1828,20 @@ impl App {
             2 => ConsolePage::Diagnostics,
             _ => ConsolePage::Overview,
         };
-        self.console_onboarding = None;
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        let left_onboarding = self.console_onboarding.take().is_some();
+        self.clear_hotkey_capture();
         self.toast = None;
+        if left_onboarding {
+            self.config.general.onboarding_completed = true;
+            match self.save_config() {
+                Ok(()) => self.set_toast("已跳过引导，可在诊断页重新运行"),
+                Err(error) => {
+                    let message = format!("已关闭引导，但保存配置失败：{error}");
+                    self.last_error = Some(message.clone());
+                    self.set_toast(message);
+                }
+            }
+        }
         self.sync_console();
         self.console_window.invoke_grab_focus();
     }
@@ -2001,9 +2021,7 @@ impl App {
     }
 
     fn console_capture(&mut self, action: HotkeyAction) {
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        self.clear_hotkey_capture();
         self.trigger_hotkey(action);
     }
 
@@ -2133,9 +2151,7 @@ impl App {
 
     fn set_onboarding(&mut self, step: Option<OnboardingStep>) {
         self.console_onboarding = step;
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        self.clear_hotkey_capture();
         self.sync_console();
         self.console_window.invoke_grab_focus();
     }
@@ -2223,6 +2239,7 @@ impl App {
     fn onboarding_skip(&mut self) {
         self.config.general.onboarding_completed = true;
         self.console_onboarding = None;
+        self.clear_hotkey_capture();
         match self.save_config() {
             Ok(()) => self.set_toast("已跳过引导，可在诊断页重新运行"),
             Err(error) => {
@@ -2236,6 +2253,7 @@ impl App {
     fn complete_onboarding(&mut self) {
         self.config.general.onboarding_completed = true;
         self.console_onboarding = None;
+        self.clear_hotkey_capture();
         match self.save_config() {
             Ok(()) => self.set_toast("设置已完成"),
             Err(error) => {
@@ -2255,13 +2273,63 @@ impl App {
         self.onboarding_offered = true;
         self.console_onboarding = Some(OnboardingStep::Welcome);
         self.console_page = ConsolePage::Overview;
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        self.clear_hotkey_capture();
         self.toast = None;
         self.refresh_checks();
         self.sync_console();
         self.console_window.invoke_grab_focus();
+    }
+
+    fn clear_hotkey_capture(&mut self) {
+        self.hotkey_capture = None;
+        self.hotkey_capture_session = None;
+        self.hotkey_message = None;
+        self.restore_hotkeys_after_capture();
+    }
+
+    fn restore_hotkeys_after_capture(&mut self) {
+        if self.hotkey_capture.is_some()
+            || self.hotkeys_paused
+            || !self.mode.is_resident()
+            || self.registered.is_some()
+        {
+            return;
+        }
+        let bindings = match parse_bindings(&self.config.hotkeys) {
+            Ok(bindings) => bindings,
+            Err(error) => {
+                self.hotkeys_paused = true;
+                self.last_error = Some(format!("无法恢复热键监听：{error}"));
+                self.update_tray();
+                return;
+            }
+        };
+        match RegisteredHotkeys::register(&bindings) {
+            Ok(registered) => self.registered = Some(registered),
+            Err(error) => {
+                self.registered = None;
+                self.hotkeys_paused = true;
+                self.last_error = Some(format!("无法恢复热键监听（可能被其他应用占用）：{error}"));
+                self.update_tray();
+            }
+        }
+    }
+
+    fn restore_current_hotkeys(&mut self) {
+        self.registered = None;
+        if !self.mode.is_resident() || self.hotkeys_paused {
+            return;
+        }
+        match parse_bindings(&self.config.hotkeys)
+            .ok()
+            .and_then(|bindings| RegisteredHotkeys::register(&bindings).ok())
+        {
+            Some(registered) => self.registered = Some(registered),
+            None => {
+                self.hotkeys_paused = true;
+                self.update_tray();
+            }
+        }
     }
 
     fn begin_hotkey_capture(&mut self, action: i32) {
@@ -2270,14 +2338,22 @@ impl App {
             2 => Some(HotkeyAction::OcrToTranslate),
             _ => None,
         };
+        if action.is_none() {
+            self.clear_hotkey_capture();
+            self.toast = None;
+            self.sync_console();
+            self.console_window.invoke_grab_focus();
+            return;
+        }
+        if self.mode.is_resident() && !self.hotkeys_paused {
+            self.registered = None;
+        }
         self.hotkey_capture = action;
         self.hotkey_capture_session = None;
-        if action.is_some() {
-            let sink = self.sink.clone();
-            self.hotkey_capture_session = platform::hotkey_capture::start(move |key| {
-                sink.emit(AppEvent::CapturedKey(key));
-            });
-        }
+        let sink = self.sink.clone();
+        self.hotkey_capture_session = platform::hotkey_capture::start(move |key| {
+            sink.emit(AppEvent::CapturedKey(key));
+        });
         self.hotkey_message = None;
         self.toast = None;
         self.sync_console();
@@ -2285,11 +2361,11 @@ impl App {
     }
 
     fn cancel_hotkey_capture(&mut self) {
-        if self.hotkey_capture.take().is_some() {
-            self.hotkey_message = None;
+        let captured = self.hotkey_capture.is_some();
+        self.clear_hotkey_capture();
+        if captured {
             self.sync_console();
         }
-        self.hotkey_capture_session = None;
         self.console_window.invoke_grab_focus();
     }
 
@@ -2321,9 +2397,7 @@ impl App {
             }
         };
         if unchanged {
-            self.hotkey_capture = None;
-            self.hotkey_capture_session = None;
-            self.hotkey_message = None;
+            self.clear_hotkey_capture();
             self.sync_console();
             return;
         }
@@ -2346,20 +2420,13 @@ impl App {
                 return;
             }
         };
-        if self.mode.is_resident() && !self.hotkeys_paused {
-            drop(self.registered.take());
+        let active_registration = self.mode.is_resident() && !self.hotkeys_paused;
+        let pending_registered = if active_registration {
+            self.registered = None;
             match RegisteredHotkeys::register(&bindings) {
-                Ok(registered) => self.registered = Some(registered),
+                Ok(registered) => Some(registered),
                 Err(error) => {
-                    let restored = parse_bindings(&self.config.hotkeys)
-                        .ok()
-                        .and_then(|old| RegisteredHotkeys::register(&old).ok());
-                    if let Some(restored) = restored {
-                        self.registered = Some(restored);
-                    } else {
-                        self.hotkeys_paused = true;
-                        self.update_tray();
-                    }
+                    self.restore_current_hotkeys();
                     let message = format!("无法注册快捷键（可能已被占用）：{error}");
                     self.hotkey_message = Some("该快捷键无法使用，已保留原键位".into());
                     self.last_error = Some(message);
@@ -2367,6 +2434,24 @@ impl App {
                     return;
                 }
             }
+        } else {
+            None
+        };
+        if let Err(error) = config::save_to(&self.config_path, &proposed) {
+            drop(pending_registered);
+            if active_registration {
+                self.restore_current_hotkeys();
+            }
+            self.hotkey_capture = None;
+            self.hotkey_capture_session = None;
+            self.hotkey_message = None;
+            let message = format!("保存配置失败：{error}");
+            self.last_error = Some(message);
+            self.set_toast(format!("快捷键未更新：保存配置失败：{error}"));
+            return;
+        }
+        if active_registration {
+            self.registered = pending_registered;
         }
         if let Some(map) = &self.hotkey_map
             && let Ok(mut guard) = map.write()
@@ -2377,23 +2462,14 @@ impl App {
         self.hotkey_capture = None;
         self.hotkey_capture_session = None;
         self.hotkey_message = None;
-        match self.save_config() {
-            Ok(()) => self.set_toast(success_toast),
-            Err(error) => {
-                let message = format!("快捷键已更新，但保存配置失败：{error}");
-                self.last_error = Some(message.clone());
-                self.set_toast(message);
-            }
-        }
+        self.set_toast(success_toast);
     }
 
     fn reset_hotkeys(&mut self) {
         let mut proposed = self.config.clone();
         proposed.hotkeys.ocr_to_clipboard = config::DEFAULT_OCR_TO_CLIPBOARD.into();
         proposed.hotkeys.ocr_to_translate = config::DEFAULT_OCR_TO_TRANSLATE.into();
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        self.clear_hotkey_capture();
         self.apply_hotkey_config(proposed, "已恢复默认键位");
     }
 

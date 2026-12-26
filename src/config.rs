@@ -144,19 +144,35 @@ pub fn save(config: &Config) -> Result<PathBuf, ConfigError> {
 
 pub fn save_to(path: &Path, config: &Config) -> Result<(), ConfigError> {
     let text = toml::to_string_pretty(config)?;
-    if let Some(parent) = path.parent() {
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(path).map_err(|source| ConfigError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?
+        }
+        Ok(_) => path.to_path_buf(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(source) => {
+            return Err(ConfigError::Write {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|source| ConfigError::Write {
-            path: path.to_path_buf(),
+            path: target.clone(),
             source,
         })?;
     }
-    let temp = path.with_extension("toml.tmp");
+    let temp = target.with_extension("toml.tmp");
     fs::write(&temp, text).map_err(|source| ConfigError::Write {
         path: temp.clone(),
         source,
     })?;
-    fs::rename(&temp, path).map_err(|source| ConfigError::Write {
-        path: path.to_path_buf(),
+    fs::rename(&temp, &target).map_err(|source| ConfigError::Write {
+        path: target,
         source,
     })?;
     Ok(())
@@ -271,6 +287,33 @@ mod tests {
         save_to(&path, &config).unwrap();
         assert!(!path.with_extension("toml.tmp").exists());
         assert_eq!(load_from(&path).unwrap(), config);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_preserves_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("snapflow-config-symlink-{nonce}"));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("real.toml");
+        fs::write(&target, "old").unwrap();
+        let link = dir.join("config.toml");
+        symlink(&target, &link).unwrap();
+        let config = Config::default();
+        save_to(&link, &config).unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(load_from(&target).unwrap(), config);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -94,6 +94,20 @@ impl ModelStatus {
         if let Err(error) = model.verify() {
             return Self::Corrupt(error.to_string());
         }
+        let params = match crate::ocr::OcrParams::from_manifest(model.manifest()) {
+            Ok(params) => params,
+            Err(error) => return Self::Corrupt(error.to_string()),
+        };
+        for file in [&params.det.file, &params.rec.file, &params.rec.charset] {
+            match model.path(file) {
+                Ok(path) if path.is_file() => {}
+                Ok(_) => return Self::Incomplete(format!("缺少文件：{file}")),
+                Err(ModelError::MissingFile(_)) => {
+                    return Self::Incomplete(format!("manifest 缺少文件项：{file}"));
+                }
+                Err(error) => return Self::Corrupt(error.to_string()),
+            }
+        }
         let manifest = model.manifest();
         Self::Ready {
             name: manifest.name.clone(),
@@ -415,13 +429,30 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn model_manifest(files: &[(&str, &[u8])], rec_overrides: &str) -> String {
+        let files_json = files
+            .iter()
+            .map(|(name, data)| format!("\"{name}\":\"{}\"", hex_sha256(data)))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"schema":1,"name":"fake-ocr","version":"1.0.0","files":{{{files_json}}},"det":{{"scale":1.0,"mean":[0.0,0.0,0.0],"std":[1.0,1.0,1.0],"thresh":0.3,"box_thresh":0.6,"unclip_ratio":1.5,"min_size":3.0}},"rec":{{"height":48,"scale":1.0,"mean":[0.0,0.0,0.0],"std":[1.0,1.0,1.0],"charset":"charset.txt","append_space":false{rec_overrides}}}}}"#
+        )
+    }
+
     #[test]
     fn model_status_distinguishes_ready_incomplete_and_corrupt() {
         let dir = temp_dir("model");
-        let model_file = b"weights";
-        let manifest = format!(
-            r#"{{"schema":1,"name":"fake-ocr","version":"1.0.0","files":{{"weights.bin":"{}"}}}}"#,
-            hex_sha256(model_file)
+        let det = b"det";
+        let rec = b"rec";
+        let charset = b"a\nb\n";
+        let manifest = model_manifest(
+            &[
+                ("det.onnx", det),
+                ("rec.onnx", rec),
+                ("charset.txt", charset),
+            ],
+            "",
         );
         fs::write(dir.join("manifest.json"), &manifest).unwrap();
         assert!(matches!(
@@ -429,13 +460,9 @@ mod tests {
             ModelStatus::Incomplete(_)
         ));
 
-        fs::write(dir.join("weights.bin"), b"tampered").unwrap();
-        assert!(matches!(
-            ModelStatus::inspect(&dir),
-            ModelStatus::Corrupt(_)
-        ));
-
-        fs::write(dir.join("weights.bin"), model_file).unwrap();
+        fs::write(dir.join("det.onnx"), det).unwrap();
+        fs::write(dir.join("rec.onnx"), rec).unwrap();
+        fs::write(dir.join("charset.txt"), charset).unwrap();
         let ready = ModelStatus::inspect(&dir);
         assert_eq!(
             ready,
@@ -445,6 +472,44 @@ mod tests {
             }
         );
         assert!(ready.summary().contains("fake-ocr 1.0.0"));
+
+        fs::write(dir.join("rec.onnx"), b"tampered").unwrap();
+        assert!(matches!(
+            ModelStatus::inspect(&dir),
+            ModelStatus::Corrupt(_)
+        ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn model_status_requires_ocr_entries_and_valid_params() {
+        let dir = temp_dir("model-entries");
+        let det = b"det";
+        let rec = b"rec";
+        fs::write(dir.join("det.onnx"), det).unwrap();
+        fs::write(dir.join("rec.onnx"), rec).unwrap();
+        fs::write(dir.join("charset.txt"), b"a\n").unwrap();
+
+        let missing_charset = model_manifest(&[("det.onnx", det), ("rec.onnx", rec)], "");
+        fs::write(dir.join("manifest.json"), &missing_charset).unwrap();
+        assert!(matches!(
+            ModelStatus::inspect(&dir),
+            ModelStatus::Incomplete(_)
+        ));
+
+        let invalid = model_manifest(
+            &[
+                ("det.onnx", det),
+                ("rec.onnx", rec),
+                ("charset.txt", b"a\n"),
+            ],
+            r#","height":0"#,
+        );
+        fs::write(dir.join("manifest.json"), &invalid).unwrap();
+        assert!(matches!(
+            ModelStatus::inspect(&dir),
+            ModelStatus::Corrupt(_)
+        ));
         fs::remove_dir_all(&dir).unwrap();
     }
 
