@@ -1,7 +1,7 @@
 //! 单实例命令通道：再次启动时把控制台显示等命令转给已运行实例。
 //!
-//! Unix 使用临时目录下的用户私有 socket；其他平台暂未实现，绑定总是成功、
-//! 转发返回不支持。
+//! Unix 使用用户私有目录中的 socket 并校验文件与对端归属；其他平台暂未实现，
+//! 绑定总是成功、转发返回不支持。
 
 use std::fmt;
 use std::path::Path;
@@ -41,29 +41,207 @@ impl fmt::Display for InstanceCommand {
 #[cfg(unix)]
 mod platform {
     use std::fs;
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::{self, BufRead, BufReader, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
     use super::{InstanceCommand, InstanceError};
 
-    const SHUTDOWN: &str = "shutdown";
+    const MAX_SOCKET_PATH: usize = 100;
+    const ACCEPT_POLL: Duration = Duration::from_millis(50);
 
-    pub fn default_socket_path() -> PathBuf {
-        let uid = unsafe { getuid() };
-        std::env::temp_dir().join(format!("snapflow-{uid}.sock"))
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct FileId {
+        dev: u64,
+        ino: u64,
     }
 
-    unsafe extern "C" {
-        fn getuid() -> u32;
+    impl FileId {
+        fn from_meta(meta: &fs::Metadata) -> Self {
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+    }
+
+    enum Existing {
+        Running,
+        Stale(Option<FileId>),
+    }
+
+    fn current_uid() -> u32 {
+        unsafe { libc::getuid() }
+    }
+
+    fn env_non_empty(name: &str) -> Option<std::ffi::OsString> {
+        std::env::var_os(name).filter(|value| !value.is_empty())
+    }
+
+    fn is_private_dir(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|meta| {
+            meta.file_type().is_dir() && meta.uid() == current_uid() && meta.mode() & 0o077 == 0
+        })
+    }
+
+    fn verify_private_dir(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+        if !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is not a private directory", path.display()),
+            ));
+        }
+        if meta.uid() != current_uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is owned by another user", path.display()),
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is accessible by other users", path.display()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => verify_private_dir(dir, &meta),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(grand) = dir.parent() {
+                    fs::create_dir_all(grand)?;
+                }
+                match fs::create_dir(dir) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+                let meta = fs::symlink_metadata(dir)?;
+                verify_private_dir(dir, &meta)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn ensure_private_parent(path: &Path) -> io::Result<()> {
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("socket path {} has no parent directory", path.display()),
+            )
+        })?;
+        ensure_private_dir(parent)
+    }
+
+    pub fn default_socket_path() -> PathBuf {
+        let uid = current_uid();
+        let mut candidates = Vec::new();
+        if let Some(runtime) = env_non_empty("XDG_RUNTIME_DIR") {
+            let runtime = PathBuf::from(runtime);
+            if is_private_dir(&runtime) {
+                candidates.push(runtime.join("snapflow").join("snapflow.sock"));
+            }
+        }
+        if let Some(home) = env_non_empty("HOME") {
+            candidates.push(
+                PathBuf::from(home)
+                    .join(".local")
+                    .join("run")
+                    .join("snapflow")
+                    .join("snapflow.sock"),
+            );
+        }
+        candidates.push(
+            PathBuf::from("/tmp")
+                .join(format!("snapflow-{uid}"))
+                .join("snapflow.sock"),
+        );
+        candidates
+            .iter()
+            .find(|path| path.as_os_str().as_bytes().len() <= MAX_SOCKET_PATH)
+            .cloned()
+            .unwrap_or_else(|| candidates.last().cloned().unwrap_or_default())
+    }
+
+    fn verify_peer(stream: &UnixStream) -> io::Result<()> {
+        let fd = stream.as_raw_fd();
+        #[cfg(target_os = "macos")]
+        {
+            let mut euid: libc::uid_t = 0;
+            let mut egid: libc::gid_t = 0;
+            if unsafe { libc::getpeereid(fd, &mut euid, &mut egid) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if euid != current_uid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "instance socket peer belongs to another user",
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            if unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    (&mut cred as *mut libc::ucred).cast(),
+                    &mut len,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if cred.uid != current_uid() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "instance socket peer belongs to another user",
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = fd;
+            Ok(())
+        }
+    }
+
+    fn checked_connect(path: &Path) -> io::Result<UnixStream> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.file_type().is_socket() {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "instance path is not a socket",
+            ));
+        }
+        if meta.uid() != current_uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "instance socket belongs to another user",
+            ));
+        }
+        let stream = UnixStream::connect(path)?;
+        verify_peer(&stream)?;
+        Ok(stream)
     }
 
     pub fn send_to(path: &Path, command: InstanceCommand) -> Result<(), InstanceError> {
-        let mut stream = UnixStream::connect(path).map_err(|source| InstanceError::Connect {
+        let mut stream = checked_connect(path).map_err(|source| InstanceError::Connect {
             path: path.to_path_buf(),
             source,
         })?;
@@ -75,73 +253,234 @@ mod platform {
         Ok(())
     }
 
-    pub fn probe(path: &Path) -> bool {
-        UnixStream::connect(path).is_ok()
+    pub fn probe(path: &Path) -> Result<bool, InstanceError> {
+        match checked_connect(path) {
+            Ok(_) => Ok(true),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(source) => Err(InstanceError::Connect {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
     }
 
     pub struct Guard {
         path: PathBuf,
+        identity: FileId,
+        stop: Arc<AtomicBool>,
         thread: Option<JoinHandle<()>>,
     }
 
     impl Drop for Guard {
         fn drop(&mut self) {
-            let _ = send_shutdown(&self.path);
+            self.stop.store(true, Ordering::SeqCst);
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
-            let _ = fs::remove_file(&self.path);
+            if let Err(error) = remove_socket_identity(&self.path, self.identity)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!(
+                    "Warning: failed to remove instance socket {}: {error}",
+                    self.path.display()
+                );
+            }
         }
     }
 
-    fn send_shutdown(path: &Path) -> std::io::Result<()> {
-        let mut stream = UnixStream::connect(path)?;
-        writeln!(stream, "{SHUTDOWN}")?;
-        stream.flush()
+    fn remove_socket_identity(path: &Path, identity: FileId) -> io::Result<()> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if meta.file_type().is_socket()
+            && meta.uid() == current_uid()
+            && FileId::from_meta(&meta) == identity
+        {
+            match fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            }
+        } else {
+            Ok(())
+        }
     }
 
-    pub fn bind_at(
+    fn probe_existing(path: &Path) -> Result<Existing, InstanceError> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Existing::Stale(None));
+            }
+            Err(error) => return Err(InstanceError::Io(error)),
+        };
+        if !meta.file_type().is_socket() {
+            return Err(InstanceError::Io(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not an instance socket", path.display()),
+            )));
+        }
+        if meta.uid() != current_uid() {
+            return Err(InstanceError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is owned by another user", path.display()),
+            )));
+        }
+        let identity = FileId::from_meta(&meta);
+        match UnixStream::connect(path) {
+            Ok(stream) => {
+                verify_peer(&stream).map_err(|source| InstanceError::Connect {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+                Ok(Existing::Running)
+            }
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                Ok(Existing::Stale(Some(identity)))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Existing::Stale(None)),
+            Err(source) => Err(InstanceError::Connect {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
+    }
+
+    fn remove_stale(path: &Path, identity: Option<FileId>) -> Result<(), InstanceError> {
+        let Some(identity) = identity else {
+            return Ok(());
+        };
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(InstanceError::Io(error)),
+        };
+        if !meta.file_type().is_socket()
+            || meta.uid() != current_uid()
+            || FileId::from_meta(&meta) != identity
+        {
+            return Ok(());
+        }
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(InstanceError::Io(error)),
+        }
+    }
+
+    pub fn acquire(
         path: &Path,
         on_command: impl Fn(InstanceCommand) + Send + Sync + 'static,
-    ) -> Result<Guard, InstanceError> {
-        if path.exists() && !probe(path) {
-            let _ = fs::remove_file(path);
-        }
-        let listener = UnixListener::bind(path).map_err(|source| InstanceError::Bind {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-        let path_buf = path.to_path_buf();
+    ) -> Result<Option<Guard>, InstanceError> {
+        ensure_private_parent(path).map_err(InstanceError::Io)?;
         let on_command: Arc<dyn Fn(InstanceCommand) + Send + Sync> = Arc::new(on_command);
-        let thread = thread::Builder::new()
-            .name("snapflow-instance".into())
-            .spawn(move || accept_loop(listener, on_command))
-            .map_err(InstanceError::Io)?;
-        Ok(Guard {
-            path: path_buf,
-            thread: Some(thread),
+        for _ in 0..4 {
+            match UnixListener::bind(path) {
+                Ok(listener) => {
+                    if let Err(error) = fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                    {
+                        let _ = fs::remove_file(path);
+                        return Err(InstanceError::Io(error));
+                    }
+                    if let Err(error) = listener.set_nonblocking(true) {
+                        let _ = fs::remove_file(path);
+                        return Err(InstanceError::Io(error));
+                    }
+                    let meta = match fs::symlink_metadata(path) {
+                        Ok(meta) => meta,
+                        Err(error) => {
+                            let _ = fs::remove_file(path);
+                            return Err(InstanceError::Io(error));
+                        }
+                    };
+                    let identity = FileId::from_meta(&meta);
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let thread_stop = stop.clone();
+                    let thread_commands = on_command.clone();
+                    let thread = match thread::Builder::new()
+                        .name("snapflow-instance".into())
+                        .spawn(move || accept_loop(listener, thread_commands, thread_stop))
+                    {
+                        Ok(thread) => thread,
+                        Err(error) => {
+                            let _ = remove_socket_identity(path, identity);
+                            return Err(InstanceError::Io(error));
+                        }
+                    };
+                    return Ok(Some(Guard {
+                        path: path.to_path_buf(),
+                        identity,
+                        stop,
+                        thread: Some(thread),
+                    }));
+                }
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+                    match probe_existing(path)? {
+                        Existing::Running => return Ok(None),
+                        Existing::Stale(identity) => remove_stale(path, identity)?,
+                    }
+                }
+                Err(source) => {
+                    return Err(InstanceError::Bind {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+        }
+        Err(InstanceError::Bind {
+            path: path.to_path_buf(),
+            source: io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "cannot acquire instance socket after retries",
+            ),
         })
     }
 
-    fn accept_loop(listener: UnixListener, on_command: Arc<dyn Fn(InstanceCommand) + Send + Sync>) {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else {
-                break;
-            };
-            let mut line = String::new();
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut reader = BufReader::new(&stream);
-            if reader.read_line(&mut line).is_err() {
-                continue;
+    fn accept_loop(
+        listener: UnixListener,
+        on_command: Arc<dyn Fn(InstanceCommand) + Send + Sync>,
+        stop: Arc<AtomicBool>,
+    ) {
+        while !stop.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((stream, _)) => handle_client(stream, &on_command),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    thread::sleep(ACCEPT_POLL);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(code) if code == libc::EMFILE || code == libc::ENFILE
+                    ) =>
+                {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Err(_) => thread::sleep(ACCEPT_POLL),
             }
-            let command = line.trim();
-            if command == SHUTDOWN {
-                break;
-            }
-            if let Some(command) = InstanceCommand::parse(command) {
-                on_command(command);
-            }
+        }
+    }
+
+    fn handle_client(stream: UnixStream, on_command: &Arc<dyn Fn(InstanceCommand) + Send + Sync>) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut line = String::new();
+        let mut reader = BufReader::new(&stream);
+        if reader.read_line(&mut line).is_err() {
+            return;
+        }
+        if let Some(command) = InstanceCommand::parse(line.trim()) {
+            on_command(command);
         }
     }
 }
@@ -160,17 +499,17 @@ mod platform {
         Err(InstanceError::Unsupported)
     }
 
-    pub fn probe(_path: &Path) -> bool {
-        false
+    pub fn probe(_path: &Path) -> Result<bool, InstanceError> {
+        Ok(false)
     }
 
     pub struct Guard;
 
-    pub fn bind_at(
+    pub fn acquire(
         _path: &Path,
         _on_command: impl Fn(InstanceCommand) + Send + Sync + 'static,
-    ) -> Result<Guard, InstanceError> {
-        Ok(Guard)
+    ) -> Result<Option<Guard>, InstanceError> {
+        Ok(Some(Guard))
     }
 }
 
@@ -190,11 +529,8 @@ fn bind_or_probe_at(
     path: &Path,
     on_command: impl Fn(InstanceCommand) + Send + Sync + 'static,
 ) -> Result<Option<InstanceGuard>, InstanceError> {
-    if platform::probe(path) {
-        return Ok(None);
-    }
-    let guard = platform::bind_at(path, on_command)?;
-    Ok(Some(InstanceGuard { _inner: guard }))
+    let inner = platform::acquire(path, on_command)?;
+    Ok(inner.map(|inner| InstanceGuard { _inner: inner }))
 }
 
 /// 把命令发送给已运行实例；没有实例时返回连接错误。
@@ -206,7 +542,7 @@ pub fn send_to(path: &Path, command: InstanceCommand) -> Result<(), InstanceErro
     platform::send_to(path, command)
 }
 
-pub fn probe() -> bool {
+pub fn probe() -> Result<bool, InstanceError> {
     platform::probe(&platform::default_socket_path())
 }
 
@@ -216,7 +552,7 @@ pub fn bind_at(
     path: &Path,
     on_command: impl Fn(InstanceCommand) + Send + Sync + 'static,
 ) -> Result<InstanceGuard, InstanceError> {
-    platform::bind_at(path, on_command).map(|inner| InstanceGuard { _inner: inner })
+    bind_or_probe_at(path, on_command)?.ok_or(InstanceError::AlreadyRunning)
 }
 
 mod instance_error {
@@ -227,6 +563,8 @@ mod instance_error {
     pub enum InstanceError {
         #[error("single-instance channel is not implemented on this platform")]
         Unsupported,
+        #[error("single-instance channel is already owned by another running instance")]
+        AlreadyRunning,
         #[error("failed to bind instance socket {}: {source}", path.display())]
         Bind {
             path: PathBuf,
@@ -249,7 +587,8 @@ pub use instance_error::InstanceError;
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -258,7 +597,17 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("snapflow-test-{name}-{nonce}.sock"))
+        let short = if name.len() > 6 { &name[..6] } else { name };
+        let dir = std::env::temp_dir().join(format!("sf-{short}-{nonce}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir.join("sock")
+    }
+
+    fn cleanup(path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
     }
 
     #[test]
@@ -285,6 +634,7 @@ mod tests {
 
         drop(guard);
         assert!(!path.exists());
+        cleanup(&path);
     }
 
     #[test]
@@ -296,6 +646,14 @@ mod tests {
         let guard = bind_at(&path, |_| {}).unwrap();
         assert!(probe_path(&path));
         drop(guard);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn probe_treats_missing_socket_as_not_running() {
+        let path = temp_socket("missing");
+        assert!(!platform::probe(&path).unwrap());
+        cleanup(&path);
     }
 
     fn probe_path(path: &Path) -> bool {
