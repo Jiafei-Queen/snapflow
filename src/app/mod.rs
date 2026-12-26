@@ -1,4 +1,4 @@
-//! 主线程应用编排：采集 → 冻结帧覆盖窗口 → OCR → 剪贴板 / HUD。
+//! 主线程应用编排：热键/命令 → 采集 → 冻结帧覆盖窗口 → OCR → 剪贴板 / 翻译窗口 / HUD。
 
 mod capture_service;
 mod events;
@@ -17,13 +17,18 @@ use crate::capture::{
     CaptureError, CaptureTimings, DisplayInfo, Frame, LogicalPoint, LogicalRect, PixelRect,
     display_at,
 };
+use crate::config;
+use crate::hotkey::{HotkeyAction, parse_bindings};
 use crate::output;
 use crate::overlay::state::{OverlayInput, OverlayKey, OverlayOutcome, OverlayState};
-use crate::overlay::visual::{OverlayVisual, VisualRect, project};
+use crate::overlay::visual::{OverlayVisual, VisualRect, project_with_action};
 use crate::pipeline::{OcrJob, OcrReady, OcrTimings, OcrWorker, PipelineError, default_model_dir};
 use crate::platform;
 use crate::platform::geometry::logical_to_pixel;
-use crate::ui::{InputKey, Overlay, PermissionDialog, StatusHud, StatusKind, UiRect};
+use crate::platform::hotkeys::{HotkeyActionMap, RegisteredHotkeys};
+use crate::ui::{
+    InputKey, Overlay, PermissionDialog, StatusHud, StatusKind, TranslateWindow, UiRect,
+};
 
 use capture_service::CaptureService;
 use events::{AppEvent, EventSink, PreparedCapture};
@@ -37,13 +42,49 @@ const EMPTY_HUD_HOLD: Duration = Duration::from_millis(2400);
 const ERROR_HUD_HOLD: Duration = Duration::from_millis(4000);
 const DIALOG_WIDTH: f32 = 460.0;
 const DIALOG_HEIGHT: f32 = 292.0;
+const TRANSLATE_WIDTH: f32 = 560.0;
+const TRANSLATE_HEIGHT: f32 = 420.0;
+const TRANSLATE_PLACEHOLDER: &str = "翻译功能尚未接入";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunMode {
+    OneShot,
+    Resident,
+}
+
+impl RunMode {
+    fn is_resident(self) -> bool {
+        matches!(self, Self::Resident)
+    }
+}
 
 pub fn run_capture(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
+    run(process_started, RunMode::OneShot, None)
+}
+
+pub fn run_resident(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
+    let path = config::config_path()?;
+    let config = config::load_from(&path)?;
+    let bindings = parse_bindings(&config.hotkeys)
+        .map_err(|error| format!("invalid hotkeys in {}: {error}", path.display()))?;
+    run(process_started, RunMode::Resident, Some(bindings))
+}
+
+fn run(
+    process_started: Instant,
+    mode: RunMode,
+    bindings: Option<crate::hotkey::HotkeyBindings>,
+) -> Result<i32, Box<dyn std::error::Error>> {
     select_backend()?;
     platform::window::prepare_app()?;
+    let registered = match bindings {
+        Some(bindings) => Some(RegisteredHotkeys::register(&bindings)?),
+        None => None,
+    };
     let overlay = Overlay::new().map_err(slint_error)?;
     let permission_dialog = PermissionDialog::new().map_err(slint_error)?;
     let status_hud = StatusHud::new().map_err(slint_error)?;
+    let translate_window = TranslateWindow::new().map_err(slint_error)?;
 
     let (event_tx, event_rx) = mpsc::channel();
     let wake_weak = Arc::new(Mutex::new(overlay.as_weak()));
@@ -69,19 +110,29 @@ pub fn run_capture(process_started: Instant) -> Result<i32, Box<dyn std::error::
         overlay,
         permission_dialog,
         status_hud,
+        translate_window,
         event_rx,
-        sink,
+        sink.clone(),
         capture_service,
         ocr_worker,
         process_started,
+        mode,
     )));
     wire_ui(&app);
 
-    let begin_app = app.clone();
-    Timer::single_shot(Duration::ZERO, move || {
-        begin_app.borrow_mut().begin();
-    });
+    if let Some(bindings) = bindings {
+        let map = HotkeyActionMap::from_bindings(&bindings);
+        platform::hotkeys::spawn_event_listener(map, move |action| {
+            sink.emit(AppEvent::Hotkey { action });
+        })?;
+    } else {
+        let begin_app = app.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            begin_app.borrow_mut().begin();
+        });
+    }
     let loop_result = slint::run_event_loop_until_quit();
+    drop(registered);
     let exit_code = app.borrow().exit_code;
     loop_result.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
     Ok(exit_code)
@@ -225,6 +276,35 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
+
+    app.borrow().translate_window.on_close_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().close_translate_window();
+            }
+        }
+    });
+    app.borrow().translate_window.on_copy_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().copy_translate_source();
+            }
+        }
+    });
+    app.borrow().translate_window.on_drag_window({
+        move || {
+            if let Some(app) = weak.upgrade() {
+                let app = app.borrow();
+                if let Err(error) =
+                    platform::window::begin_window_drag(app.translate_window.window())
+                {
+                    eprintln!("Failed to drag translation window: {error}");
+                }
+            }
+        }
+    });
 }
 
 struct OverlaySession {
@@ -232,6 +312,7 @@ struct OverlaySession {
     display: DisplayInfo,
     frame: Arc<Frame>,
     state: OverlayState,
+    action: HotkeyAction,
     observer: Option<platform::window::FocusObserver>,
 }
 
@@ -243,6 +324,7 @@ struct OcrWait {
     generation: u64,
     display: DisplayInfo,
     cancel: Arc<AtomicBool>,
+    action: HotkeyAction,
 }
 
 struct PermissionUi {
@@ -270,11 +352,16 @@ struct App {
     overlay: Overlay,
     permission_dialog: PermissionDialog,
     status_hud: StatusHud,
+    translate_window: TranslateWindow,
     events: mpsc::Receiver<AppEvent>,
     sink: Arc<EventSink>,
     capture_service: CaptureService,
     ocr_worker: OcrWorker,
     process_started: Instant,
+    mode: RunMode,
+    active_action: HotkeyAction,
+    translate_visible: bool,
+    translate_source: String,
     diag_enabled: bool,
     exit_code: i32,
     generation: u64,
@@ -296,22 +383,29 @@ impl App {
         overlay: Overlay,
         permission_dialog: PermissionDialog,
         status_hud: StatusHud,
+        translate_window: TranslateWindow,
         events: mpsc::Receiver<AppEvent>,
         sink: Arc<EventSink>,
         capture_service: CaptureService,
         ocr_worker: OcrWorker,
         process_started: Instant,
+        mode: RunMode,
     ) -> Self {
         let first_render_at = Arc::new(Mutex::new(None));
         let mut app = Self {
             overlay,
             permission_dialog,
             status_hud,
+            translate_window,
             events,
             sink,
             capture_service,
             ocr_worker,
             process_started,
+            mode,
+            active_action: HotkeyAction::OcrToClipboard,
+            translate_visible: false,
+            translate_source: String::new(),
             diag_enabled: std::env::var_os("SNAPFLOW_DIAG").is_some(),
             exit_code: 0,
             generation: 0,
@@ -430,9 +524,42 @@ impl App {
                 if token == self.status_token && self.status_visible {
                     let _ = self.status_hud.hide();
                     self.status_visible = false;
-                    let _ = slint::quit_event_loop();
+                    self.quit_if_oneshot();
                 }
             }
+            AppEvent::Hotkey { action } => self.trigger_hotkey(action),
+        }
+    }
+
+    fn quit_if_oneshot(&self) {
+        if !self.mode.is_resident() {
+            let _ = slint::quit_event_loop();
+        }
+    }
+
+    fn trigger_hotkey(&mut self, action: HotkeyAction) {
+        if !self.mode.is_resident()
+            || self.overlay_session.is_some()
+            || self.awaiting_capture.is_some()
+            || self.permission_visible
+        {
+            return;
+        }
+        self.hide_translate_without_restore();
+        if let Some(ocr) = self.awaiting_ocr.take() {
+            ocr.cancel.store(true, Ordering::Relaxed);
+        }
+        if self.status_visible {
+            let _ = self.status_hud.hide();
+            self.status_visible = false;
+            self.status_token = self.status_token.wrapping_add(1);
+        }
+        self.active_action = action;
+        self.exit_code = 0;
+        if platform::preflight_screen_capture().is_granted() {
+            self.start_capture();
+        } else {
+            self.show_permission(PermissionStage::Explain, None);
         }
     }
 
@@ -442,6 +569,7 @@ impl App {
             return;
         }
         self.hide_overlay_without_restore();
+        self.hide_translate_without_restore();
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
@@ -529,6 +657,7 @@ impl App {
             display,
             frame,
             state,
+            action: self.active_action,
             observer: None,
         });
         self.apply_overlay_visual();
@@ -563,7 +692,8 @@ impl App {
         let frame_size = (session.frame.width, session.frame.height);
         let bounds = session.display.logical_bounds;
         let window_size = (bounds.width, bounds.height);
-        let visual: OverlayVisual = project(&session.state, frame_size, window_size);
+        let visual: OverlayVisual =
+            project_with_action(&session.state, frame_size, window_size, session.action);
         let overlay = &self.overlay;
         overlay.set_has_selection(visual.has_selection);
         overlay.set_mask_top(to_ui_rect(visual.mask_top));
@@ -701,6 +831,7 @@ impl App {
         platform::window::restore_previous_app();
 
         let generation = session.generation;
+        let action = session.action;
         let frame = session.frame.clone();
         let display = session.display.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -714,6 +845,7 @@ impl App {
             generation,
             display,
             cancel,
+            action,
         });
         if let Err(error) = self.ocr_worker.submit(job) {
             self.awaiting_ocr = None;
@@ -743,7 +875,7 @@ impl App {
         self.log_diag("cancelled");
         platform::window::restore_previous_app();
         self.exit_code = 0;
-        let _ = slint::quit_event_loop();
+        self.quit_if_oneshot();
     }
 
     fn hide_overlay_without_restore(&mut self) {
@@ -764,31 +896,35 @@ impl App {
         self.diag.ocr_ready_at = Some(ready_at);
         self.diag.ocr = ready.timings;
         let bounds = wait.display.logical_bounds;
+        let action = wait.action;
 
         match ready.outcome {
-            Ok(Some(text)) => match output::set_text(&text.text) {
-                Ok(()) => {
-                    self.diag.clipboard_at = Some(Instant::now());
-                    let message = format!("已复制 {} 行文字", text.lines);
-                    self.log_diag("done");
-                    self.show_status(
-                        StatusKind::Success,
-                        &message,
-                        0,
-                        SUCCESS_HUD_HOLD,
-                        Some(bounds),
-                    );
-                }
-                Err(error) => {
-                    self.log_diag("clipboard failed");
-                    self.show_status(
-                        StatusKind::Error,
-                        &format!("已识别文字，但写入剪贴板失败：{error}"),
-                        1,
-                        ERROR_HUD_HOLD,
-                        Some(bounds),
-                    );
-                }
+            Ok(Some(text)) => match action {
+                HotkeyAction::OcrToClipboard => match output::set_text(&text.text) {
+                    Ok(()) => {
+                        self.diag.clipboard_at = Some(Instant::now());
+                        let message = format!("已复制 {} 行文字", text.lines);
+                        self.log_diag("done");
+                        self.show_status(
+                            StatusKind::Success,
+                            &message,
+                            0,
+                            SUCCESS_HUD_HOLD,
+                            Some(bounds),
+                        );
+                    }
+                    Err(error) => {
+                        self.log_diag("clipboard failed");
+                        self.show_status(
+                            StatusKind::Error,
+                            &format!("已识别文字，但写入剪贴板失败：{error}"),
+                            1,
+                            ERROR_HUD_HOLD,
+                            Some(bounds),
+                        );
+                    }
+                },
+                HotkeyAction::OcrToTranslate => self.show_translation(&text.text, bounds),
             },
             Ok(None) => {
                 self.log_diag("no text");
@@ -801,7 +937,7 @@ impl App {
                 );
             }
             Err(PipelineError::Cancelled) => {
-                let _ = slint::quit_event_loop();
+                self.quit_if_oneshot();
             }
             Err(error) => {
                 self.log_diag("OCR failed");
@@ -865,13 +1001,13 @@ impl App {
             .set_position(LogicalPosition::new(x as f32, y as f32));
         if let Err(error) = platform::window::queue_hud_presentation() {
             eprintln!("Failed to prepare status HUD: {error}");
-            let _ = slint::quit_event_loop();
+            self.quit_if_oneshot();
             return;
         }
         if let Err(error) = self.status_hud.show() {
             platform::window::cancel_queued_presentation();
             eprintln!("Failed to show status HUD: {error}");
-            let _ = slint::quit_event_loop();
+            self.quit_if_oneshot();
             return;
         }
         platform::window::restore_previous_app();
@@ -915,14 +1051,14 @@ impl App {
             }) {
                 eprintln!("Failed to prepare permission window: {error}");
                 self.exit_code = 1;
-                let _ = slint::quit_event_loop();
+                self.quit_if_oneshot();
                 return;
             }
             if let Err(error) = self.permission_dialog.show() {
                 platform::window::cancel_queued_presentation();
                 eprintln!("Failed to show permission dialog: {error}");
                 self.exit_code = 1;
-                let _ = slint::quit_event_loop();
+                self.quit_if_oneshot();
                 return;
             }
             self.permission_visible = true;
@@ -1029,7 +1165,7 @@ impl App {
                 self.close_permission();
                 platform::window::restore_previous_app();
                 self.exit_code = 0;
-                let _ = slint::quit_event_loop();
+                self.quit_if_oneshot();
             }
         }
     }
@@ -1038,6 +1174,103 @@ impl App {
         let _ = self.permission_dialog.hide();
         self.permission_visible = false;
         self.permission = None;
+    }
+
+    fn show_translation(&mut self, source: &str, bounds: LogicalRect) {
+        self.translate_source = source.to_string();
+        self.translate_window.set_source_text(source.into());
+        self.translate_window
+            .set_translation_text(TRANSLATE_PLACEHOLDER.into());
+        self.translate_window.set_status_text("".into());
+        self.translate_window.set_has_status(false);
+        self.exit_code = 0;
+
+        if self.translate_visible {
+            if let Err(error) = platform::window::focus_window(self.translate_window.window()) {
+                eprintln!("Failed to focus translation window: {error}");
+            }
+            self.translate_window.invoke_grab_focus();
+            self.log_diag("done");
+            return;
+        }
+
+        let (x, y) = dialog_position(bounds, TRANSLATE_WIDTH, TRANSLATE_HEIGHT);
+        self.translate_window
+            .window()
+            .set_size(LogicalSize::new(TRANSLATE_WIDTH, TRANSLATE_HEIGHT));
+        self.translate_window
+            .window()
+            .set_position(LogicalPosition::new(x as f32, y as f32));
+        let weak_window = self.translate_window.as_weak();
+        if let Err(error) = platform::window::queue_dialog_presentation(move || {
+            let Some(ui) = weak_window.upgrade() else {
+                return;
+            };
+            if let Err(error) = platform::window::focus_window(ui.window()) {
+                eprintln!("Failed to focus translation window: {error}");
+            }
+            ui.invoke_grab_focus();
+        }) {
+            eprintln!("Failed to prepare translation window: {error}");
+            self.show_status(
+                StatusKind::Error,
+                &format!("无法显示翻译窗口：{error}"),
+                1,
+                ERROR_HUD_HOLD,
+                Some(bounds),
+            );
+            return;
+        }
+        if let Err(error) = self.translate_window.show() {
+            platform::window::cancel_queued_presentation();
+            eprintln!("Failed to show translation window: {error}");
+            self.show_status(
+                StatusKind::Error,
+                &format!("无法显示翻译窗口：{error}"),
+                1,
+                ERROR_HUD_HOLD,
+                Some(bounds),
+            );
+            return;
+        }
+        self.translate_visible = true;
+        self.log_diag("done");
+    }
+
+    fn hide_translate_without_restore(&mut self) {
+        if self.translate_visible {
+            let _ = self.translate_window.hide();
+            self.translate_visible = false;
+        }
+        self.translate_window.set_source_text("".into());
+        self.translate_window.set_translation_text("".into());
+        self.translate_window.set_status_text("".into());
+        self.translate_window.set_has_status(false);
+        self.translate_source.clear();
+    }
+
+    fn close_translate_window(&mut self) {
+        self.hide_translate_without_restore();
+        platform::window::restore_previous_app();
+        self.exit_code = 0;
+        self.quit_if_oneshot();
+    }
+
+    fn copy_translate_source(&mut self) {
+        if self.translate_source.is_empty() {
+            return;
+        }
+        match output::set_text(&self.translate_source) {
+            Ok(()) => {
+                self.translate_window.set_status_text("已复制原文".into());
+                self.translate_window.set_has_status(true);
+            }
+            Err(error) => {
+                self.translate_window
+                    .set_status_text(format!("复制失败：{error}").into());
+                self.translate_window.set_has_status(true);
+            }
+        }
     }
 
     fn log_diag(&self, outcome: &str) {
@@ -1064,11 +1297,18 @@ impl App {
                 );
             }
             if let Some(first_render) = diag.first_render_at {
-                eprintln!(
-                    "[diag] trigger→first frame presented {:.1}ms, process start→first frame presented {:.1}ms",
-                    ms(first_render.duration_since(triggered)),
-                    ms(first_render.duration_since(self.process_started))
-                );
+                if self.mode.is_resident() {
+                    eprintln!(
+                        "[diag] trigger→first frame presented {:.1}ms",
+                        ms(first_render.duration_since(triggered))
+                    );
+                } else {
+                    eprintln!(
+                        "[diag] trigger→first frame presented {:.1}ms, process start→first frame presented {:.1}ms",
+                        ms(first_render.duration_since(triggered)),
+                        ms(first_render.duration_since(self.process_started))
+                    );
+                }
             }
         }
         if let Some(confirmed) = diag.confirmed_at {

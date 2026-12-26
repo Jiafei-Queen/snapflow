@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
+use crate::hotkey::HotkeyAction;
 use crate::pipeline::OcrReady;
 
 pub struct PreparedCapture {
@@ -32,6 +33,9 @@ pub enum AppEvent {
     },
     DismissStatus {
         token: u64,
+    },
+    Hotkey {
+        action: HotkeyAction,
     },
 }
 

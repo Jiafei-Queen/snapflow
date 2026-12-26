@@ -34,6 +34,7 @@ fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
         "ocr" => cmd_ocr(parse_options(rest)?),
         "bench-ocr" => cmd_bench(parse_options(rest)?),
         "capture" => cmd_capture(rest, process_started),
+        "run" => cmd_run(rest, process_started),
         "capture-frame" => cmd_capture_frame(parse_capture_frame_options(rest)?),
         other => Err(format!("Unknown command: {other}; run --help for usage").into()),
     }
@@ -47,6 +48,20 @@ fn cmd_capture(
         return Err(format!("capture does not accept arguments: {arg}").into());
     }
     let code = snapflow::app::run_capture(process_started)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+fn cmd_run(
+    args: impl Iterator<Item = String>,
+    process_started: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(arg) = args.into_iter().next() {
+        return Err(format!("run does not accept arguments: {arg}").into());
+    }
+    let code = snapflow::app::run_resident(process_started)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -460,12 +475,15 @@ SnapFlow
 
 Usage:
   snapflow capture
+  snapflow run
   snapflow ocr <image>... [--model <dir>] [--json] [--no-verify] [--threads N]
   snapflow bench-ocr <image>... [--model <dir>] [--rounds N] [--no-verify] [--threads N]
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]
   snapflow capture-frame --list
 
-The model directory defaults to SNAPFLOW_MODEL_DIR, otherwise {DEFAULT_MODEL_DIR}.
+`run` listens for global hotkeys configured in $XDG_CONFIG_HOME/snapflow/config.toml
+(or %APPDATA%\\snapflow\\config.toml on Windows). The model directory defaults to
+SNAPFLOW_MODEL_DIR, otherwise {DEFAULT_MODEL_DIR}.
 Use tools/fetch_ocr_models.py to generate the model directory."
     );
 }
