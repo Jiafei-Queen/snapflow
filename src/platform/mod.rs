@@ -17,12 +17,20 @@ pub mod window;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "windows")]
+mod windows;
+
 #[cfg(target_os = "macos")]
 pub fn preflight_screen_capture() -> PermissionState {
     macos::preflight_screen_capture()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn preflight_screen_capture() -> PermissionState {
+    PermissionState::Granted
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn preflight_screen_capture() -> PermissionState {
     PermissionState::NotGranted
 }
@@ -32,7 +40,12 @@ pub fn request_screen_capture() -> PermissionState {
     macos::request_screen_capture()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn request_screen_capture() -> PermissionState {
+    PermissionState::Granted
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn request_screen_capture() -> PermissionState {
     PermissionState::NotGranted
 }
@@ -42,7 +55,12 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
     Ok(Box::new(macos::MacosCapture::new()))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError> {
+    Ok(Box::new(windows::WindowsCapture::new()))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError> {
     Err(CaptureError::Unavailable(
         "capture backend is not implemented on this platform".into(),

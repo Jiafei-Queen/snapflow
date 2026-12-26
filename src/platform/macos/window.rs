@@ -325,7 +325,7 @@ pub fn restore_cursor() {
 }
 
 /// 当前指针在覆盖窗口内的逻辑位置，用于首帧绘制自绘十字光标。
-pub fn initial_cursor_position(bounds: LogicalRect) -> Option<(f32, f32)> {
+pub fn initial_cursor_position(bounds: LogicalRect, _scale: f32) -> Option<(f32, f32)> {
     let location = NSEvent::mouseLocation();
     let main_height = CGDisplayBounds(CGMainDisplayID()).size.height;
     let x = location.x - bounds.x;
@@ -334,7 +334,9 @@ pub fn initial_cursor_position(bounds: LogicalRect) -> Option<(f32, f32)> {
 }
 
 pub fn queue_overlay_presentation(
+    _window: &slint::Window,
     bounds: LogicalRect,
+    _scale: f32,
     on_presented: impl FnOnce() + 'static,
 ) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Overlay {
@@ -343,13 +345,17 @@ pub fn queue_overlay_presentation(
     })
 }
 
-pub fn queue_dialog_presentation(on_presented: impl FnOnce() + 'static) -> Result<(), WindowError> {
+pub fn queue_dialog_presentation(
+    _window: &slint::Window,
+    on_presented: impl FnOnce() + 'static,
+) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Dialog {
         on_presented: Box::new(on_presented),
     })
 }
 
 pub fn queue_console_presentation(
+    _window: &slint::Window,
     on_presented: impl FnOnce() + 'static,
 ) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Console {
@@ -357,7 +363,7 @@ pub fn queue_console_presentation(
     })
 }
 
-pub fn queue_hud_presentation() -> Result<(), WindowError> {
+pub fn queue_hud_presentation(_window: &slint::Window) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Hud)
 }
 

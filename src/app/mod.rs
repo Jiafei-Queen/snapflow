@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use slint::{
-    Color, ComponentHandle, Image, LogicalPosition, LogicalSize, ModelRc, RenderingState,
-    Rgba8Pixel, SharedPixelBuffer, Timer, VecModel,
+    Color, ComponentHandle, Image, ModelRc, RenderingState, Rgba8Pixel, SharedPixelBuffer, Timer,
+    VecModel,
 };
 
 use crate::capture::{
@@ -1244,19 +1244,22 @@ impl App {
 
         let frame_size = (frame.width, frame.height);
         let bounds = display.logical_bounds;
+        let scale = display.scale;
         let state = OverlayState::new(frame_size.0, frame_size.1);
         self.overlay.set_frame(Image::from_rgba8(rgba));
         self.overlay.set_has_cursor(true);
-        let (cursor_x, cursor_y) = platform::window::initial_cursor_position(bounds)
+        let (cursor_x, cursor_y) = platform::window::initial_cursor_position(bounds, scale)
             .unwrap_or((bounds.width as f32 / 2.0, bounds.height as f32 / 2.0));
         self.overlay.set_cursor_x(cursor_x);
         self.overlay.set_cursor_y(cursor_y);
-        self.overlay
-            .window()
-            .set_size(LogicalSize::new(bounds.width as f32, bounds.height as f32));
-        self.overlay
-            .window()
-            .set_position(LogicalPosition::new(bounds.x as f32, bounds.y as f32));
+        platform::window::set_window_geometry(
+            self.overlay.window(),
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+            scale,
+        );
         self.overlay_session = Some(OverlaySession {
             generation: self.generation,
             display,
@@ -1272,9 +1275,14 @@ impl App {
         }
         let sink = self.sink.clone();
         let generation = self.generation;
-        if let Err(error) = platform::window::queue_overlay_presentation(bounds, move || {
-            sink.emit(AppEvent::OverlayPresented { generation });
-        }) {
+        if let Err(error) = platform::window::queue_overlay_presentation(
+            self.overlay.window(),
+            bounds,
+            scale,
+            move || {
+                sink.emit(AppEvent::OverlayPresented { generation });
+            },
+        ) {
             self.fail_and_finish(&format!("无法准备覆盖窗口：{error}"));
             return;
         }
@@ -1465,7 +1473,7 @@ impl App {
                 &format!("无法提交识别任务：{error}"),
                 1,
                 ERROR_HUD_HOLD,
-                Some(session.display.logical_bounds),
+                Some((session.display.logical_bounds, session.display.scale)),
             );
         }
     }
@@ -1508,7 +1516,7 @@ impl App {
         let ready_at = Instant::now();
         self.diag.ocr_ready_at = Some(ready_at);
         self.diag.ocr = ready.timings;
-        let bounds = wait.display.logical_bounds;
+        let bounds = (wait.display.logical_bounds, wait.display.scale);
         let action = wait.action;
         let details = ready.details;
 
@@ -1606,10 +1614,10 @@ impl App {
         self.sync_console();
     }
 
-    fn current_display_bounds(&self) -> LogicalRect {
+    fn current_display(&self) -> (LogicalRect, f32) {
         let mut backend = match platform::create_capture_backend() {
             Ok(backend) => backend,
-            Err(_) => return LogicalRect::new(0.0, 0.0, 1440.0, 900.0),
+            Err(_) => return (LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0),
         };
         let cursor = backend.cursor_position().ok();
         let displays = backend.displays().ok();
@@ -1618,9 +1626,9 @@ impl App {
                 .or_else(|| displays.iter().find(|display| display.primary))
                 .or_else(|| displays.first())
         {
-            return display.logical_bounds;
+            return (display.logical_bounds, display.scale);
         }
-        LogicalRect::new(0.0, 0.0, 1440.0, 900.0)
+        (LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0)
     }
 
     fn show_status(
@@ -1629,7 +1637,7 @@ impl App {
         message: &str,
         exit_code: i32,
         hold: Duration,
-        bounds: Option<LogicalRect>,
+        bounds: Option<(LogicalRect, f32)>,
     ) {
         self.exit_code = exit_code;
         if kind == StatusKind::Error {
@@ -1641,7 +1649,7 @@ impl App {
         }
         self.status_token = self.status_token.wrapping_add(1);
         let token = self.status_token;
-        let bounds = bounds.unwrap_or_else(|| self.current_display_bounds());
+        let (bounds, scale) = bounds.unwrap_or_else(|| self.current_display());
         let layout = status::layout(kind, message);
         let (width, height) = (layout.width, layout.height);
         let (x, y) = status::bottom_center(bounds, width, height);
@@ -1650,13 +1658,15 @@ impl App {
         self.status_hud.set_message(layout.text.into());
         self.status_hud.set_hud_width(layout.width);
         self.status_hud.set_hud_height(layout.height);
-        self.status_hud
-            .window()
-            .set_size(LogicalSize::new(width, height));
-        self.status_hud
-            .window()
-            .set_position(LogicalPosition::new(x as f32, y as f32));
-        if let Err(error) = platform::window::queue_hud_presentation() {
+        platform::window::set_window_geometry(
+            self.status_hud.window(),
+            x,
+            y,
+            f64::from(width),
+            f64::from(height),
+            scale,
+        );
+        if let Err(error) = platform::window::queue_hud_presentation(self.status_hud.window()) {
             eprintln!("Failed to prepare status HUD: {error}");
             self.quit_if_oneshot();
             return;
@@ -1688,24 +1698,29 @@ impl App {
         self.apply_permission_ui(&view);
 
         if !self.permission_visible {
-            let bounds = self.current_display_bounds();
+            let (bounds, scale) = self.current_display();
             let (x, y) = dialog_position(bounds, DIALOG_WIDTH, DIALOG_HEIGHT);
-            self.permission_dialog
-                .window()
-                .set_size(LogicalSize::new(DIALOG_WIDTH, DIALOG_HEIGHT));
-            self.permission_dialog
-                .window()
-                .set_position(LogicalPosition::new(x as f32, y as f32));
+            platform::window::set_window_geometry(
+                self.permission_dialog.window(),
+                x,
+                y,
+                f64::from(DIALOG_WIDTH),
+                f64::from(DIALOG_HEIGHT),
+                scale,
+            );
             let weak_dialog = self.permission_dialog.as_weak();
-            if let Err(error) = platform::window::queue_dialog_presentation(move || {
-                let Some(ui) = weak_dialog.upgrade() else {
-                    return;
-                };
-                if let Err(error) = platform::window::focus_window(ui.window()) {
-                    eprintln!("Failed to focus permission window: {error}");
-                }
-                ui.invoke_grab_focus();
-            }) {
+            if let Err(error) = platform::window::queue_dialog_presentation(
+                self.permission_dialog.window(),
+                move || {
+                    let Some(ui) = weak_dialog.upgrade() else {
+                        return;
+                    };
+                    if let Err(error) = platform::window::focus_window(ui.window()) {
+                        eprintln!("Failed to focus permission window: {error}");
+                    }
+                    ui.invoke_grab_focus();
+                },
+            ) {
                 eprintln!("Failed to prepare permission window: {error}");
                 self.exit_code = 1;
                 self.quit_if_oneshot();
@@ -1874,7 +1889,7 @@ impl App {
         window.set_status_text("翻译中…".into());
         window.set_busy(true);
         window.set_has_translation(false);
-        self.apply_translate_geometry(&geometry);
+        self.apply_translate_geometry(&geometry, scale);
 
         self.translate_session = Some(TranslateSession {
             generation,
@@ -1909,21 +1924,25 @@ impl App {
                 &format!("无法显示翻译窗口：{error}"),
                 1,
                 ERROR_HUD_HOLD,
-                Some(display.logical_bounds),
+                Some((display.logical_bounds, display.scale)),
             );
         }
     }
 
-    fn apply_translate_geometry(&self, geometry: &crate::translate::scene::TranslateGeometry) {
+    fn apply_translate_geometry(
+        &self,
+        geometry: &crate::translate::scene::TranslateGeometry,
+        scale: f32,
+    ) {
         let window = &self.translate_window;
-        window.window().set_size(LogicalSize::new(
-            geometry.window_width as f32,
-            geometry.window_height as f32,
-        ));
-        window.window().set_position(LogicalPosition::new(
-            geometry.window_x as f32,
-            geometry.window_y as f32,
-        ));
+        platform::window::set_window_geometry(
+            window.window(),
+            geometry.window_x,
+            geometry.window_y,
+            geometry.window_width,
+            geometry.window_height,
+            scale,
+        );
         window.set_window_width(geometry.window_width as f32);
         window.set_window_height(geometry.window_height as f32);
         window.set_stage_width(geometry.stage_width as f32);
@@ -1942,7 +1961,7 @@ impl App {
             return Ok(());
         }
         let weak_window = self.translate_window.as_weak();
-        platform::window::queue_dialog_presentation(move || {
+        platform::window::queue_dialog_presentation(self.translate_window.window(), move || {
             let Some(ui) = weak_window.upgrade() else {
                 return;
             };
@@ -2171,20 +2190,25 @@ impl App {
         }
         self.refresh_checks();
         if !self.console_visible {
-            let bounds = self.current_display_bounds();
+            let (bounds, scale) = self.current_display();
             let (x, y) = dialog_position(bounds, CONSOLE_WIDTH, CONSOLE_HEIGHT);
-            self.console_window
-                .window()
-                .set_size(LogicalSize::new(CONSOLE_WIDTH, CONSOLE_HEIGHT));
-            self.console_window
-                .window()
-                .set_position(LogicalPosition::new(x as f32, y as f32));
+            platform::window::set_window_geometry(
+                self.console_window.window(),
+                x,
+                y,
+                f64::from(CONSOLE_WIDTH),
+                f64::from(CONSOLE_HEIGHT),
+                scale,
+            );
             let weak = self.console_window.as_weak();
-            if let Err(error) = platform::window::queue_console_presentation(move || {
-                if let Some(ui) = weak.upgrade() {
-                    ui.invoke_grab_focus();
-                }
-            }) {
+            if let Err(error) = platform::window::queue_console_presentation(
+                self.console_window.window(),
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.invoke_grab_focus();
+                    }
+                },
+            ) {
                 let message = format!("无法准备控制台窗口：{error}");
                 self.last_error = Some(message.clone());
                 self.set_toast(message);
