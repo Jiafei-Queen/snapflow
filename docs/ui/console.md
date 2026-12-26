@@ -8,7 +8,7 @@
 - `snapflow console`：已有实例运行时唤醒其控制台；未运行时强制打开控制台启动。
 - `snapflow run`：无界面常驻，仍可被 `snapflow console` 或菜单栏图标唤醒。
 - 关闭控制台窗口只隐藏到后台，热键继续工作；退出需点击菜单栏菜单的“退出 SnapFlow”或控制台左下角的“退出 SnapFlow”。
-- 单实例通过平台命令通道：Unix 使用用户私有 socket，Windows 尚未实现。
+- 单实例通过平台命令通道：Unix 在用户私有目录（`$XDG_RUNTIME_DIR` 或 `~/.local/run`）中创建并校验归属的 socket，连接时校验对端 UID；Windows 尚未实现。
 
 ## 菜单栏图标
 
@@ -35,7 +35,7 @@ macOS 使用 `NSStatusItem`，按钮文字为 `SF`，悬停提示“SnapFlow —
 
 - 启动时打开控制台（写入 `[general] open_console_on_launch`）。
 - 登录时启动：macOS 写入 `~/Library/LaunchAgents/com.snapflow.app.plist` 并调用 `launchctl bootstrap`；Linux 写入 XDG autostart 文件；自启命令固定为 `snapflow run`，不弹控制台。
-- 热键：点击“修改”后按下新组合键；Esc 取消。macOS 使用本地 NSEvent 监视器按物理键码读取，避免 Option 组合被转换为特殊字符；其他平台由界面按键事件兜底，仅支持字母、数字与功能键。保存后立即重新注册并写回 `config.toml`；键位冲突、被占用或保存失败会保留原键位并提示。
+- 热键：点击“修改”后按下新组合键；Esc 取消。录制期间临时暂停全局热键以避免当前组合触发截图，完成或取消后恢复。macOS 使用本地 NSEvent 监视器按物理键码读取，避免 Option 组合被转换为特殊字符；其他平台由界面按键事件兜底，仅支持字母、数字与功能键。保存后立即重新注册并写回 `config.toml`；键位冲突、被占用或保存失败会保留原键位并提示。
 
 ### 诊断
 
@@ -49,6 +49,7 @@ macOS 使用 `NSStatusItem`，按钮文字为 `SF`，悬停提示“SnapFlow —
 
 - 引导可从左下角“上一步”返回当前步骤的上一页；点击上方进度条中已完成的步骤段可直接回到对应步骤（当前步骤及之后的段不可点击）。
 - 向导模型步骤与诊断页展示的模型目录统一解析为绝对路径；实际模型目录仍由 `SNAPFLOW_MODEL_DIR` 或默认相对目录决定。
+- 从侧边栏离开引导也会结束本次引导并写入完成标记，之后仍可从诊断页“重新运行引导”。
 
 “试一次截图”会隐藏控制台并走真实框选流程；OCR 成功复制后自动回到完成步骤。权限步骤在首次申请后会把主按钮切为“重新检查”，并在已授权时进入下一步。
 
