@@ -282,7 +282,11 @@ fn synthetic_screen(width: u32, height: u32) -> SharedPixelBuffer<Rgba8Pixel> {
     let data = buffer.make_mut_bytes();
     for y in 0..height {
         for x in 0..width {
-            let (r, g, b) = if x < width / 2 {
+            let (r, g, b) = if (12..72).contains(&y) && (60..560).contains(&x) {
+                // 顶部模拟暖色照片条，检验遮罩是否染偏原色。
+                let t = (x - 60) as f32 / 500.0;
+                ((235.0 - 60.0 * t) as u8, (120.0 - 60.0 * t) as u8, (70.0 + 90.0 * t) as u8)
+            } else if x < width / 2 {
                 if (80..680).contains(&y) && (60..560).contains(&x) {
                     if (420..480).contains(&y) && (90..230).contains(&x) {
                         (44, 102, 196)
