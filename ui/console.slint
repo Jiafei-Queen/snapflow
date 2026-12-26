@@ -383,16 +383,18 @@ export component ConsoleWindow inherits Window {
             height: 40px;
             background: Theme.bg;
 
-            Rectangle {
-                x: 20px;
-                y: 15px;
-                width: 10px;
-                height: 10px;
-                background: Theme.primary;
+            // Brand mark: Cut Flow S from the app icon, embedded as vector.
+            Image {
+                x: 16px;
+                y: 10px;
+                width: 20px;
+                height: 20px;
+                source: @image-url("../assets/icons/src/snapflow-tray-dark.svg");
+                image-fit: contain;
             }
 
             Text {
-                x: 38px;
+                x: 42px;
                 y: 0;
                 height: 40px;
                 text: "SnapFlow";
@@ -404,7 +406,7 @@ export component ConsoleWindow inherits Window {
             }
 
             Text {
-                x: 122px;
+                x: 126px;
                 y: 0;
                 height: 40px;
                 text: "控制台";
