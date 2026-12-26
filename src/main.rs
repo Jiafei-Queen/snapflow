@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use snapflow::capture::{CaptureTarget, CaptureWorker, CapturedFrame, DisplayId, Frame};
 use snapflow::image::ImageRef;
-use snapflow::ocr::{OcrEngine, OcrOutput};
+use snapflow::ocr::{OcrEngine, OcrEngineOptions, OcrOutput};
 use snapflow::pipeline::DEFAULT_MODEL_DIR;
 use snapflow::platform;
 
@@ -29,22 +29,40 @@ fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let Some(command) = args.first().map(String::as_str) else {
-        return cmd_gui(process_started);
+        return cmd_gui(process_started, false);
     };
+    if command == "--force-gpu" {
+        let force_gpu = parse_force_gpu(args[1..].iter().cloned(), "snapflow")?;
+        return cmd_gui(process_started, force_gpu);
+    }
     let rest = args[1..].iter().cloned();
     match command {
         "ocr" => cmd_ocr(parse_options(rest)?),
         "bench-ocr" => cmd_bench(parse_options(rest)?),
-        "capture" => cmd_capture(rest, process_started),
-        "run" => cmd_run(rest, process_started),
-        "console" => cmd_console(rest, process_started),
+        "capture" => cmd_capture(process_started, parse_force_gpu(rest, "capture")?),
+        "run" => cmd_run(process_started, parse_force_gpu(rest, "run")?),
+        "console" => cmd_console(process_started, parse_force_gpu(rest, "console")?),
         "capture-frame" => cmd_capture_frame(parse_capture_frame_options(rest)?),
         other => Err(format!("Unknown command: {other}; run --help for usage").into()),
     }
 }
 
-fn cmd_gui(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
-    let code = snapflow::app::run_gui(process_started)?;
+fn parse_force_gpu(
+    args: impl Iterator<Item = String>,
+    command: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut force_gpu = false;
+    for arg in args {
+        match arg.as_str() {
+            "--force-gpu" => force_gpu = true,
+            other => return Err(format!("{command} does not accept arguments: {other}").into()),
+        }
+    }
+    Ok(force_gpu)
+}
+
+fn cmd_gui(process_started: Instant, force_gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let code = snapflow::app::run_gui(process_started, force_gpu)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -52,13 +70,10 @@ fn cmd_gui(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn cmd_console(
-    args: impl Iterator<Item = String>,
     process_started: Instant,
+    force_gpu: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(arg) = args.into_iter().next() {
-        return Err(format!("console does not accept arguments: {arg}").into());
-    }
-    let code = snapflow::app::run_console(process_started)?;
+    let code = snapflow::app::run_console(process_started, force_gpu)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -66,27 +81,18 @@ fn cmd_console(
 }
 
 fn cmd_capture(
-    args: impl Iterator<Item = String>,
     process_started: Instant,
+    force_gpu: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(arg) = args.into_iter().next() {
-        return Err(format!("capture does not accept arguments: {arg}").into());
-    }
-    let code = snapflow::app::run_capture(process_started)?;
+    let code = snapflow::app::run_capture(process_started, force_gpu)?;
     if code != 0 {
         std::process::exit(code);
     }
     Ok(())
 }
 
-fn cmd_run(
-    args: impl Iterator<Item = String>,
-    process_started: Instant,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(arg) = args.into_iter().next() {
-        return Err(format!("run does not accept arguments: {arg}").into());
-    }
-    let code = snapflow::app::run_resident(process_started)?;
+fn cmd_run(process_started: Instant, force_gpu: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let code = snapflow::app::run_resident(process_started, force_gpu)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -98,6 +104,7 @@ struct Options {
     json: bool,
     no_verify: bool,
     threads: Option<usize>,
+    force_gpu: bool,
     rounds: usize,
     files: Vec<PathBuf>,
 }
@@ -110,6 +117,7 @@ fn parse_options(
         json: false,
         no_verify: false,
         threads: None,
+        force_gpu: false,
         rounds: 3,
         files: Vec::new(),
     };
@@ -119,6 +127,7 @@ fn parse_options(
         match arg.as_str() {
             "--json" => options.json = true,
             "--no-verify" => options.no_verify = true,
+            "--force-gpu" => options.force_gpu = true,
             "--threads" => {
                 let value = args.next().ok_or("--threads requires a number")?;
                 let threads: usize = value.parse()?;
@@ -223,14 +232,15 @@ fn open_engine(
     env: &ort::environment::Environment,
     options: &Options,
 ) -> Result<OcrEngine, Box<dyn std::error::Error>> {
-    let engine = match (options.no_verify, options.threads) {
-        (false, None) => OcrEngine::open(env, &options.model)?,
-        (false, Some(threads)) => OcrEngine::open_with_threads(env, &options.model, threads)?,
-        (true, None) => OcrEngine::open_unchecked(env, &options.model)?,
-        (true, Some(threads)) => {
-            OcrEngine::open_unchecked_with_threads(env, &options.model, threads)?
-        }
-    };
+    let engine = OcrEngine::open_with_options(
+        env,
+        &options.model,
+        OcrEngineOptions {
+            verify: !options.no_verify,
+            threads: options.threads,
+            force_gpu: options.force_gpu,
+        },
+    )?;
     Ok(engine)
 }
 
@@ -499,14 +509,17 @@ fn print_help() {
 SnapFlow
 
 Usage:
-  snapflow                      启动并打开控制台（按设置可改为只驻留菜单栏）
-  snapflow console              在已运行实例中打开控制台，未运行时启动
-  snapflow run                  无界面常驻监听全局热键
-  snapflow capture
-  snapflow ocr <image>... [--model <dir>] [--json] [--no-verify] [--threads N]
-  snapflow bench-ocr <image>... [--model <dir>] [--rounds N] [--no-verify] [--threads N]
+  snapflow [--force-gpu]       Start the app and open the console (or stay in the menu bar, per settings)
+  snapflow console [--force-gpu]
+                               Open the console; starts the app if not running
+  snapflow run [--force-gpu]   Run headless and listen for global hotkeys
+  snapflow capture [--force-gpu]
+  snapflow ocr <image>... [--model <dir>] [--json] [--no-verify] [--threads N] [--force-gpu]
+  snapflow bench-ocr <image>... [--model <dir>] [--rounds N] [--no-verify] [--threads N] [--force-gpu]
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]
   snapflow capture-frame --list
+
+OCR uses the CPU by default; on macOS, --force-gpu switches to the CoreML execution provider.
 
 `run` listens for global hotkeys configured in $XDG_CONFIG_HOME/snapflow/config.toml
 (or %APPDATA%\\snapflow\\config.toml on Windows). Launching without arguments opens
@@ -514,4 +527,29 @@ the console according to `[general] open_console_on_launch` (default true).
 The model directory defaults to SNAPFLOW_MODEL_DIR, otherwise {DEFAULT_MODEL_DIR}.
 Use tools/fetch_ocr_models.py to generate the model directory."
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Options {
+        parse_options(args.iter().map(|arg| (*arg).to_string())).expect("failed to parse options")
+    }
+
+    #[test]
+    fn force_gpu_defaults_to_false() {
+        assert!(!parse(&["image.png"]).force_gpu);
+    }
+
+    #[test]
+    fn force_gpu_flag_enables_coreml_backend() {
+        assert!(parse(&["image.png", "--force-gpu"]).force_gpu);
+    }
+
+    #[test]
+    fn force_gpu_flag_is_accepted_by_app_launch_commands() {
+        assert!(parse_force_gpu(["--force-gpu".to_string()].into_iter(), "run").unwrap());
+        assert!(!parse_force_gpu([].into_iter(), "run").unwrap());
+    }
 }

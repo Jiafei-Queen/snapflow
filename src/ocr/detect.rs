@@ -20,8 +20,10 @@ impl Detector {
         path: &Path,
         output: Option<String>,
         threads: usize,
+        force_gpu: bool,
     ) -> Result<Self, OcrError> {
-        let session = Session::builder(env)?
+        let builder = super::configure_session(Session::builder(env)?, force_gpu)?;
+        let session = builder
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .with_intra_threads(threads)?
             .with_inter_threads(1)?

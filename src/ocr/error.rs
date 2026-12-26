@@ -34,6 +34,9 @@ pub enum OcrError {
 
     #[error("cancelled")]
     Cancelled,
+
+    #[error("GPU OCR is only supported on macOS via CoreML")]
+    UnsupportedGpu,
 }
 
 impl From<ort::Error<ort::session::builder::SessionBuilder>> for OcrError {

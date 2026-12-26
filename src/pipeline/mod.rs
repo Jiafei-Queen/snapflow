@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::capture::{CaptureError, Frame, PixelRect};
-use crate::ocr::{OcrEngine, OcrError, OcrOutput};
+use crate::ocr::{OcrEngine, OcrEngineOptions, OcrError, OcrOutput};
 
 pub const DEFAULT_MODEL_DIR: &str = "models/pp-ocrv6-small/1.0.0";
 
@@ -70,13 +70,14 @@ pub struct OcrWorker {
 impl OcrWorker {
     pub fn spawn(
         model_dir: impl AsRef<Path>,
+        force_gpu: bool,
         on_result: impl Fn(OcrReady) + Send + 'static,
     ) -> Result<Self, PipelineError> {
         let model_dir = model_dir.as_ref().to_path_buf();
         let (jobs, job_rx) = mpsc::channel();
         thread::Builder::new()
             .name("snapflow-ocr".into())
-            .spawn(move || worker_loop(&model_dir, job_rx, on_result))
+            .spawn(move || worker_loop(&model_dir, force_gpu, job_rx, on_result))
             .map_err(|error| PipelineError::Spawn(error.to_string()))?;
         Ok(Self { jobs })
     }
@@ -108,11 +109,16 @@ struct Session {
     engine: OcrEngine,
 }
 
-fn worker_loop(model_dir: &Path, job_rx: Receiver<OcrJob>, on_result: impl Fn(OcrReady)) {
+fn worker_loop(
+    model_dir: &Path,
+    force_gpu: bool,
+    job_rx: Receiver<OcrJob>,
+    on_result: impl Fn(OcrReady),
+) {
     let mut session: Option<Session> = None;
     while let Ok(job) = job_rx.recv() {
         let started = Instant::now();
-        let result = process_job(&mut session, model_dir, &job);
+        let result = process_job(&mut session, model_dir, force_gpu, &job);
         let (outcome, timings) = match result {
             Ok((outcome, model_load, ocr)) => (
                 outcome,
@@ -145,6 +151,7 @@ type ProcessFailure = (PipelineError, Duration, Duration);
 fn process_job(
     session: &mut Option<Session>,
     model_dir: &Path,
+    force_gpu: bool,
     job: &OcrJob,
 ) -> Result<ProcessSuccess, ProcessFailure> {
     let mut model_load = Duration::ZERO;
@@ -166,7 +173,14 @@ fn process_job(
                 ));
             }
         };
-        let engine = match OcrEngine::open(&env, model_dir) {
+        let engine = match OcrEngine::open_with_options(
+            &env,
+            model_dir,
+            OcrEngineOptions {
+                force_gpu,
+                ..Default::default()
+            },
+        ) {
             Ok(engine) => engine,
             Err(error) => {
                 return Err((PipelineError::Ocr(error), load_started.elapsed(), ocr_time));

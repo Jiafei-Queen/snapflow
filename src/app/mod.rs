@@ -88,25 +88,38 @@ struct ResidentOptions {
     launch: DesktopLaunch,
 }
 
-pub fn run_capture(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
-    run(process_started, RunMode::OneShot, None)
+pub fn run_capture(
+    process_started: Instant,
+    force_gpu: bool,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    run(process_started, RunMode::OneShot, None, force_gpu)
 }
 
-pub fn run_resident(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
-    launch_desktop(process_started, DesktopLaunch::Headless)
+pub fn run_resident(
+    process_started: Instant,
+    force_gpu: bool,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    launch_desktop(process_started, DesktopLaunch::Headless, force_gpu)
 }
 
-pub fn run_gui(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
-    launch_desktop(process_started, DesktopLaunch::Gui)
+pub fn run_gui(
+    process_started: Instant,
+    force_gpu: bool,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    launch_desktop(process_started, DesktopLaunch::Gui, force_gpu)
 }
 
-pub fn run_console(process_started: Instant) -> Result<i32, Box<dyn std::error::Error>> {
-    launch_desktop(process_started, DesktopLaunch::Console)
+pub fn run_console(
+    process_started: Instant,
+    force_gpu: bool,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    launch_desktop(process_started, DesktopLaunch::Console, force_gpu)
 }
 
 fn launch_desktop(
     process_started: Instant,
     launch: DesktopLaunch,
+    force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     if matches!(launch, DesktopLaunch::Headless) && instance::probe()? {
         return Ok(0);
@@ -135,6 +148,7 @@ fn launch_desktop(
             bindings,
             launch,
         }),
+        force_gpu,
     )
 }
 
@@ -142,6 +156,7 @@ fn run(
     process_started: Instant,
     mode: RunMode,
     resident: Option<ResidentOptions>,
+    force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     select_backend()?;
     platform::window::prepare_app()?;
@@ -214,7 +229,7 @@ fn run(
 
     let capture_service = CaptureService::spawn(sink.clone())?;
     let ocr_sink = sink.clone();
-    let ocr_worker = OcrWorker::spawn(default_model_dir(), move |ready| {
+    let ocr_worker = OcrWorker::spawn(default_model_dir(), force_gpu, move |ready| {
         ocr_sink.emit(AppEvent::OcrReady(ready));
     })?;
 

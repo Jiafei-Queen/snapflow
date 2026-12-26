@@ -363,7 +363,7 @@ ONNX Runtime 通过 `ort` 的 `load-dynamic` 特性在运行时加载动态库�
 | 平台 | 库文件 | 默认执行提供者 |
 |------|--------|----------------|
 | Linux | `libonnxruntime.so` | CPU，可选 CUDA |
-| macOS | `libonnxruntime.dylib` | CoreML，回退 CPU |
+| macOS | `libonnxruntime.dylib` | CPU；可选 CoreML（`--force-gpu`） |
 | Windows | `onnxruntime.dll` | DirectML，回退 CPU |
 
 这样应用发布不绑定特定 ORT 版本，也便于用户使用系统自带的运行时；代价是需要在启动时检查库版本并给出可读的错误信息。

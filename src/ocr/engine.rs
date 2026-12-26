@@ -25,12 +25,27 @@ pub struct OcrEngine {
     rec_input: Vec<f32>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct OcrEngineOptions {
+    pub verify: bool,
+    pub threads: Option<usize>,
+    pub force_gpu: bool,
+}
+
+impl Default for OcrEngineOptions {
+    fn default() -> Self {
+        Self {
+            verify: true,
+            threads: None,
+            force_gpu: false,
+        }
+    }
+}
+
 impl OcrEngine {
-    /// 打开模型目录，校验哈希后加载。
+    /// 打开模型目录，校验哈希后加载；默认使用 CPU。
     pub fn open(env: &Environment, root: impl AsRef<Path>) -> Result<Self, OcrError> {
-        let model = ModelDir::open(root)?;
-        model.verify()?;
-        Self::load(env, &model)
+        Self::open_with_options(env, root, OcrEngineOptions::default())
     }
 
     /// 打开模型目录，校验哈希，并指定会话线程数。
@@ -39,16 +54,26 @@ impl OcrEngine {
         root: impl AsRef<Path>,
         threads: usize,
     ) -> Result<Self, OcrError> {
-        let model = ModelDir::open(root)?;
-        model.verify()?;
-        Self::load_with_threads(env, &model, threads)
+        Self::open_with_options(
+            env,
+            root,
+            OcrEngineOptions {
+                threads: Some(threads),
+                ..Default::default()
+            },
+        )
     }
 
     /// 打开模型目录，仅确认文件存在，不校验哈希。
     pub fn open_unchecked(env: &Environment, root: impl AsRef<Path>) -> Result<Self, OcrError> {
-        let model = ModelDir::open(root)?;
-        model.check_present()?;
-        Self::load(env, &model)
+        Self::open_with_options(
+            env,
+            root,
+            OcrEngineOptions {
+                verify: false,
+                ..Default::default()
+            },
+        )
     }
 
     /// 打开模型目录，仅确认文件存在，并指定会话线程数。
@@ -57,13 +82,34 @@ impl OcrEngine {
         root: impl AsRef<Path>,
         threads: usize,
     ) -> Result<Self, OcrError> {
+        Self::open_with_options(
+            env,
+            root,
+            OcrEngineOptions {
+                verify: false,
+                threads: Some(threads),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// 打开模型目录，按选项校验模型、指定线程数与执行设备。
+    pub fn open_with_options(
+        env: &Environment,
+        root: impl AsRef<Path>,
+        options: OcrEngineOptions,
+    ) -> Result<Self, OcrError> {
         let model = ModelDir::open(root)?;
-        model.check_present()?;
-        Self::load_with_threads(env, &model, threads)
+        if options.verify {
+            model.verify()?;
+        } else {
+            model.check_present()?;
+        }
+        Self::load_with_options(env, &model, options)
     }
 
     pub fn load(env: &Environment, model: &ModelDir) -> Result<Self, OcrError> {
-        Self::load_with_threads(env, model, default_threads())
+        Self::load_with_options(env, model, OcrEngineOptions::default())
     }
 
     pub fn load_with_threads(
@@ -71,8 +117,23 @@ impl OcrEngine {
         model: &ModelDir,
         threads: usize,
     ) -> Result<Self, OcrError> {
+        Self::load_with_options(
+            env,
+            model,
+            OcrEngineOptions {
+                threads: Some(threads),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn load_with_options(
+        env: &Environment,
+        model: &ModelDir,
+        options: OcrEngineOptions,
+    ) -> Result<Self, OcrError> {
         let params = OcrParams::from_manifest(model.manifest())?;
-        let threads = threads.max(1);
+        let threads = options.threads.unwrap_or_else(default_threads).max(1);
 
         let det_path = model.path(&params.det.file)?;
         let rec_path = model.path(&params.rec.file)?;
@@ -86,7 +147,13 @@ impl OcrEngine {
             params.rec.append_space,
         );
 
-        let detector = Detector::load(env, &det_path, params.det.output.clone(), threads)?;
+        let detector = Detector::load(
+            env,
+            &det_path,
+            params.det.output.clone(),
+            threads,
+            options.force_gpu,
+        )?;
         let recognizer = Recognizer::load(
             env,
             &rec_path,
@@ -94,6 +161,7 @@ impl OcrEngine {
             params.rec.height,
             &table,
             threads,
+            options.force_gpu,
         )?;
 
         Ok(Self {

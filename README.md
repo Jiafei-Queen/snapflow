@@ -41,7 +41,7 @@ cargo run --release
 
 `run` 默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
 
-模型默认从 `models/pp-ocrv6-small/1.0.0/` 加载，也可以用 `--model` 或环境变量 `SNAPFLOW_MODEL_DIR` 指定。
+模型默认从 `models/pp-ocrv6-small/1.0.0/` 加载，也可以用 `--model` 或环境变量 `SNAPFLOW_MODEL_DIR` 指定。OCR 默认使用 CPU；macOS 上传入 `--force-gpu` 可切换到 CoreML 执行提供者（当前模型下更慢，详见 [OCR 设计](docs/ocr/design.md)）。
 
 macOS 首次采集需要屏幕录制权限，可显式发起申请：
 

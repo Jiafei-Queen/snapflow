@@ -15,9 +15,33 @@ mod preprocess;
 mod recognize;
 
 pub use charset::{CharTable, Charset};
-pub use engine::OcrEngine;
+pub use engine::{OcrEngine, OcrEngineOptions};
 pub use error::OcrError;
 pub use params::{DetParams, OcrParams, RecParams};
+
+use ort::session::builder::{AutoDevicePolicy, SessionBuilder};
+
+/// 配置推理会话：默认强制 CPU，显式开启时在 macOS 使用 CoreML GPU。
+pub(crate) fn configure_session(
+    builder: SessionBuilder,
+    force_gpu: bool,
+) -> Result<SessionBuilder, OcrError> {
+    let builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU)?;
+    if !force_gpu {
+        return Ok(builder);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use ort::ep::coreml::ComputeUnits;
+        Ok(builder.with_execution_providers([ort::ep::CoreML::default()
+            .with_compute_units(ComputeUnits::CPUAndGPU)
+            .build()])?)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(OcrError::UnsupportedGpu)
+    }
+}
 
 /// 图像坐标系中的点。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

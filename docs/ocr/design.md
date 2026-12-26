@@ -358,6 +358,7 @@ models/pp-ocrv6-small/1.0.0/
 
 - `OcrEngine` 在 OCR 线程创建并持有，收到任务时调用 `run`，主线程只发送请求和接收结果。
 - 会话配置：`intra_threads` 默认取逻辑核心数的一半（M4 Max 上为 7），`inter_threads` 为 1，关闭内存模式优化以适配动态输入尺寸；`open_with_threads` 和 CLI 的 `--threads` 可覆盖。
+- 执行提供者默认强制 CPU（`AutoDevicePolicy::PreferCPU`），避免 ORT 默认策略在 macOS 自动注册 CoreML。macOS 上传入 `--force-gpu` 或 `OcrEngineOptions { force_gpu: true, .. }` 时注册 CoreML EP（`CPUAndGPU`），其余平台返回 `UnsupportedGpu`。
 - 实测线程数从 4 到 14 对延迟影响很小（约 2%），瓶颈在单次前向计算本身。
 - 取消在第一版只检查阶段边界。单次推理通常在 200ms 内，旧结果由请求代号丢弃。升级路径是把 `Arc<RunOptions>` 交给 pipeline，在推理过程中调用 `terminate()`。
 - 预处理、裁剪、识别输入三块缓冲在 `OcrEngine` 内复用，按容量增长，不随任务释放。
@@ -470,7 +471,7 @@ pub enum OcrError {
 ## 13. 限制与风险
 
 - v6 small 在 1.18–1.49MP 的检测输入上总计 193–232ms，未达到 120ms 目标，但仍在 500ms 的最低要求内；需要实测决定是否降低长边上限或默认切到 tiny。
-- CoreML 对 RepLKFPN 的大核 depthwise 卷积可能切分较差，macOS 上不一定比 CPU 快；当前只启用 CPU。
+- CoreML 对该模型并不快：默认 NeuralNetwork 格式下，Erf、Resize 等不受支持的算子会把检测/识别图切成 17–27 个分区；实测 `example.png` 上 CoreML GPU 比 CPU 慢 2.9–3.6 倍，因此默认强制 CPU，macOS 的 `--force-gpu` 仅作实验开关。
 - 连通域与 `findContours` 在内孔和粘连字符上行为不同，属于有意取舍。
 - 超长文本行会被压缩到 3200 宽，精度下降。
 - 检测按整图缩放，Retina 全屏区域仍可能出现小字丢失；分块检测未实现。
@@ -492,8 +493,11 @@ cargo run --release -- ocr screenshot.png --json
 
 # 各阶段耗时
 cargo run --release -- bench-ocr screenshot.png --rounds 5
+
+# macOS 使用 CoreML GPU（默认 CPU；当前模型下比 CPU 慢）
+cargo run --release -- bench-ocr screenshot.png --force-gpu
 ```
 
-模型目录默认取环境变量 `SNAPFLOW_MODEL_DIR`，否则为 `models/pp-ocrv6-small/1.0.0`。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。
+模型目录默认取环境变量 `SNAPFLOW_MODEL_DIR`，否则为 `models/pp-ocrv6-small/1.0.0`。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`bench-ocr`、`capture`、`run` 和无参数启动。
 
 输入图片由 CLI 转为 BGRA8 后交给 `ImageRef`；接入截图流程时直接使用采集缓冲，不需要这层转换。
