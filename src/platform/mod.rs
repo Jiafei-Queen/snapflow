@@ -4,6 +4,7 @@ use crate::capture::{CaptureBackend, CaptureError, PermissionState};
 
 pub mod geometry;
 pub mod hotkeys;
+pub mod instance;
 pub mod window;
 
 #[cfg(target_os = "macos")]
