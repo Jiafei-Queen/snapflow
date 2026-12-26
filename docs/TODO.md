@@ -9,6 +9,8 @@
 - [x] macOS 14+ 采集后端：`SCScreenshotManager` 按需采集、BGRA8 提取与校验、光标所在显示器、权限预检/显式申请、`capture-frame` 验证命令。
 - [x] macOS 覆盖窗口：Slint 冻结帧界面、权限说明卡与待授权页、`NSWindow` 层级/首次呈现与焦点、复制结果 HUD。
 - [x] macOS 延迟基线：触发→首帧、确认→OCR/剪贴板实测记录于 `docs/ui/design.md`。
+- [x] 全局热键：`snapflow run` 常驻监听、Vim 键位配置（XDG/APPDATA）、OCR 到剪贴板与 OCR 到翻译窗口。
+- [ ] 翻译后端与翻译窗口译文展示。
 - [ ] macOS 分发：正式 `.app` bundle、签名/公证，让权限归属 SnapFlow 而非宿主终端。
 - [ ] macOS 多显示器与分数缩放验收；权限卡打开系统设置后的返回路径优化。
 - [ ] KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen`，`.desktop` 权限声明；overlay 先试全屏 toplevel，不可靠则评估 layer-shell；快捷键与端到端闭环。

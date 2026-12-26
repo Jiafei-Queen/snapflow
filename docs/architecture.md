@@ -170,7 +170,7 @@ Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口�
 
 ### 3.3 全局快捷键
 
-使用 `global-hotkey` 一类封装可以覆盖 Windows、macOS 和 Linux X11。Wayland 没有通用全局快捷键接口：KWin 上优先验证 KGlobalAccel；其他合成器可选 xdg-desktop-portal 的 GlobalShortcuts（依赖桌面环境实现），或者让用户在桌面设置里绑定一条命令。
+macOS 等桌面平台使用 `global-hotkey` 注册全局热键；当前实现提供 `snapflow run` 常驻进程，加载用户配置后监听两个动作：OCR 到剪贴板与 OCR 到翻译窗口。键位采用 Vim 记法，配置位于 `$XDG_CONFIG_HOME/snapflow/config.toml`（Windows 为 `%APPDATA%\snapflow\config.toml`）。Wayland 没有通用全局快捷键接口：KWin 上优先验证 KGlobalAccel；其他合成器可选 xdg-desktop-portal 的 GlobalShortcuts（依赖桌面环境实现），或者让用户在桌面设置里绑定一条命令。
 
 单实例机制分平台实现：Linux/macOS 使用 Unix socket，Windows 使用命名管道。命令行的 `snapflow capture` 把请求转给已运行实例。这个通道只传控制命令，不传图像或推理数据，和前面取消的 AI IPC 不是一回事。
 
@@ -178,7 +178,7 @@ Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口�
 
 剪贴板使用 `arboard`，覆盖三平台；Wayland 下需要保持数据源存活，否则进程退出后内容会失效。
 
-配置、数据、日志路径使用 `directories` 解析：Linux 遵循 XDG，macOS 落在 `~/Library/Application Support` 与 `~/Library/Logs`，Windows 落在 `%APPDATA%` 与 `%LOCALAPPDATA%`。代码中不拼接平台特定的路径字符串。
+配置文件路径按 `XDG_CONFIG_HOME`（非空时优先）→ Windows `%APPDATA%` → 类 Unix `$HOME/.config` 的顺序解析，落在 `snapflow/config.toml`。数据与日志路径后续再按 `directories` 规划：Linux 遵循 XDG，macOS 落在 `~/Library/Application Support` 与 `~/Library/Logs`，Windows 落在 `%APPDATA%` 与 `%LOCALAPPDATA%`。
 
 ## 4. 线程模型
 
@@ -425,7 +425,7 @@ end
 
 ## 11. 配置与存储
 
-配置使用 TOML，路径由 `directories` 解析，设置窗口读取并写回同一份文件，避免出现两套配置源。配置项覆盖快捷键、默认语言对、翻译后端、模型目录、输出行为、缓存上限和线程数。
+配置使用 TOML，路径按 `$XDG_CONFIG_HOME` / `%APPDATA%` / `$HOME/.config` 下的 `snapflow/config.toml` 解析，设置窗口读取并写回同一份文件，避免出现两套配置源。配置项覆盖快捷键、默认语言对、翻译后端、模型目录、输出行为、缓存上限和线程数；快捷键使用 Vim 键位写法。
 
 历史记录用 SQLite（`rusqlite`），存文本、语言、时间戳、翻译来源和缩略图路径；缩略图以文件形式存放在数据目录的 `history/` 下。数据库迁移用版本号管理，升级时自动执行。
 
@@ -433,9 +433,12 @@ end
 
 ```toml
 [general]
-hotkey = "Alt+Shift+A"
 history = true
 cache_limit_mb = 200
+
+[hotkeys]
+ocr_to_clipboard = "<M-S-s>"
+ocr_to_translate = "<M-S-t>"
 
 [ocr]
 languages = ["zh", "en"]

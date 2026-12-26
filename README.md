@@ -27,9 +27,14 @@ cargo run --release -- capture-frame --output /tmp/snapflow-frame.png
 
 # 7. 框选屏幕文字并复制到剪贴板（macOS）
 cargo run --release -- capture
+
+# 8. 常驻监听全局热键：OCR 到剪贴板 / OCR 到翻译窗口
+cargo run --release -- run
 ```
 
 `capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
+
+`run` 默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
 
 模型默认从 `models/pp-ocrv6-small/1.0.0/` 加载，也可以用 `--model` 或环境变量 `SNAPFLOW_MODEL_DIR` 指定。
 
@@ -45,6 +50,7 @@ cargo run --release -- capture-frame --request-permission
 
 - [架构设计](docs/architecture.md)
 - [OCR 设计](docs/ocr/design.md)
+- [热键与配置](docs/config/hotkeys.md)
 - [界面设计](docs/ui/design.md)
 
 ## 测试
