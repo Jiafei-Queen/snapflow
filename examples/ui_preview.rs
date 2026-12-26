@@ -311,12 +311,12 @@ fn set_console_base(console: &ConsoleWindow) {
     console.set_permission_granted(true);
     console.set_permission_status("已授权，可正常截取屏幕".into());
     console.set_model_status("已就绪（PP-OCRv6 small 1.0.0）".into());
-    console.set_model_path("models/pp-ocrv6-small/1.0.0".into());
+    console.set_model_path("/Users/you/Code/snapflow/models/pp-ocrv6-small/1.0.0".into());
     console.set_hotkey_clipboard_text("<M-S-s>".into());
     console.set_hotkey_translate_text("<M-S-t>".into());
     console.set_last_result_text("上次结果：已复制 12 行文字 · 确认到剪贴板约 1.1s".into());
     console.set_diagnostics_text(
-        "SnapFlow 0.1.0\n系统：macOS 14.5 aarch64\n配置：~/.config/snapflow/config.toml（已加载）\n屏幕录制权限：已授权\n模型目录：models/pp-ocrv6-small/1.0.0\n模型状态：已就绪（PP-OCRv6 small 1.0.0）\n热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）\n登录时启动：关闭"
+        "SnapFlow 0.1.0\n系统：macOS 14.5 aarch64\n配置：~/.config/snapflow/config.toml（已加载）\n屏幕录制权限：已授权\n模型目录：/Users/you/Code/snapflow/models/pp-ocrv6-small/1.0.0\n模型状态：已就绪（PP-OCRv6 small 1.0.0）\n热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）\n登录时启动：关闭"
             .into(),
     );
 }

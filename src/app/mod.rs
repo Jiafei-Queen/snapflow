@@ -484,6 +484,22 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_onboarding_back({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().onboarding_back();
+            }
+        }
+    });
+    app.borrow().console_window.on_onboarding_back_to({
+        let weak = weak.clone();
+        move |step| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().onboarding_back_to(step);
+            }
+        }
+    });
     app.borrow().console_window.on_capture_clipboard({
         let weak = weak.clone();
         move || {
@@ -737,7 +753,7 @@ impl App {
         registered: Option<RegisteredHotkeys>,
     ) -> Self {
         let first_render_at = Arc::new(Mutex::new(None));
-        let model_path = default_model_dir();
+        let model_path = absolute_model_path();
         let model_status = ModelStatus::inspect(&model_path);
         let permission_granted = platform::preflight_screen_capture().is_granted();
         let mut app = Self {
@@ -1888,7 +1904,7 @@ impl App {
 
     fn refresh_checks(&mut self) {
         self.permission_granted = platform::preflight_screen_capture().is_granted();
-        self.model_path = default_model_dir();
+        self.model_path = absolute_model_path();
         self.model_status = ModelStatus::inspect(&self.model_path);
         if self.mode.is_resident() {
             self.config.general.launch_at_login = autostart::is_enabled();
@@ -2180,6 +2196,30 @@ impl App {
         }
     }
 
+    fn onboarding_back(&mut self) {
+        let Some(step) = self.console_onboarding else {
+            return;
+        };
+        if let Some(previous) = step.previous() {
+            self.set_onboarding(Some(previous));
+        }
+    }
+
+    fn onboarding_back_to(&mut self, target: i32) {
+        let Some(step) = self.console_onboarding else {
+            return;
+        };
+        let Ok(index) = usize::try_from(target) else {
+            return;
+        };
+        let Some(target_step) = OnboardingStep::from_index(index) else {
+            return;
+        };
+        if target_step.index() < step.index() {
+            self.set_onboarding(Some(target_step));
+        }
+    }
+
     fn onboarding_skip(&mut self) {
         self.config.general.onboarding_completed = true;
         self.console_onboarding = None;
@@ -2421,6 +2461,11 @@ fn to_ui_rect(rect: VisualRect) -> UiRect {
         width: rect.width,
         height: rect.height,
     }
+}
+
+fn absolute_model_path() -> PathBuf {
+    let path = default_model_dir();
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 fn dialog_position(bounds: LogicalRect, width: f32, height: f32) -> (f64, f64) {

@@ -99,6 +99,27 @@ component StatusDot inherits Rectangle {
     background: root.dot-color;
 }
 
+component ProgressStep inherits Rectangle {
+    in property <bool> completed;
+    in property <bool> clickable;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    height: 6px;
+    background: root.clickable && touch.has-hover
+        ? Theme.primary-hover
+        : (root.completed ? Theme.primary : Theme.accent);
+
+    touch := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? pointer : default;
+
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component ConsoleWindow inherits Window {
     in property <int> page: 0;
 
@@ -140,6 +161,8 @@ export component ConsoleWindow inherits Window {
 
     callback onboarding-primary();
     callback onboarding-secondary();
+    callback onboarding-back();
+    callback onboarding-back-to(step: int);
     callback onboarding-skip();
 
     callback capture-clipboard();
@@ -452,10 +475,12 @@ export component ConsoleWindow inherits Window {
                     height: 6px;
                     spacing: 6px;
 
-                    for step in 6 : Rectangle {
-                        horizontal-stretch: 1;
-                        height: 6px;
-                        background: step < root.onboarding-step ? Theme.primary : Theme.accent;
+                    for step in 6 : ProgressStep {
+                        completed: step < root.onboarding-step;
+                        clickable: step + 1 < root.onboarding-step;
+                        clicked => {
+                            root.onboarding-back-to(step + 1);
+                        }
                     }
                 }
 
@@ -487,6 +512,19 @@ export component ConsoleWindow inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                         background: Theme.clear;
+                    }
+                }
+
+                if root.onboarding-step > 1 : HorizontalLayout {
+                    x: 36px;
+                    y: parent.height - 72px;
+                    width: 160px;
+                    height: 32px;
+                    alignment: start;
+
+                    ActionButton {
+                        label: "上一步";
+                        clicked => { root.onboarding-back(); }
                     }
                 }
 

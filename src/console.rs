@@ -46,6 +46,29 @@ impl OnboardingStep {
             Self::Done => None,
         }
     }
+
+    pub fn previous(self) -> Option<Self> {
+        match self {
+            Self::Welcome => None,
+            Self::Permission => Some(Self::Welcome),
+            Self::Model => Some(Self::Permission),
+            Self::Hotkeys => Some(Self::Model),
+            Self::TryIt => Some(Self::Hotkeys),
+            Self::Done => Some(Self::TryIt),
+        }
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        match index {
+            1 => Some(Self::Welcome),
+            2 => Some(Self::Permission),
+            3 => Some(Self::Model),
+            4 => Some(Self::Hotkeys),
+            5 => Some(Self::TryIt),
+            6 => Some(Self::Done),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +394,16 @@ mod tests {
         );
         assert_eq!(OnboardingStep::TryIt.next(), Some(OnboardingStep::Done));
         assert_eq!(OnboardingStep::Done.next(), None);
+        assert_eq!(OnboardingStep::Welcome.previous(), None);
+        assert_eq!(
+            OnboardingStep::Permission.previous(),
+            Some(OnboardingStep::Welcome)
+        );
+        assert_eq!(OnboardingStep::Done.previous(), Some(OnboardingStep::TryIt));
+        assert_eq!(OnboardingStep::from_index(1), Some(OnboardingStep::Welcome));
+        assert_eq!(OnboardingStep::from_index(6), Some(OnboardingStep::Done));
+        assert_eq!(OnboardingStep::from_index(0), None);
+        assert_eq!(OnboardingStep::from_index(7), None);
     }
 
     #[test]
