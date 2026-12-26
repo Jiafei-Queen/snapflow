@@ -141,29 +141,30 @@ component ModelCard inherits Rectangle {
     in property <bool> busy;
     in property <bool> confirm-delete;
     in property <bool> overridden;
+    in property <bool> activatable: true;
     callback download(tier: string);
     callback remove(tier: string);
     callback activate(tier: string);
 
-    height: 104px;
+    height: 70px;
     background: Theme.surface;
     border-width: 1px;
     border-color: root.active ? Theme.primary : Theme.accent;
 
     HorizontalLayout {
         x: 16px;
-        y: 10px;
+        y: 8px;
         width: parent.width - 32px;
-        height: parent.height - 20px;
+        height: parent.height - 16px;
         spacing: 12px;
         cross-axis-alignment: center;
 
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 3px;
+            spacing: 1px;
 
             HorizontalLayout {
-                height: 24px;
+                height: 20px;
                 spacing: 8px;
                 cross-axis-alignment: center;
 
@@ -217,7 +218,7 @@ component ModelCard inherits Rectangle {
                 clicked => { root.download(root.tier); }
             }
 
-            if root.installed : ActionButton {
+            if root.installed && root.activatable : ActionButton {
                 label: root.active ? "当前模型" : "设为当前";
                 primary: !root.active;
                 enabled: !root.active && !root.busy && !root.overridden;
@@ -264,6 +265,14 @@ export component ConsoleWindow inherits Window {
     in property <string> models-note;
     in property <bool> models-overridden;
     in property <[ModelItem]> model-items;
+    in property <color> translate-model-dot;
+    in property <string> translate-model-status;
+    in property <bool> translate-model-ready;
+    in property <string> translate-target;
+    in property <string> translate-models-root;
+    in property <string> translate-models-note;
+    in property <bool> translate-models-overridden;
+    in property <[ModelItem]> translate-model-items;
     in property <string> last-result-text;
 
     in property <string> hotkey-clipboard-text;
@@ -302,6 +311,9 @@ export component ConsoleWindow inherits Window {
     callback remove-model(tier: string);
     callback activate-model(tier: string);
     callback download-active-model();
+    callback download-translate-model(pair: string);
+    callback remove-translate-model(pair: string);
+    callback set-translate-target(target: string);
     callback toggle-open-console();
     callback toggle-launch-at-login();
     callback edit-hotkey(action: int);
@@ -745,7 +757,7 @@ export component ConsoleWindow inherits Window {
 
                     // 检查清单
                     Rectangle {
-                        height: 138px;
+                        height: 207px;
                         background: Theme.bg;
                         border-width: 1px;
                         border-color: Theme.accent;
@@ -861,6 +873,65 @@ export component ConsoleWindow inherits Window {
                                 }
 
                                 ActionButton {
+                                    label: "模型管理";
+                                    clicked => { root.navigate(2); }
+                                }
+
+                                ActionButton {
+                                    label: "重新检查";
+                                    clicked => { root.refresh-checks(); }
+                                }
+                            }
+
+                            Rectangle {
+                                x: 16px;
+                                width: parent.width - 32px;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+
+                            HorizontalLayout {
+                                height: 68px;
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+
+                                StatusDot {
+                                    dot-color: root.translate-model-dot;
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "翻译模型";
+                                        color: Theme.text;
+                                        font-family: Theme.font-ui;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.translate-model-status;
+                                        color: Theme.primary;
+                                        font-family: Theme.font-ui;
+                                        font-size: 12px;
+                                        font-weight: 400;
+                                        wrap: no-wrap;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if !root.translate-model-ready && !root.translate-models-overridden : ActionButton {
+                                    label: "模型管理";
+                                    primary: true;
+                                    clicked => { root.navigate(2); }
+                                }
+
+                                if root.translate-model-ready || root.translate-models-overridden : ActionButton {
                                     label: "模型管理";
                                     clicked => { root.navigate(2); }
                                 }
@@ -1199,7 +1270,7 @@ export component ConsoleWindow inherits Window {
                 }
             }
 
-            // 模型管理
+            // 模型管理：OCR 模型与翻译模型统一在此管理
             if !root.onboarding-active && root.page == 2 : Rectangle {
                 x: 0;
                 y: 0;
@@ -1209,59 +1280,128 @@ export component ConsoleWindow inherits Window {
 
                 VerticalLayout {
                     x: 28px;
-                    y: 22px;
+                    y: 14px;
                     width: parent.width - 56px;
-                    height: parent.height - 44px;
-                    spacing: 10px;
+                    height: parent.height - 28px;
+                    spacing: 4px;
                     alignment: start;
 
-                    Text {
-                        text: "模型";
-                        color: Theme.text;
-                        font-family: Theme.font-ui;
-                        font-size: 18px;
-                        font-weight: 600;
-                    }
+                        Text {
+                            text: "模型";
+                            color: Theme.text;
+                            font-family: Theme.font-ui;
+                            font-size: 18px;
+                            font-weight: 600;
+                        }
 
-                    Text {
-                        text: root.models-note;
-                        color: Theme.primary;
-                        font-family: Theme.font-ui;
-                        font-size: 12px;
-                        font-weight: 400;
-                        wrap: word-wrap;
-                    }
+                        Text {
+                            text: root.models-note;
+                            color: Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 400;
+                            wrap: word-wrap;
+                        }
 
-                    for item in root.model-items : ModelCard {
-                        tier: item.tier;
-                        title: item.title;
-                        status: item.status;
-                        path: item.path;
-                        installed: item.installed;
-                        active: item.active;
-                        busy: item.busy;
-                        confirm-delete: item.confirm-delete;
-                        overridden: root.models-overridden;
-                        download(tier) => { root.download-model(tier); }
-                        remove(tier) => { root.remove-model(tier); }
-                        activate(tier) => { root.activate-model(tier); }
-                    }
+                        Text {
+                            text: "OCR 模型";
+                            color: Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
 
-                    Rectangle {
-                        vertical-stretch: 1;
-                        background: Theme.clear;
-                    }
+                        for item in root.model-items : ModelCard {
+                            tier: item.tier;
+                            title: item.title;
+                            status: item.status;
+                            path: item.path;
+                            installed: item.installed;
+                            active: item.active;
+                            busy: item.busy;
+                            confirm-delete: item.confirm-delete;
+                            overridden: root.models-overridden;
+                            download(tier) => { root.download-model(tier); }
+                            remove(tier) => { root.remove-model(tier); }
+                            activate(tier) => { root.activate-model(tier); }
+                        }
 
-                    Text {
-                        text: root.models-overridden
-                            ? "已设置 SNAPFLOW_MODEL_DIR：只加载该目录，下载与删除暂不可用。"
-                            : "下载会从 HuggingFace 获取官方模型并校验文件哈希；删除当前模型后需要重新下载或切换。";
-                        color: Theme.primary;
-                        font-family: Theme.font-ui;
-                        font-size: 11px;
-                        font-weight: 400;
-                        wrap: word-wrap;
-                    }
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+
+                            Text {
+                                text: "翻译模型";
+                                color: Theme.text;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "目标语言";
+                                color: Theme.primary;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            ActionButton {
+                                label: "中文";
+                                primary: root.translate-target == "zh";
+                                clicked => { root.set-translate-target("zh"); }
+                            }
+
+                            ActionButton {
+                                label: "English";
+                                primary: root.translate-target == "en";
+                                clicked => { root.set-translate-target("en"); }
+                            }
+                        }
+
+                        Text {
+                            text: root.translate-models-note;
+                            color: Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 11px;
+                            font-weight: 400;
+                            wrap: no-wrap;
+                            overflow: elide;
+                        }
+
+                        for item in root.translate-model-items : ModelCard {
+                            tier: item.tier;
+                            title: item.title;
+                            status: item.status;
+                            path: item.path;
+                            installed: item.installed;
+                            active: item.active;
+                            busy: item.busy;
+                            confirm-delete: item.confirm-delete;
+                            overridden: root.translate-models-overridden;
+                            activatable: false;
+                            download(pair) => { root.download-translate-model(pair); }
+                            remove(pair) => { root.remove-translate-model(pair); }
+                        }
+
+                        Text {
+                            text: root.models-overridden && root.translate-models-overridden
+                                ? "已设置 SNAPFLOW_MODEL_DIR 与 SNAPFLOW_TRANSLATE_MODEL_DIR：对应模型只加载指定目录，下载、删除与切换暂不可用。"
+                                : (root.models-overridden
+                                    ? "已设置 SNAPFLOW_MODEL_DIR：OCR 模型只加载该目录，下载、删除与切换暂不可用。"
+                                    : (root.translate-models-overridden
+                                        ? "已设置 SNAPFLOW_TRANSLATE_MODEL_DIR：翻译模型只加载该目录，下载与删除暂不可用。"
+                                        : "下载会从 HuggingFace 获取官方模型并校验文件哈希；英中互译需要 en-zh 与 zh-en 两个翻译模型，原文已是目标语言时会自动译为另一种。"));
+                            color: Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 11px;
+                            font-weight: 400;
+                            wrap: word-wrap;
+                        }
                 }
             }
 

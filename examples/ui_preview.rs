@@ -8,16 +8,21 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use slint::{
-    ComponentHandle, LogicalPosition, LogicalSize, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer,
-    VecModel,
+    Color, ComponentHandle, LogicalPosition, LogicalSize, ModelRc, Rgba8Pixel, SharedPixelBuffer,
+    Timer, VecModel,
 };
 
 use snapflow::app::permission::{self, PENDING_NOTE, PermissionAction, PermissionStage};
 use snapflow::app::status;
+use snapflow::capture::LogicalRect;
 use snapflow::overlay::state::{OverlayInput, OverlayState};
 use snapflow::platform::geometry::PixelPoint;
+use snapflow::translate::scene::{RgbaImage, prepare_scene};
+use snapflow::translate::segment::{OcrBlock, RectF, Segment};
+use snapflow::translate::{TranslateGeometry, translate_geometry};
 use snapflow::ui::{
-    ConsoleWindow, ModelItem, Overlay, PermissionDialog, StatusHud, StatusKind, UiRect,
+    ConsoleWindow, ModelItem, Overlay, PermissionDialog, StatusHud, StatusKind, TranslateItem,
+    TranslateWindow, UiRect,
 };
 
 enum PreviewCase {
@@ -41,6 +46,10 @@ enum PreviewCase {
         setup: fn(&ConsoleWindow),
         file: &'static str,
     },
+    Translate {
+        setup: fn(&TranslateWindow),
+        file: &'static str,
+    },
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -54,6 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let hud = StatusHud::new()?;
     let overlay = Overlay::new()?;
     let console = ConsoleWindow::new()?;
+    let translate = TranslateWindow::new()?;
 
     let (width, height) = (1280u32, 800u32);
     overlay.set_frame(slint::Image::from_rgba8(synthetic_screen(width, height)));
@@ -137,6 +147,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             setup: console_onboarding_toast,
             file: "console-onboarding-toast.png",
         },
+        PreviewCase::Translate {
+            setup: translate_scene,
+            file: "translate-window.png",
+        },
+        PreviewCase::Translate {
+            setup: translate_busy,
+            file: "translate-window-busy.png",
+        },
     ]);
 
     // (case_index, phase)：phase 0 展示窗口，phase 1 等待数帧后截图并隐藏。
@@ -158,6 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = hud.hide();
                 let _ = overlay.hide();
                 let _ = console.hide();
+                let _ = translate.hide();
                 show_case(
                     &cases[index],
                     width,
@@ -166,6 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &hud,
                     &overlay,
                     &console,
+                    &translate,
                 );
                 *cursor.borrow_mut() = (index, 1);
             } else {
@@ -188,6 +208,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     PreviewCase::Console { file, .. } => {
                         let shot = console.window().take_snapshot();
                         let _ = console.hide();
+                        (*file, shot)
+                    }
+                    PreviewCase::Translate { file, .. } => {
+                        let shot = translate.window().take_snapshot();
+                        let _ = translate.hide();
                         (*file, shot)
                     }
                 };
@@ -224,6 +249,7 @@ fn save_png(out_dir: &Path, name: &str, rgba: &[u8], width: u32, height: u32) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_case(
     case: &PreviewCase,
     width: u32,
@@ -232,6 +258,7 @@ fn show_case(
     hud: &StatusHud,
     overlay: &Overlay,
     console: &ConsoleWindow,
+    translate: &TranslateWindow,
 ) {
     match case {
         PreviewCase::Permission {
@@ -322,7 +349,180 @@ fn show_case(
                 .set_position(LogicalPosition::new(20.0, 20.0));
             let _ = console.show();
         }
+        PreviewCase::Translate { setup, .. } => {
+            setup(translate);
+            translate
+                .window()
+                .set_position(LogicalPosition::new(40.0, 40.0));
+            let _ = translate.show();
+        }
     }
+}
+
+fn rgba_to_image(width: u32, height: u32, data: &[u8]) -> slint::Image {
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    let bytes = buffer.make_mut_bytes();
+    let len = bytes.len().min(data.len());
+    bytes[..len].copy_from_slice(&data[..len]);
+    slint::Image::from_rgba8(buffer)
+}
+
+fn preview_items(
+    prepared: &snapflow::translate::PreparedTranslation,
+    geometry: &TranslateGeometry,
+) -> Vec<TranslateItem> {
+    let factor = geometry.logical_per_pixel;
+    let origin_x = geometry.image_x as f32;
+    let convert = |rect: RectF| {
+        (
+            origin_x + rect.x * factor,
+            rect.y * factor,
+            rect.width * factor,
+            rect.height * factor,
+        )
+    };
+    let color = |rgba: [u8; 4]| Color::from_argb_u8(rgba[3], rgba[0], rgba[1], rgba[2]);
+    prepared
+        .items
+        .iter()
+        .map(|item| {
+            let (box_x, box_y, box_width, box_height) = convert(item.box_rect);
+            let (text_x, text_y, text_width, text_height) = convert(item.text_rect);
+            TranslateItem {
+                box_x,
+                box_y,
+                box_width,
+                box_height,
+                has_box: item.has_box,
+                background: color(item.background),
+                border: color(item.border),
+                text_x,
+                text_y,
+                text_width,
+                text_height,
+                text: item.text.clone().into(),
+                font_size: item.font_size * factor,
+                color: color(item.color),
+            }
+        })
+        .collect()
+}
+
+fn translate_apply(translate: &TranslateWindow, setup: impl FnOnce(&mut Vec<Segment>), busy: bool) {
+    let scale = 2.0f32;
+    let mut image = RgbaImage {
+        width: 520,
+        height: 220,
+        data: vec![0; 520 * 220 * 4],
+    };
+    for pixel in image.data.chunks_exact_mut(4) {
+        pixel.copy_from_slice(&[0xF7, 0xF5, 0xF6, 0xFF]);
+    }
+    // 模拟一块照片背景（棋盘格），让其中一段走卡片样式。
+    for y in 120..200u32 {
+        for x in 24..220u32 {
+            let index = ((y * image.width + x) * 4) as usize;
+            let v = if ((x / 8) + (y / 8)) % 2 == 0 {
+                0x44
+            } else {
+                0xC8
+            };
+            image.data[index..index + 3].copy_from_slice(&[v, v, v.saturating_add(10)]);
+        }
+    }
+    // 模拟 UI 上的标题条（深色矩形代表原文字区域）。
+    for (x0, y0, x1, y1) in [(40u32, 28u32, 330u32, 58u32), (40, 74, 250, 100)] {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let index = ((y * image.width + x) * 4) as usize;
+                image.data[index..index + 3].copy_from_slice(&[0x28, 0x33, 0x58]);
+            }
+        }
+    }
+    let blocks = vec![
+        OcrBlock {
+            rect: RectF::new(40.0, 28.0, 290.0, 30.0),
+            text: "Welcome to SnapFlow".into(),
+        },
+        OcrBlock {
+            rect: RectF::new(40.0, 74.0, 210.0, 26.0),
+            text: "Settings".into(),
+        },
+        OcrBlock {
+            rect: RectF::new(36.0, 124.0, 170.0, 28.0),
+            text: "Take a screenshot".into(),
+        },
+    ];
+    let mut segments = vec![
+        Segment {
+            blocks: vec![0],
+            rect: blocks[0].rect,
+            source: blocks[0].text.clone(),
+            translation: Some("欢迎使用 SnapFlow".into()),
+            card: false,
+        },
+        Segment {
+            blocks: vec![1],
+            rect: blocks[1].rect,
+            source: blocks[1].text.clone(),
+            translation: Some("设置".into()),
+            card: false,
+        },
+        Segment {
+            blocks: vec![2],
+            rect: blocks[2].rect,
+            source: blocks[2].text.clone(),
+            translation: Some("截取一张屏幕截图".into()),
+            card: false,
+        },
+    ];
+    setup(&mut segments);
+    if busy {
+        for segment in &mut segments {
+            segment.translation = None;
+        }
+    }
+    let prepared = prepare_scene(&image, &blocks, &segments, scale);
+    let bounds = LogicalRect::new(0.0, 0.0, 1440.0, 900.0);
+    let selection = LogicalRect::new(600.0, 300.0, 260.0, 110.0);
+    let geometry = translate_geometry(prepared.width, prepared.height, scale, bounds, selection);
+    translate.window().set_size(LogicalSize::new(
+        geometry.window_width as f32,
+        geometry.window_height as f32,
+    ));
+    translate.set_window_width(geometry.window_width as f32);
+    translate.set_window_height(geometry.window_height as f32);
+    translate.set_stage_width(geometry.stage_width as f32);
+    translate.set_stage_height(geometry.stage_height as f32);
+    translate.set_image_x(geometry.image_x as f32);
+    translate.set_image_width(geometry.image_width as f32);
+    translate.set_image_height(geometry.image_height as f32);
+    translate.set_translated_image(rgba_to_image(
+        prepared.width,
+        prepared.height,
+        &prepared.base,
+    ));
+    translate.set_original_image(rgba_to_image(
+        prepared.width,
+        prepared.height,
+        &prepared.original,
+    ));
+    translate.set_items(ModelRc::from(Rc::new(VecModel::from(preview_items(
+        &prepared, &geometry,
+    )))));
+    translate.set_showing_original(false);
+    translate.set_toggle_label("显示原文".into());
+    translate.set_status_text(if busy { "翻译中…" } else { "" }.into());
+    translate.set_busy(busy);
+    translate.set_has_translation(!busy);
+}
+
+fn translate_scene(translate: &TranslateWindow) {
+    translate_apply(translate, |_| {}, false);
+}
+
+fn translate_busy(translate: &TranslateWindow) {
+    translate_apply(translate, |_| {}, true);
 }
 
 fn set_console_base(console: &ConsoleWindow) {
@@ -339,12 +539,22 @@ fn set_console_base(console: &ConsoleWindow) {
     );
     console.set_models_overridden(false);
     console.set_model_items(ModelRc::new(VecModel::from(Vec::new())));
+    console.set_translate_target("zh".into());
+    console.set_translate_models_root("/Users/you/Code/snapflow/models".into());
+    console.set_translate_models_note(
+        "翻译模型目录：/Users/you/Code/snapflow/models（目标：中文）".into(),
+    );
+    console.set_translate_models_overridden(false);
+    console.set_translate_model_items(ModelRc::new(VecModel::from(Vec::new())));
+    console.set_translate_model_dot(slint::Color::from_rgb_u8(61, 122, 94));
+    console.set_translate_model_status("已就绪（en-zh、zh-en）".into());
+    console.set_translate_model_ready(true);
     console.set_onboarding_primary_enabled(true);
     console.set_hotkey_clipboard_text("<M-S-s>".into());
     console.set_hotkey_translate_text("<M-S-t>".into());
     console.set_last_result_text("上次结果：已复制 12 行文字 · 确认到剪贴板约 1.1s".into());
     console.set_diagnostics_text(
-        "SnapFlow 0.1.0\n系统：macOS 14.5 aarch64\n配置：~/.config/snapflow/config.toml（已加载）\n屏幕录制权限：已授权\n模型目录：/Users/you/Code/snapflow/models/pp-ocrv6-small/1.0.0\n模型状态：已就绪（PP-OCRv6 small 1.0.0）\n热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）\n登录时启动：关闭"
+        "SnapFlow 0.1.0\n系统：macOS 14.5 aarch64\n配置：~/.config/snapflow/config.toml（已加载）\n屏幕录制权限：已授权\n模型目录：/Users/you/Code/snapflow/models/pp-ocrv6-small/1.0.0\n模型状态：已就绪（PP-OCRv6 small 1.0.0）\n翻译目标语言：中文（zh）\n翻译模型目录：/Users/you/.config/snapflow/models\n翻译模型状态：en-zh：已就绪（opus-mt-en-zh 1.0.0）；zh-en：未安装\n热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）\n登录时启动：关闭"
             .into(),
     );
 }
@@ -362,6 +572,9 @@ fn console_overview(console: &ConsoleWindow) {
     console.set_model_ready(false);
     console.set_model_download_label("下载模型".into());
     console.set_model_dot(slint::Color::from_rgb_u8(181, 67, 74));
+    console.set_translate_model_status("en-zh 未安装 · zh-en 未安装".into());
+    console.set_translate_model_ready(false);
+    console.set_translate_model_dot(slint::Color::from_rgb_u8(181, 67, 74));
 }
 
 fn console_models(console: &ConsoleWindow) {
@@ -401,6 +614,32 @@ fn console_models(console: &ConsoleWindow) {
         },
     ];
     console.set_model_items(ModelRc::new(VecModel::from(items)));
+    let translate_items = vec![
+        ModelItem {
+            tier: "en-zh".into(),
+            title: "Opus-MT 英译中（en-zh）".into(),
+            status: "已就绪（opus-mt-en-zh 1.0.0）".into(),
+            path: "/Users/you/.config/snapflow/models/opus-mt-en-zh/1.0.0".into(),
+            installed: true,
+            active: false,
+            busy: false,
+            confirm_delete: false,
+        },
+        ModelItem {
+            tier: "zh-en".into(),
+            title: "Opus-MT 中译英（zh-en）".into(),
+            status: "未安装".into(),
+            path: "/Users/you/.config/snapflow/models/opus-mt-zh-en/1.0.0".into(),
+            installed: false,
+            active: false,
+            busy: false,
+            confirm_delete: false,
+        },
+    ];
+    console.set_translate_model_items(ModelRc::new(VecModel::from(translate_items)));
+    console.set_translate_models_note(
+        "翻译模型目录：/Users/you/.config/snapflow/models（目标：中文）".into(),
+    );
 }
 
 fn console_settings(console: &ConsoleWindow) {

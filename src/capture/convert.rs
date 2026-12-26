@@ -1,6 +1,7 @@
 //! 冻结帧 BGRA8 到 RGBA8 显示缓冲的转换。
 
 use super::{CaptureError, Frame};
+use crate::image::ImageRef;
 
 /// 把整帧 BGRA8 转换为紧凑 RGBA8，写入 `dst`。
 pub fn swizzle_bgra_to_rgba(frame: &Frame, dst: &mut [u8]) -> Result<(), CaptureError> {
@@ -21,6 +22,35 @@ pub fn swizzle_bgra_to_rgba(frame: &Frame, dst: &mut [u8]) -> Result<(), Capture
     for y in 0..height {
         let src_start = y * frame.stride;
         let src_row = &frame.data[src_start..src_start + width * 4];
+        let dst_start = y * width * 4;
+        let dst_row = &mut dst[dst_start..dst_start + width * 4];
+        for (src, out) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+            out[0] = src[2];
+            out[1] = src[1];
+            out[2] = src[0];
+            out[3] = src[3];
+        }
+    }
+    Ok(())
+}
+
+/// 把 BGRA8 子视图转换为紧凑 RGBA8，写入 `dst`。
+pub fn swizzle_view_bgra_to_rgba(image: ImageRef<'_>, dst: &mut [u8]) -> Result<(), CaptureError> {
+    image.validate().map_err(CaptureError::InvalidFrame)?;
+    let width = image.width as usize;
+    let height = image.height as usize;
+    let needed = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| CaptureError::InvalidFrame("RGBA buffer size overflow".into()))?;
+    if dst.len() < needed {
+        return Err(CaptureError::InvalidFrame(format!(
+            "RGBA buffer too small: need {needed} bytes, got {}",
+            dst.len()
+        )));
+    }
+    for y in 0..height {
+        let src_row = image.row(y);
         let dst_start = y * width * 4;
         let dst_row = &mut dst[dst_start..dst_start + width * 4];
         for (src, out) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {

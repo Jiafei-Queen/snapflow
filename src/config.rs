@@ -17,6 +17,7 @@ pub struct Config {
     pub general: GeneralConfig,
     pub hotkeys: HotkeysConfig,
     pub models: ModelsConfig,
+    pub translate: TranslateConfig,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -49,6 +50,27 @@ impl Default for HotkeysConfig {
         Self {
             ocr_to_clipboard: DEFAULT_OCR_TO_CLIPBOARD.into(),
             ocr_to_translate: DEFAULT_OCR_TO_TRANSLATE.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TranslateConfig {
+    /// 翻译后端；当前支持 `local`（本机 Opus-MT ONNX 模型）。
+    pub backend: String,
+    /// 源语言；当前固定为自动检测。
+    pub source: String,
+    /// 目标语言，支持 `zh` 与 `en`；原文已是目标语言时自动译为另一种。
+    pub target: String,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self {
+            backend: "local".into(),
+            source: "auto".into(),
+            target: "zh".into(),
         }
     }
 }
@@ -284,6 +306,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_translate_section_and_defaults_to_local_zh() {
+        let config = Config::default();
+        assert_eq!(config.translate.backend, "local");
+        assert_eq!(config.translate.source, "auto");
+        assert_eq!(config.translate.target, "zh");
+
+        let path = temp_config_path("translate");
+        fs::write(&path, "[translate]\ntarget = \"en\"\n").unwrap();
+        let config = load_from(&path).unwrap();
+        assert_eq!(config.translate.target, "en");
+        assert_eq!(config.translate.backend, "local");
+
+        fs::write(&path, "[translate]\nunknown = \"x\"\n").unwrap();
+        assert!(matches!(
+            load_from(&path).unwrap_err(),
+            ConfigError::Parse { .. }
+        ));
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn defaults_open_console_and_skip_onboarding_status() {
         let config = Config::default();
         assert!(config.general.open_console_on_launch);
@@ -317,6 +360,11 @@ mod tests {
             },
             models: ModelsConfig {
                 active: "pp-ocrv6-tiny".into(),
+            },
+            translate: TranslateConfig {
+                backend: "local".into(),
+                source: "auto".into(),
+                target: "en".into(),
             },
         };
         save_to(&path, &config).unwrap();

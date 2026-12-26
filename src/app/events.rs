@@ -13,6 +13,7 @@ use crate::pipeline::OcrReady;
 use crate::platform::hotkey_capture::CapturedKey;
 use crate::platform::instance::InstanceCommand;
 use crate::platform::tray::TrayAction;
+use crate::translate::TranslateReady;
 
 pub struct PreparedCapture {
     pub display: DisplayInfo,
@@ -29,6 +30,7 @@ pub enum AppEvent {
         outcome: Result<PreparedCapture, CaptureError>,
     },
     OcrReady(OcrReady),
+    TranslateReady(TranslateReady),
     FocusLost {
         generation: u64,
     },
@@ -53,6 +55,14 @@ pub enum AppEvent {
     },
     ModelDownloadFinished {
         tier: String,
+        outcome: Result<std::path::PathBuf, String>,
+    },
+    TranslateModelDownloadProgress {
+        pair: String,
+        info: ModelDownloadInfo,
+    },
+    TranslateModelDownloadFinished {
+        pair: String,
         outcome: Result<std::path::PathBuf, String>,
     },
 }

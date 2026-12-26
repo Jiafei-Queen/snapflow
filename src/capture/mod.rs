@@ -6,7 +6,7 @@ mod convert;
 mod fake;
 mod worker;
 
-pub use convert::swizzle_bgra_to_rgba;
+pub use convert::{swizzle_bgra_to_rgba, swizzle_view_bgra_to_rgba};
 pub use fake::FakeCapture;
 pub use worker::{CaptureResult, CaptureTarget, CaptureTimings, CaptureWorker, CapturedFrame};
 

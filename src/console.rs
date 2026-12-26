@@ -127,39 +127,72 @@ pub enum ModelStatus {
 }
 
 impl ModelStatus {
-    pub fn inspect(dir: &Path) -> Self {
+    /// 打开模型目录，确认 manifest 与所有文件存在且哈希匹配。
+    fn verified(dir: &Path) -> Result<ModelDir, Self> {
         let model = match ModelDir::open(dir) {
             Ok(model) => model,
             Err(ModelError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Self::Missing("manifest.json not found".into());
+                return Err(Self::Missing("manifest.json not found".into()));
             }
-            Err(error) => return Self::Corrupt(error.to_string()),
+            Err(error) => return Err(Self::Corrupt(error.to_string())),
         };
         if let Err(error) = model.check_present() {
-            return Self::Incomplete(error.to_string());
+            return Err(Self::Incomplete(error.to_string()));
         }
         if let Err(error) = model.verify() {
-            return Self::Corrupt(error.to_string());
+            return Err(Self::Corrupt(error.to_string()));
         }
-        let params = match crate::ocr::OcrParams::from_manifest(model.manifest()) {
-            Ok(params) => params,
-            Err(error) => return Self::Corrupt(error.to_string()),
-        };
-        for file in [&params.det.file, &params.rec.file, &params.rec.charset] {
-            match model.path(file) {
-                Ok(path) if path.is_file() => {}
-                Ok(_) => return Self::Incomplete(format!("missing file: {file}")),
-                Err(ModelError::MissingFile(_)) => {
-                    return Self::Incomplete(format!("manifest is missing file entry: {file}"));
-                }
-                Err(error) => return Self::Corrupt(error.to_string()),
-            }
+        Ok(model)
+    }
+
+    fn require_file(model: &ModelDir, file: &str) -> Result<(), Self> {
+        match model.path(file) {
+            Ok(path) if path.is_file() => Ok(()),
+            Ok(_) => Err(Self::Incomplete(format!("missing file: {file}"))),
+            Err(ModelError::MissingFile(_)) => Err(Self::Incomplete(format!(
+                "manifest is missing file entry: {file}"
+            ))),
+            Err(error) => Err(Self::Corrupt(error.to_string())),
         }
+    }
+
+    fn ready(model: &ModelDir) -> Self {
         let manifest = model.manifest();
         Self::Ready {
             name: manifest.name.clone(),
             version: manifest.version.clone(),
         }
+    }
+
+    pub fn inspect(dir: &Path) -> Self {
+        let model = match Self::verified(dir) {
+            Ok(model) => model,
+            Err(status) => return status,
+        };
+        let params = match crate::ocr::OcrParams::from_manifest(model.manifest()) {
+            Ok(params) => params,
+            Err(error) => return Self::Corrupt(error.to_string()),
+        };
+        for file in [&params.det.file, &params.rec.file, &params.rec.charset] {
+            if let Err(status) = Self::require_file(&model, file) {
+                return status;
+            }
+        }
+        Self::ready(&model)
+    }
+
+    /// 检查翻译模型目录（Opus-MT）：manifest 与文件列表由翻译模块定义。
+    pub fn inspect_translate(dir: &Path) -> Self {
+        let model = match Self::verified(dir) {
+            Ok(model) => model,
+            Err(status) => return status,
+        };
+        for (_, file) in crate::translate::catalog::FILES {
+            if let Err(status) = Self::require_file(&model, file) {
+                return status;
+            }
+        }
+        Self::ready(&model)
     }
 
     pub fn is_ready(&self) -> bool {
@@ -194,6 +227,9 @@ pub struct DiagnosticsInfo<'a> {
     pub permission: &'a str,
     pub model_path: &'a str,
     pub model_status: &'a str,
+    pub translate_target: &'a str,
+    pub translate_models_root: &'a str,
+    pub translate_models_status: &'a str,
     pub hotkeys: &'a str,
     pub hotkeys_paused: bool,
     pub launch_at_login: bool,
@@ -208,6 +244,9 @@ pub fn diagnostics_text(info: &DiagnosticsInfo<'_>) -> String {
         format!("屏幕录制权限：{}", info.permission),
         format!("模型目录：{}", info.model_path),
         format!("模型状态：{}", info.model_status),
+        format!("翻译目标语言：{}", info.translate_target),
+        format!("翻译模型目录：{}", info.translate_models_root),
+        format!("翻译模型状态：{}", info.translate_models_status),
         format!(
             "热键：{}（{}）",
             info.hotkeys,
@@ -704,6 +743,9 @@ mod tests {
             permission: "已授权",
             model_path: "/tmp/model",
             model_status: "已就绪（pp-ocrv6 1.0.0）",
+            translate_target: "中文（zh）",
+            translate_models_root: "/tmp/models",
+            translate_models_status: "en-zh 已就绪；zh-en 未安装",
             hotkeys: "OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>",
             hotkeys_paused: false,
             launch_at_login: true,
@@ -711,6 +753,9 @@ mod tests {
         });
         assert!(text.contains("SnapFlow 0.1.0"));
         assert!(text.contains("热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）"));
+        assert!(text.contains("翻译目标语言：中文（zh）"));
+        assert!(text.contains("翻译模型目录：/tmp/models"));
+        assert!(text.contains("翻译模型状态：en-zh 已就绪；zh-en 未安装"));
         assert!(text.contains("登录时启动：开启"));
         assert!(text.contains("最近错误：识别失败"));
     }
@@ -750,5 +795,52 @@ mod tests {
             chord_from_key_event("F25", false, true, false, false, false),
             Err(KeyCaptureError::UnsupportedKey)
         );
+    }
+
+    #[test]
+    fn translate_model_status_checks_opus_mt_files() {
+        let dir = temp_dir("translate-model");
+        let files: [(&str, &[u8]); 4] = [
+            ("encoder.onnx", b"enc"),
+            ("decoder.onnx", b"dec"),
+            ("tokenizer.json", b"{}"),
+            ("config.json", b"{}"),
+        ];
+        assert!(matches!(
+            ModelStatus::inspect_translate(&dir),
+            ModelStatus::Missing(_)
+        ));
+        let files_json = files
+            .iter()
+            .map(|(name, data)| format!("\"{name}\":\"{}\"", hex_sha256(data)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let manifest = format!(
+            r#"{{"schema":1,"name":"opus-mt-en-zh","version":"1.0.0","files":{{{files_json}}}}}"#
+        );
+        fs::write(dir.join("manifest.json"), &manifest).unwrap();
+        assert!(matches!(
+            ModelStatus::inspect_translate(&dir),
+            ModelStatus::Incomplete(_)
+        ));
+
+        for (name, data) in files {
+            fs::write(dir.join(name), data).unwrap();
+        }
+        let ready = ModelStatus::inspect_translate(&dir);
+        assert_eq!(
+            ready,
+            ModelStatus::Ready {
+                name: "opus-mt-en-zh".into(),
+                version: "1.0.0".into()
+            }
+        );
+
+        fs::write(dir.join("decoder.onnx"), b"tampered").unwrap();
+        assert!(matches!(
+            ModelStatus::inspect_translate(&dir),
+            ModelStatus::Corrupt(_)
+        ));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

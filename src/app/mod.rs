@@ -13,7 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Image, LogicalPosition, LogicalSize, ModelRc, RenderingState, Timer, VecModel};
+use slint::{
+    Color, ComponentHandle, Image, LogicalPosition, LogicalSize, ModelRc, RenderingState,
+    Rgba8Pixel, SharedPixelBuffer, Timer, VecModel,
+};
 
 use crate::capture::{
     CaptureError, CaptureTimings, DisplayInfo, Frame, LogicalPoint, LogicalRect, PixelRect,
@@ -36,9 +39,13 @@ use crate::platform::hotkeys::{HotkeyActionMap, RegisteredHotkeys};
 use crate::platform::instance::{self, InstanceCommand};
 use crate::platform::tray::{TrayAction, TrayIcon};
 use crate::platform::{self, autostart};
+use crate::translate::{
+    CropRgba, Language, OcrBlock, PreparedTranslation, TranslateJob, TranslateReady,
+    TranslateWorker, catalog as translate_catalog, store as translate_store, translate_geometry,
+};
 use crate::ui::{
     ConsoleWindow, InputKey, ModelItem, Overlay, PermissionDialog, StatusHud, StatusKind,
-    TranslateWindow, UiRect,
+    TranslateItem, TranslateWindow, UiRect,
 };
 
 use capture_service::CaptureService;
@@ -53,9 +60,6 @@ const EMPTY_HUD_HOLD: Duration = Duration::from_millis(2400);
 const ERROR_HUD_HOLD: Duration = Duration::from_millis(4000);
 const DIALOG_WIDTH: f32 = 460.0;
 const DIALOG_HEIGHT: f32 = 292.0;
-const TRANSLATE_WIDTH: f32 = 560.0;
-const TRANSLATE_HEIGHT: f32 = 420.0;
-const TRANSLATE_PLACEHOLDER: &str = "翻译功能尚未接入";
 const CONSOLE_WIDTH: f32 = 920.0;
 const CONSOLE_HEIGHT: f32 = 620.0;
 const TOAST_HOLD: Duration = Duration::from_millis(3000);
@@ -241,6 +245,21 @@ fn run(
     let ocr_worker = OcrWorker::spawn(default_model_dir()?, force_gpu, move |ready| {
         ocr_sink.emit(AppEvent::OcrReady(ready));
     })?;
+    parse_translate_config(&config).map_err(|message| {
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            message,
+        )) as Box<dyn std::error::Error>
+    })?;
+    let translate_root = translate_store::models_root(&config_path)?;
+    let translate_threads = std::thread::available_parallelism()
+        .map(|count| (count.get() / 2).max(1))
+        .unwrap_or(2);
+    let translate_sink = sink.clone();
+    let translate_worker =
+        TranslateWorker::spawn(translate_root, translate_threads, move |ready| {
+            translate_sink.emit(AppEvent::TranslateReady(ready))
+        })?;
 
     let app = Rc::new(RefCell::new(App::new(
         overlay,
@@ -252,6 +271,7 @@ fn run(
         sink.clone(),
         capture_service,
         ocr_worker,
+        translate_worker,
         process_started,
         mode,
         config,
@@ -427,11 +447,27 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
-    app.borrow().translate_window.on_copy_clicked({
+    app.borrow().translate_window.on_copy_translation_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().copy_translate_translation();
+            }
+        }
+    });
+    app.borrow().translate_window.on_copy_source_clicked({
         let weak = weak.clone();
         move || {
             if let Some(app) = weak.upgrade() {
                 app.borrow_mut().copy_translate_source();
+            }
+        }
+    });
+    app.borrow().translate_window.on_toggle_original_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().toggle_translate_original();
             }
         }
     });
@@ -624,6 +660,30 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_download_translate_model({
+        let weak = weak.clone();
+        move |pair| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().download_translate_model(&pair);
+            }
+        }
+    });
+    app.borrow().console_window.on_remove_translate_model({
+        let weak = weak.clone();
+        move |pair| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().remove_translate_model(&pair);
+            }
+        }
+    });
+    app.borrow().console_window.on_set_translate_target({
+        let weak = weak.clone();
+        move |target| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_translate_target(&target);
+            }
+        }
+    });
     app.borrow().console_window.on_open_config_folder({
         let weak = weak.clone();
         move || {
@@ -723,8 +783,24 @@ struct CaptureWait {
 struct OcrWait {
     generation: u64,
     display: DisplayInfo,
+    rect: PixelRect,
     cancel: Arc<AtomicBool>,
     action: HotkeyAction,
+}
+
+struct TranslateWait {
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+}
+
+struct TranslateSession {
+    generation: u64,
+    source_text: String,
+    translation_text: String,
+    geometry: crate::translate::scene::TranslateGeometry,
+    showing_original: bool,
+    /// 是否已有可切换/查看的翻译结果。
+    ready: bool,
 }
 
 struct PermissionUi {
@@ -753,6 +829,11 @@ struct ModelDownloadState {
     activate_if_missing: bool,
 }
 
+struct TranslateModelDownloadState {
+    pair: String,
+    info: ModelDownloadInfo,
+}
+
 struct App {
     overlay: Overlay,
     permission_dialog: PermissionDialog,
@@ -763,17 +844,19 @@ struct App {
     sink: Arc<EventSink>,
     capture_service: CaptureService,
     ocr_worker: OcrWorker,
+    translate_worker: TranslateWorker,
     process_started: Instant,
     mode: RunMode,
     active_action: HotkeyAction,
     translate_visible: bool,
-    translate_source: String,
+    translate_session: Option<TranslateSession>,
     diag_enabled: bool,
     exit_code: i32,
     generation: u64,
     overlay_session: Option<OverlaySession>,
     awaiting_capture: Option<CaptureWait>,
     awaiting_ocr: Option<OcrWait>,
+    awaiting_translate: Option<TranslateWait>,
     permission: Option<PermissionUi>,
     permission_visible: bool,
     status_visible: bool,
@@ -803,6 +886,14 @@ struct App {
     model_download: Option<ModelDownloadState>,
     model_download_error: Option<String>,
     pending_model_delete: Option<String>,
+    translate_target: Language,
+    translate_models_root: PathBuf,
+    translate_models_overridden: bool,
+    translate_model_items: Vec<ModelItem>,
+    translate_models_ready: bool,
+    translate_models_summary: String,
+    translate_model_download: Option<TranslateModelDownloadState>,
+    pending_translate_model_delete: Option<String>,
     last_result: Option<String>,
     last_error: Option<String>,
     toast: Option<String>,
@@ -822,6 +913,7 @@ impl App {
         sink: Arc<EventSink>,
         capture_service: CaptureService,
         ocr_worker: OcrWorker,
+        translate_worker: TranslateWorker,
         process_started: Instant,
         mode: RunMode,
         config: Config,
@@ -831,6 +923,7 @@ impl App {
     ) -> Self {
         let first_render_at = Arc::new(Mutex::new(None));
         let permission_granted = platform::preflight_screen_capture().is_granted();
+        let translate_target = parse_translate_config(&config).unwrap_or(Language::Zh);
         let mut app = Self {
             overlay,
             permission_dialog,
@@ -841,17 +934,19 @@ impl App {
             sink,
             capture_service,
             ocr_worker,
+            translate_worker,
             process_started,
             mode,
             active_action: HotkeyAction::OcrToClipboard,
             translate_visible: false,
-            translate_source: String::new(),
+            translate_session: None,
             diag_enabled: std::env::var_os("SNAPFLOW_DIAG").is_some(),
             exit_code: 0,
             generation: 0,
             overlay_session: None,
             awaiting_capture: None,
             awaiting_ocr: None,
+            awaiting_translate: None,
             permission: None,
             permission_visible: false,
             status_visible: false,
@@ -881,6 +976,14 @@ impl App {
             model_download: None,
             model_download_error: None,
             pending_model_delete: None,
+            translate_target,
+            translate_models_root: PathBuf::new(),
+            translate_models_overridden: false,
+            translate_model_items: Vec::new(),
+            translate_models_ready: false,
+            translate_models_summary: "尚未检查".into(),
+            translate_model_download: None,
+            pending_translate_model_delete: None,
             last_result: None,
             last_error: None,
             toast: None,
@@ -950,6 +1053,7 @@ impl App {
                 outcome,
             } => self.handle_capture_ready(generation, outcome),
             AppEvent::OcrReady(ready) => self.handle_ocr_ready(ready),
+            AppEvent::TranslateReady(ready) => self.handle_translate_ready(ready),
             AppEvent::FocusLost { generation } => {
                 if self
                     .overlay_session
@@ -1020,6 +1124,12 @@ impl App {
             }
             AppEvent::ModelDownloadFinished { tier, outcome } => {
                 self.handle_model_download_finished(tier, outcome);
+            }
+            AppEvent::TranslateModelDownloadProgress { pair, info } => {
+                self.handle_translate_model_download_progress(pair, info);
+            }
+            AppEvent::TranslateModelDownloadFinished { pair, outcome } => {
+                self.handle_translate_model_download_finished(pair, outcome);
             }
         }
     }
@@ -1332,15 +1442,18 @@ impl App {
         let frame = session.frame.clone();
         let display = session.display.clone();
         let cancel = Arc::new(AtomicBool::new(false));
+        let want_details = action == HotkeyAction::OcrToTranslate;
         let job = OcrJob {
             generation,
             frame,
             rect,
             cancel: cancel.clone(),
+            want_details,
         };
         self.awaiting_ocr = Some(OcrWait {
             generation,
             display,
+            rect,
             cancel,
             action,
         });
@@ -1397,6 +1510,7 @@ impl App {
         self.diag.ocr = ready.timings;
         let bounds = wait.display.logical_bounds;
         let action = wait.action;
+        let details = ready.details;
 
         match ready.outcome {
             Ok(Some(text)) => match action {
@@ -1447,7 +1561,25 @@ impl App {
                         "上次结果：已识别 {} 行文字并打开翻译窗口",
                         text.lines
                     ));
-                    self.show_translation(&text.text, bounds);
+                    if let Some(details) = details {
+                        self.show_translation_pending(
+                            ready.generation,
+                            &wait.display,
+                            wait.rect,
+                            &text.text,
+                            details,
+                        );
+                    } else {
+                        let message = "翻译失败：缺少裁剪图像数据";
+                        self.last_result = Some(format!("上次结果：{message}"));
+                        self.show_status(
+                            StatusKind::Error,
+                            message,
+                            1,
+                            ERROR_HUD_HOLD,
+                            Some(bounds),
+                        );
+                    }
                 }
             },
             Ok(None) => {
@@ -1701,33 +1833,116 @@ impl App {
         self.permission = None;
     }
 
-    fn show_translation(&mut self, source: &str, bounds: LogicalRect) {
-        self.translate_source = source.to_string();
-        self.translate_window.set_source_text(source.into());
-        self.translate_window
-            .set_translation_text(TRANSLATE_PLACEHOLDER.into());
-        self.translate_window.set_status_text("".into());
-        self.translate_window.set_has_status(false);
+    fn show_translation_pending(
+        &mut self,
+        generation: u64,
+        display: &DisplayInfo,
+        rect: PixelRect,
+        source_text: &str,
+        details: crate::pipeline::OcrDetails,
+    ) {
+        let blocks: Vec<OcrBlock> = details
+            .blocks
+            .iter()
+            .map(OcrBlock::from_text_block)
+            .collect();
+        let crop = CropRgba {
+            width: details.width,
+            height: details.height,
+            data: details.rgba,
+        };
+        let scale = display.scale.max(0.5);
+        let selection = selection_logical_rect(display, rect);
+        let geometry = translate_geometry(
+            crop.width,
+            crop.height,
+            scale,
+            display.logical_bounds,
+            selection,
+        );
         self.exit_code = 0;
 
+        let image = rgba_to_image(crop.width, crop.height, &crop.data);
+        let window = &self.translate_window;
+        window.set_translated_image(image.clone());
+        window.set_original_image(image);
+        window.set_items(ModelRc::from(Rc::new(VecModel::<TranslateItem>::from(
+            Vec::new(),
+        ))));
+        window.set_showing_original(false);
+        window.set_toggle_label("显示原文".into());
+        window.set_status_text("翻译中…".into());
+        window.set_busy(true);
+        window.set_has_translation(false);
+        self.apply_translate_geometry(&geometry);
+
+        self.translate_session = Some(TranslateSession {
+            generation,
+            source_text: source_text.to_string(),
+            translation_text: String::new(),
+            geometry,
+            showing_original: false,
+            ready: false,
+        });
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job = TranslateJob {
+            generation,
+            blocks,
+            crop,
+            display_scale: scale,
+            target: self.translate_target,
+            cancel: cancel.clone(),
+        };
+        self.awaiting_translate = Some(TranslateWait { generation, cancel });
+        if let Err(error) = self.translate_worker.submit(job) {
+            self.awaiting_translate = None;
+            let message = format!("无法提交翻译任务：{error}");
+            self.last_error = Some(message.clone());
+            self.set_translate_status(&message);
+        }
+
+        if let Err(error) = self.present_translate_window() {
+            eprintln!("Failed to show translation window: {error}");
+            self.show_status(
+                StatusKind::Error,
+                &format!("无法显示翻译窗口：{error}"),
+                1,
+                ERROR_HUD_HOLD,
+                Some(display.logical_bounds),
+            );
+        }
+    }
+
+    fn apply_translate_geometry(&self, geometry: &crate::translate::scene::TranslateGeometry) {
+        let window = &self.translate_window;
+        window.window().set_size(LogicalSize::new(
+            geometry.window_width as f32,
+            geometry.window_height as f32,
+        ));
+        window.window().set_position(LogicalPosition::new(
+            geometry.window_x as f32,
+            geometry.window_y as f32,
+        ));
+        window.set_window_width(geometry.window_width as f32);
+        window.set_window_height(geometry.window_height as f32);
+        window.set_stage_width(geometry.stage_width as f32);
+        window.set_stage_height(geometry.stage_height as f32);
+        window.set_image_x(geometry.image_x as f32);
+        window.set_image_width(geometry.image_width as f32);
+        window.set_image_height(geometry.image_height as f32);
+    }
+
+    fn present_translate_window(&mut self) -> Result<(), String> {
         if self.translate_visible {
             if let Err(error) = platform::window::focus_window(self.translate_window.window()) {
                 eprintln!("Failed to focus translation window: {error}");
             }
             self.translate_window.invoke_grab_focus();
-            self.log_diag("done");
-            return;
+            return Ok(());
         }
-
-        let (x, y) = dialog_position(bounds, TRANSLATE_WIDTH, TRANSLATE_HEIGHT);
-        self.translate_window
-            .window()
-            .set_size(LogicalSize::new(TRANSLATE_WIDTH, TRANSLATE_HEIGHT));
-        self.translate_window
-            .window()
-            .set_position(LogicalPosition::new(x as f32, y as f32));
         let weak_window = self.translate_window.as_weak();
-        if let Err(error) = platform::window::queue_dialog_presentation(move || {
+        platform::window::queue_dialog_presentation(move || {
             let Some(ui) = weak_window.upgrade() else {
                 return;
             };
@@ -1735,43 +1950,126 @@ impl App {
                 eprintln!("Failed to focus translation window: {error}");
             }
             ui.invoke_grab_focus();
-        }) {
-            eprintln!("Failed to prepare translation window: {error}");
-            self.show_status(
-                StatusKind::Error,
-                &format!("无法显示翻译窗口：{error}"),
-                1,
-                ERROR_HUD_HOLD,
-                Some(bounds),
-            );
-            return;
-        }
+        })
+        .map_err(|error| error.to_string())?;
         if let Err(error) = self.translate_window.show() {
             platform::window::cancel_queued_presentation();
-            eprintln!("Failed to show translation window: {error}");
-            self.show_status(
-                StatusKind::Error,
-                &format!("无法显示翻译窗口：{error}"),
-                1,
-                ERROR_HUD_HOLD,
-                Some(bounds),
-            );
-            return;
+            return Err(error.to_string());
         }
         self.translate_visible = true;
-        self.log_diag("done");
+        Ok(())
+    }
+
+    fn handle_translate_ready(&mut self, ready: TranslateReady) {
+        if self.awaiting_translate.as_ref().map(|wait| wait.generation) != Some(ready.generation) {
+            return;
+        }
+        self.awaiting_translate = None;
+        let Some(session) = self.translate_session.as_ref() else {
+            return;
+        };
+        if session.generation != ready.generation {
+            return;
+        }
+        let geometry = session.geometry;
+        match ready.outcome {
+            Ok(Some(prepared)) => {
+                let items = build_translate_items(&prepared, &geometry);
+                let base_image = rgba_to_image(prepared.width, prepared.height, &prepared.base);
+                let original_image =
+                    rgba_to_image(prepared.width, prepared.height, &prepared.original);
+                let source_text = prepared.source_text.clone();
+                let translation_text = prepared.translation_text.clone();
+                let has_translation = !translation_text.is_empty();
+                let item_count = prepared.items.len();
+                if let Some(session) = self.translate_session.as_mut() {
+                    session.source_text = source_text;
+                    session.translation_text = translation_text;
+                    session.showing_original = false;
+                    session.ready = has_translation;
+                }
+                let status = if has_translation {
+                    String::new()
+                } else {
+                    "没有可显示的译文".to_string()
+                };
+                let window = &self.translate_window;
+                window.set_translated_image(base_image);
+                window.set_original_image(original_image);
+                window.set_items(ModelRc::from(Rc::new(VecModel::from(items))));
+                window.set_showing_original(false);
+                window.set_toggle_label("显示原文".into());
+                window.set_status_text(status.into());
+                window.set_busy(false);
+                window.set_has_translation(has_translation);
+                self.last_result = Some(format!(
+                    "上次结果：已翻译 {item_count} 处文本并打开翻译窗口"
+                ));
+                self.log_diag("translated");
+            }
+            Ok(None) => {
+                if let Some(session) = self.translate_session.as_mut() {
+                    session.ready = false;
+                }
+                self.set_translate_status("没有可翻译的文本");
+            }
+            Err(crate::translate::TranslateError::Cancelled) => {}
+            Err(error) => {
+                let message = format!("翻译失败：{error}");
+                if let Some(session) = self.translate_session.as_mut() {
+                    session.ready = false;
+                }
+                self.last_error = Some(message.clone());
+                self.last_result = Some(format!("上次结果：{message}"));
+                self.set_translate_status(&message);
+                self.log_diag("translate failed");
+            }
+        }
+        self.sync_console();
+    }
+
+    fn set_translate_status(&mut self, status: &str) {
+        self.translate_window.set_busy(false);
+        self.translate_window.set_status_text(status.into());
+    }
+
+    fn toggle_translate_original(&mut self) {
+        let Some(session) = self.translate_session.as_mut() else {
+            return;
+        };
+        if !session.ready {
+            return;
+        }
+        session.showing_original = !session.showing_original;
+        let showing = session.showing_original;
+        self.translate_window.set_showing_original(showing);
+        self.translate_window.set_toggle_label(if showing {
+            "显示译文".into()
+        } else {
+            "显示原文".into()
+        });
     }
 
     fn hide_translate_without_restore(&mut self) {
+        if let Some(wait) = self.awaiting_translate.take() {
+            wait.cancel.store(true, Ordering::Relaxed);
+        }
         if self.translate_visible {
             let _ = self.translate_window.hide();
             self.translate_visible = false;
         }
-        self.translate_window.set_source_text("".into());
-        self.translate_window.set_translation_text("".into());
-        self.translate_window.set_status_text("".into());
-        self.translate_window.set_has_status(false);
-        self.translate_source.clear();
+        let window = &self.translate_window;
+        window.set_translated_image(Image::default());
+        window.set_original_image(Image::default());
+        window.set_items(ModelRc::from(Rc::new(VecModel::<TranslateItem>::from(
+            Vec::new(),
+        ))));
+        window.set_showing_original(false);
+        window.set_toggle_label("显示原文".into());
+        window.set_status_text("".into());
+        window.set_busy(false);
+        window.set_has_translation(false);
+        self.translate_session = None;
     }
 
     fn close_translate_window(&mut self) {
@@ -1781,19 +2079,44 @@ impl App {
         self.quit_if_oneshot();
     }
 
-    fn copy_translate_source(&mut self) {
-        if self.translate_source.is_empty() {
+    fn copy_translate_translation(&mut self) {
+        let Some(text) = self
+            .translate_session
+            .as_ref()
+            .map(|session| session.translation_text.clone())
+        else {
+            return;
+        };
+        if text.is_empty() {
             return;
         }
-        match output::set_text(&self.translate_source) {
-            Ok(()) => {
-                self.translate_window.set_status_text("已复制原文".into());
-                self.translate_window.set_has_status(true);
-            }
+        match output::set_text(&text) {
+            Ok(()) => self.set_translate_status("已复制译文"),
             Err(error) => {
-                self.translate_window
-                    .set_status_text(format!("复制失败：{error}").into());
-                self.translate_window.set_has_status(true);
+                let message = format!("复制失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_translate_status(&message);
+            }
+        }
+    }
+
+    fn copy_translate_source(&mut self) {
+        let Some(text) = self
+            .translate_session
+            .as_ref()
+            .map(|session| session.source_text.clone())
+        else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        match output::set_text(&text) {
+            Ok(()) => self.set_translate_status("已复制原文"),
+            Err(error) => {
+                let message = format!("复制失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_translate_status(&message);
             }
         }
     }
@@ -1911,6 +2234,7 @@ impl App {
             _ => ConsolePage::Overview,
         };
         self.pending_model_delete = None;
+        self.pending_translate_model_delete = None;
         let left_onboarding = self.console_onboarding.take().is_some();
         self.clear_hotkey_capture();
         self.toast = None;
@@ -2034,6 +2358,47 @@ impl App {
         console.set_models_note(models_note.into());
         console.set_models_overridden(self.model_overridden);
         console.set_model_items(ModelRc::new(VecModel::from(model_items)));
+        let translate_label = match self.translate_target {
+            Language::Zh => "中文",
+            Language::En => "English",
+        };
+        let translate_note = if self.translate_models_overridden {
+            format!(
+                "翻译模型目录由 SNAPFLOW_TRANSLATE_MODEL_DIR 指定：{}",
+                self.translate_models_root.display()
+            )
+        } else {
+            format!(
+                "翻译模型目录：{}（目标：{translate_label}）",
+                self.translate_models_root.display()
+            )
+        };
+        let mut translate_items = self.translate_model_items.clone();
+        for item in &mut translate_items {
+            let downloading = self
+                .translate_model_download
+                .as_ref()
+                .is_some_and(|state| state.pair == item.tier.as_str());
+            item.busy = downloading;
+            item.confirm_delete =
+                self.pending_translate_model_delete.as_deref() == Some(item.tier.as_str());
+            if downloading && let Some(state) = &self.translate_model_download {
+                item.status = state.info.summary().into();
+            }
+        }
+        let translate_dot = if self.translate_models_ready {
+            slint::Color::from_rgb_u8(61, 122, 94)
+        } else {
+            slint::Color::from_rgb_u8(181, 67, 74)
+        };
+        console.set_translate_target(self.translate_target.code().into());
+        console.set_translate_models_root(self.translate_models_root.display().to_string().into());
+        console.set_translate_models_note(translate_note.into());
+        console.set_translate_models_overridden(self.translate_models_overridden);
+        console.set_translate_model_items(ModelRc::new(VecModel::from(translate_items)));
+        console.set_translate_model_dot(translate_dot);
+        console.set_translate_model_status(self.translate_models_summary.clone().into());
+        console.set_translate_model_ready(self.translate_models_ready);
         console.set_last_result_text(
             self.last_result
                 .clone()
@@ -2084,6 +2449,35 @@ impl App {
                 self.model_items.clear();
             }
         }
+        self.refresh_translate_models();
+    }
+
+    fn refresh_translate_models(&mut self) {
+        self.pending_translate_model_delete = None;
+        self.translate_models_overridden = translate_store::is_overridden();
+        match translate_store::models_root(&self.config_path) {
+            Ok(root) => {
+                self.translate_models_root = root;
+                self.refresh_translate_model_items();
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.last_error = Some(message);
+                self.translate_model_items.clear();
+                self.translate_models_ready = false;
+                self.translate_models_summary = "无法检查翻译模型".into();
+            }
+        }
+    }
+
+    fn refresh_translate_model_items(&mut self) {
+        let (items, ready, summary) = build_translate_model_items(
+            &self.translate_models_root,
+            self.pending_translate_model_delete.as_deref(),
+        );
+        self.translate_model_items = items;
+        self.translate_models_ready = ready;
+        self.translate_models_summary = summary;
     }
 
     fn refresh_model_items(&mut self) {
@@ -2348,6 +2742,175 @@ impl App {
         }
     }
 
+    fn download_translate_model(&mut self, pair: &str) {
+        let Some(pair_spec) = translate_catalog::resolve(pair) else {
+            self.set_toast(format!("未知翻译模型：{pair}"));
+            return;
+        };
+        if self.translate_model_download.is_some() {
+            self.set_toast("已有翻译模型正在下载，请等待完成");
+            return;
+        }
+        if self.translate_models_overridden {
+            self.set_toast("SNAPFLOW_TRANSLATE_MODEL_DIR 已设置，不能在此下载翻译模型");
+            return;
+        }
+        let root = self.translate_models_root.clone();
+        let target = translate_catalog::model_dir(&root, pair_spec);
+        let force = target.exists();
+        let code = pair_spec.code().to_string();
+        self.pending_translate_model_delete = None;
+        self.translate_model_download = Some(TranslateModelDownloadState {
+            pair: code.clone(),
+            info: ModelDownloadInfo {
+                tier: code.clone(),
+                file: String::new(),
+                downloaded: 0,
+                total: None,
+            },
+        });
+        self.sync_console();
+        let sink = self.sink.clone();
+        let progress_code = code.clone();
+        let spawn = std::thread::Builder::new()
+            .name("snapflow-translate-model".into())
+            .spawn(move || {
+                let progress_sink = sink.clone();
+                let outcome = translate_store::install(&root, pair_spec, force, move |progress| {
+                    progress_sink.emit(AppEvent::TranslateModelDownloadProgress {
+                        pair: progress_code.clone(),
+                        info: ModelDownloadInfo {
+                            tier: progress_code.clone(),
+                            file: progress.file,
+                            downloaded: progress.downloaded,
+                            total: progress.total,
+                        },
+                    });
+                })
+                .map(|outcome| outcome.path().to_path_buf())
+                .map_err(|error| error.to_string());
+                sink.emit(AppEvent::TranslateModelDownloadFinished {
+                    pair: code,
+                    outcome,
+                });
+            });
+        if let Err(error) = spawn {
+            self.translate_model_download = None;
+            let message = format!("无法启动翻译模型下载：{error}");
+            self.last_error = Some(message.clone());
+            self.set_toast(message);
+        }
+    }
+
+    fn handle_translate_model_download_progress(&mut self, pair: String, info: ModelDownloadInfo) {
+        if let Some(state) = &mut self.translate_model_download
+            && state.pair == pair
+        {
+            state.info = info;
+            self.sync_console();
+        }
+    }
+
+    fn handle_translate_model_download_finished(
+        &mut self,
+        pair: String,
+        outcome: Result<PathBuf, String>,
+    ) {
+        let Some(state) = self.translate_model_download.take() else {
+            return;
+        };
+        if state.pair != pair {
+            self.translate_model_download = Some(state);
+            return;
+        }
+        match outcome {
+            Ok(path) => {
+                let path = std::path::absolute(&path).unwrap_or(path);
+                self.refresh_translate_models();
+                self.set_toast(format!("翻译模型已下载到：{}", path.display()));
+            }
+            Err(error) => {
+                let message = format!("翻译模型下载失败：{error}");
+                self.last_error = Some(message.clone());
+                self.refresh_translate_models();
+                self.set_toast(message);
+            }
+        }
+        self.sync_console();
+    }
+
+    fn remove_translate_model(&mut self, pair: &str) {
+        if self.translate_models_overridden {
+            self.set_toast("SNAPFLOW_TRANSLATE_MODEL_DIR 已设置，不能在此删除翻译模型");
+            return;
+        }
+        let Some(pair_spec) = translate_catalog::resolve(pair) else {
+            self.set_toast(format!("未知翻译模型：{pair}"));
+            return;
+        };
+        let target = translate_catalog::model_dir(&self.translate_models_root, pair_spec);
+        if !target.is_dir() {
+            self.refresh_translate_models();
+            self.set_toast(format!("翻译模型尚未安装：{}", pair_spec.code()));
+            return;
+        }
+        if self.pending_translate_model_delete.as_deref() != Some(pair_spec.code()) {
+            self.pending_translate_model_delete = Some(pair_spec.code().to_string());
+            self.refresh_translate_model_items();
+            self.sync_console();
+            self.set_toast(format!(
+                "再次点击「确认删除」删除 {} 翻译模型",
+                pair_spec.code()
+            ));
+            return;
+        }
+        self.pending_translate_model_delete = None;
+        match translate_store::uninstall(&self.translate_models_root, pair_spec) {
+            Ok(path) => {
+                self.refresh_translate_models();
+                self.set_toast(format!("已删除翻译模型：{}", path.display()));
+            }
+            Err(error) => {
+                let message = format!("删除翻译模型失败：{error}");
+                self.last_error = Some(message.clone());
+                self.refresh_translate_models();
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn set_translate_target(&mut self, target: &str) {
+        let language = match target {
+            "zh" => Language::Zh,
+            "en" => Language::En,
+            other => {
+                self.set_toast(format!("未知目标语言：{other}"));
+                return;
+            }
+        };
+        self.pending_translate_model_delete = None;
+        self.refresh_translate_model_items();
+        if self.translate_target == language && self.config.translate.target == language.code() {
+            self.sync_console();
+            return;
+        }
+        let previous = self.config.translate.target.clone();
+        self.config.translate.target = language.code().to_string();
+        if let Err(error) = self.save_config() {
+            self.config.translate.target = previous;
+            let message = format!("保存配置失败：{error}");
+            self.last_error = Some(message.clone());
+            self.set_toast(message);
+            return;
+        }
+        self.translate_target = language;
+        let label = match language {
+            Language::Zh => "中文",
+            Language::En => "English",
+        };
+        self.set_toast(format!("翻译目标语言已设为 {label}"));
+    }
+
     fn console_refresh_checks(&mut self) {
         self.model_download_error = None;
         self.refresh_checks();
@@ -2381,6 +2944,20 @@ impl App {
         let model_path = self.model_path.display().to_string();
         let model_status = self.model_status.summary();
         let model_status = model_status.as_str();
+        let translate_target = match self.translate_target {
+            Language::Zh => "中文（zh）".to_string(),
+            Language::En => "English（en）".to_string(),
+        };
+        let translate_models_root = self.translate_models_root.display().to_string();
+        let translate_models_status = if self.translate_model_items.is_empty() {
+            self.translate_models_summary.clone()
+        } else {
+            self.translate_model_items
+                .iter()
+                .map(|item| format!("{}：{}", item.tier, item.status))
+                .collect::<Vec<_>>()
+                .join("；")
+        };
         let os = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
         diagnostics_text(&DiagnosticsInfo {
             version: env!("CARGO_PKG_VERSION"),
@@ -2390,6 +2967,9 @@ impl App {
             permission,
             model_path: &model_path,
             model_status,
+            translate_target: &translate_target,
+            translate_models_root: &translate_models_root,
+            translate_models_status: &translate_models_status,
             hotkeys: &hotkeys,
             hotkeys_paused: self.hotkeys_paused,
             launch_at_login: self.config.general.launch_at_login,
@@ -2980,6 +3560,145 @@ fn build_model_items(inventory: &Inventory, pending_delete: Option<&str>) -> Vec
             }
         })
         .collect()
+}
+
+fn rgba_to_image(width: u32, height: u32, data: &[u8]) -> Image {
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+    let bytes = buffer.make_mut_bytes();
+    let copy_len = bytes.len().min(data.len());
+    bytes[..copy_len].copy_from_slice(&data[..copy_len]);
+    Image::from_rgba8(buffer)
+}
+
+fn selection_logical_rect(display: &DisplayInfo, rect: PixelRect) -> LogicalRect {
+    let scale = f64::from(display.scale.max(0.5));
+    LogicalRect::new(
+        display.logical_bounds.x + f64::from(rect.x) / scale,
+        display.logical_bounds.y + f64::from(rect.y) / scale,
+        f64::from(rect.width) / scale,
+        f64::from(rect.height) / scale,
+    )
+}
+
+fn build_translate_items(
+    prepared: &PreparedTranslation,
+    geometry: &crate::translate::scene::TranslateGeometry,
+) -> Vec<TranslateItem> {
+    let factor = geometry.logical_per_pixel;
+    let origin_x = geometry.image_x as f32;
+    let convert = |rect: crate::translate::RectF| {
+        (
+            origin_x + rect.x * factor,
+            rect.y * factor,
+            rect.width * factor,
+            rect.height * factor,
+        )
+    };
+    let color = |rgba: [u8; 4]| Color::from_argb_u8(rgba[3], rgba[0], rgba[1], rgba[2]);
+    prepared
+        .items
+        .iter()
+        .map(|item| {
+            let (box_x, box_y, box_width, box_height) = convert(item.box_rect);
+            let (text_x, text_y, text_width, text_height) = convert(item.text_rect);
+            TranslateItem {
+                box_x,
+                box_y,
+                box_width,
+                box_height,
+                has_box: item.has_box,
+                background: color(item.background),
+                border: color(item.border),
+                text_x,
+                text_y,
+                text_width,
+                text_height,
+                text: item.text.clone().into(),
+                font_size: item.font_size * factor,
+                color: color(item.color),
+            }
+        })
+        .collect()
+}
+
+fn build_translate_model_items(
+    root: &std::path::Path,
+    pending_delete: Option<&str>,
+) -> (Vec<ModelItem>, bool, String) {
+    let mut all_ready = true;
+    let mut status_parts = Vec::new();
+    let items = translate_catalog::ALL
+        .iter()
+        .map(|pair| {
+            let path = translate_catalog::model_dir(root, *pair);
+            let installed = path.is_dir();
+            let installed_status = if installed {
+                ModelStatus::inspect_translate(&path)
+            } else {
+                ModelStatus::Missing("manifest.json not found".into())
+            };
+            all_ready &= installed_status.is_ready();
+            let short = match &installed_status {
+                ModelStatus::Ready { .. } => "已就绪",
+                ModelStatus::Missing(_) => "未安装",
+                ModelStatus::Incomplete(_) => "文件不完整",
+                ModelStatus::Corrupt(_) => "校验失败",
+            };
+            status_parts.push(format!("{} {short}", pair.code()));
+            let status = if installed {
+                installed_status.summary()
+            } else {
+                "未安装".to_string()
+            };
+            let title = match (pair.source, pair.target) {
+                (Language::En, Language::Zh) => "Opus-MT 英译中（en-zh）",
+                _ => "Opus-MT 中译英（zh-en）",
+            };
+            ModelItem {
+                tier: pair.code().into(),
+                title: title.into(),
+                status: status.into(),
+                path: path.display().to_string().into(),
+                installed,
+                active: false,
+                busy: false,
+                confirm_delete: pending_delete == Some(pair.code()),
+            }
+        })
+        .collect();
+    let summary = if all_ready {
+        let pairs = translate_catalog::ALL
+            .iter()
+            .map(|pair| pair.code())
+            .collect::<Vec<_>>()
+            .join("、");
+        format!("已就绪（{pairs}）")
+    } else {
+        status_parts.join(" · ")
+    };
+    (items, all_ready, summary)
+}
+
+fn parse_translate_config(config: &Config) -> Result<Language, String> {
+    if config.translate.backend != "local" {
+        return Err(format!(
+            "unsupported [translate] backend `{}`; only `local` is supported",
+            config.translate.backend
+        ));
+    }
+    if config.translate.source != "auto" {
+        return Err(format!(
+            "unsupported [translate] source `{}`; only `auto` is supported",
+            config.translate.source
+        ));
+    }
+    match config.translate.target.as_str() {
+        "zh" => Ok(Language::Zh),
+        "en" => Ok(Language::En),
+        other => Err(format!(
+            "unsupported [translate] target `{other}`; expected `zh` or `en`"
+        )),
+    }
 }
 
 fn dialog_position(bounds: LogicalRect, width: f32, height: f32) -> (f64, f64) {

@@ -1,6 +1,7 @@
 //! 确认选区后的 OCR 流水线。
 //!
 //! OCR 线程独占推理会话；主线程只提交冻结帧与选区，并按请求代号接收结果。
+//! 翻译模式额外返回 OCR 文本块几何与裁剪后的 RGBA 图像，供译画面板合成使用。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,9 +10,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::capture::{CaptureError, Frame, PixelRect};
+use crate::capture::{CaptureError, Frame, PixelRect, swizzle_view_bgra_to_rgba};
 use crate::model::{ModelError, store as model_store};
-use crate::ocr::{OcrEngine, OcrEngineOptions, OcrError, OcrOutput};
+use crate::ocr::{OcrEngine, OcrEngineOptions, OcrError, OcrOutput, TextBlock};
 
 pub fn default_model_dir() -> Result<PathBuf, ModelError> {
     model_store::active_dir_from_environment()
@@ -46,10 +47,22 @@ pub struct OcrTimings {
     pub total: Duration,
 }
 
+/// 翻译模式需要的选区几何与图像数据。
+#[derive(Clone, Debug)]
+pub struct OcrDetails {
+    /// 文本块坐标相对选区裁剪图左上角。
+    pub blocks: Vec<TextBlock>,
+    pub width: u32,
+    pub height: u32,
+    /// 紧凑 RGBA8 裁剪图。
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct OcrReady {
     pub generation: u64,
     pub outcome: Result<Option<OcrText>, PipelineError>,
+    pub details: Option<OcrDetails>,
     pub timings: OcrTimings,
 }
 
@@ -58,6 +71,7 @@ pub struct OcrJob {
     pub frame: Arc<Frame>,
     pub rect: PixelRect,
     pub cancel: Arc<AtomicBool>,
+    pub want_details: bool,
 }
 
 pub struct OcrWorker {
@@ -142,9 +156,10 @@ fn worker_loop(
             WorkerMessage::Job(job) => {
                 let started = Instant::now();
                 let result = process_job(&mut session, &model_dir, force_gpu, &job);
-                let (outcome, timings) = match result {
-                    Ok((outcome, model_load, ocr)) => (
+                let (outcome, details, timings) = match result {
+                    Ok((outcome, details, model_load, ocr)) => (
                         outcome,
+                        details,
                         OcrTimings {
                             model_load,
                             ocr,
@@ -153,6 +168,7 @@ fn worker_loop(
                     ),
                     Err((error, model_load, ocr)) => (
                         Err(error),
+                        None,
                         OcrTimings {
                             model_load,
                             ocr,
@@ -163,6 +179,7 @@ fn worker_loop(
                 on_result(OcrReady {
                     generation: job.generation,
                     outcome,
+                    details,
                     timings,
                 });
             }
@@ -178,9 +195,15 @@ fn worker_loop(
     }
 }
 
-type ProcessSuccess = (Result<Option<OcrText>, PipelineError>, Duration, Duration);
+type ProcessSuccess = (
+    Result<Option<OcrText>, PipelineError>,
+    Option<OcrDetails>,
+    Duration,
+    Duration,
+);
 type ProcessFailure = (PipelineError, Duration, Duration);
 
+#[allow(clippy::result_large_err)]
 fn process_job(
     session: &mut Option<Session>,
     model_dir: &Path,
@@ -196,11 +219,11 @@ fn process_job(
 
     if session.is_none() {
         let load_started = Instant::now();
-        let env = match ort::environment::init().with_name("snapflow").build() {
+        let env = match crate::runtime::shared_environment() {
             Ok(env) => env,
             Err(error) => {
                 return Err((
-                    PipelineError::Runtime(error.to_string()),
+                    PipelineError::Runtime(error),
                     load_started.elapsed(),
                     ocr_time,
                 ));
@@ -227,14 +250,46 @@ fn process_job(
     let started = Instant::now();
     let outcome = match job.frame.view(job.rect) {
         Ok(view) => match session.engine.run(view, &job.cancel) {
-            Ok(output) => Ok(assemble_text(&output)),
+            Ok(output) => {
+                let text = assemble_text(&output);
+                let details = if job.want_details && text.is_some() {
+                    match build_details(&view, &output, &job.rect) {
+                        Ok(details) => Some(details),
+                        Err(error) => {
+                            ocr_time = started.elapsed();
+                            return Err((error, model_load, ocr_time));
+                        }
+                    }
+                } else {
+                    None
+                };
+                Ok((text, details))
+            }
             Err(OcrError::Cancelled) => Err(PipelineError::Cancelled),
             Err(error) => Err(PipelineError::Ocr(error)),
         },
         Err(error) => Err(PipelineError::View(error)),
     };
     ocr_time = started.elapsed();
-    Ok((outcome, model_load, ocr_time))
+    match outcome {
+        Ok((text, details)) => Ok((Ok(text), details, model_load, ocr_time)),
+        Err(error) => Ok((Err(error), None, model_load, ocr_time)),
+    }
+}
+
+fn build_details(
+    view: &crate::image::ImageRef<'_>,
+    output: &OcrOutput,
+    rect: &PixelRect,
+) -> Result<OcrDetails, PipelineError> {
+    let mut rgba = vec![0u8; rect.width as usize * rect.height as usize * 4];
+    swizzle_view_bgra_to_rgba(*view, &mut rgba)?;
+    Ok(OcrDetails {
+        blocks: output.blocks.clone(),
+        width: rect.width,
+        height: rect.height,
+        rgba,
+    })
 }
 
 #[cfg(test)]
