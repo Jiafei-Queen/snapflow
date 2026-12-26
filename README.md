@@ -2,7 +2,7 @@
 
 SnapFlow 是桌面截图工具，在框选后提供本机 OCR 与翻译，并允许用 Lua 脚本调整处理流程。
 
-当前仓库已实现 OCR 子系统与 macOS 截屏后端（ScreenCaptureKit `SCScreenshotManager`，macOS 14+）；覆盖窗口与翻译尚未实现。
+当前仓库已实现 OCR 子系统、macOS 截屏后端（ScreenCaptureKit `SCScreenshotManager`，macOS 14+）以及 macOS 的冻结帧框选、OCR 到剪贴板闭环；翻译尚未实现。
 
 ## 快速开始
 
@@ -24,7 +24,12 @@ cargo run --release -- capture-frame --list
 
 # 6. 采集光标所在显示器并保存 PNG（macOS）
 cargo run --release -- capture-frame --output /tmp/snapflow-frame.png
+
+# 7. 框选屏幕文字并复制到剪贴板（macOS）
+cargo run --release -- capture
 ```
+
+`capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
 
 模型默认从 `models/pp-ocrv6-small/1.0.0/` 加载，也可以用 `--model` 或环境变量 `SNAPFLOW_MODEL_DIR` 指定。
 
@@ -34,12 +39,13 @@ macOS 首次采集需要屏幕录制权限，可显式发起申请：
 cargo run --release -- capture-frame --request-permission
 ```
 
-授权后重新运行采集命令，必要时重启终端或应用。从终端运行时，权限归属于宿主终端；打包为 `.app` 后归属于 SnapFlow 自身。
+授权后重新运行采集命令，必要时重启终端或应用。从终端运行时，权限归属于宿主终端；打包为 `.app` 后归属于 SnapFlow 自身。macOS 15+ 在使用 ScreenCaptureKit 直接采集时仍可能显示系统确认或周期性重新确认，无法由应用侧关闭。
 
 ## 文档
 
 - [架构设计](docs/architecture.md)
 - [OCR 设计](docs/ocr/design.md)
+- [界面设计](docs/ui/design.md)
 
 ## 测试
 

@@ -139,7 +139,7 @@ struct Frame {
 
 平台实现：
 
-- **macOS（最低 14.0，首先实现）**：使用 ScreenCaptureKit 的 `SCScreenshotManager` 按需取单帧（`objc2` 绑定，不实现 `SCStream` 兜底）。CoreGraphics 枚举显示器并判断光标所在显示器。启动时用 `CGPreflightScreenCaptureAccess` 检查权限；首次申请前在 UI 中说明原因，再调用 `CGRequestScreenCaptureAccess`，授权后可能需重启应用，被拒时给出系统设置入口。
+- **macOS（最低 14.0，首先实现）**：使用 ScreenCaptureKit 的 `SCScreenshotManager` 按需取单帧（`objc2` 绑定，不实现 `SCStream` 兜底）。CoreGraphics 枚举显示器并判断光标所在显示器。启动时用 `CGPreflightScreenCaptureAccess` 检查权限；首次申请前在 UI 中说明原因，再调用 `CGRequestScreenCaptureAccess`，授权后可能需重启应用，被拒时给出系统设置入口。macOS 15+ 对直接使用 ScreenCaptureKit 而不经过系统选择器的应用还会显示一次系统确认并周期性重新确认；该提示无法通过 `CGPreflightScreenCaptureAccess` 预知或从应用侧关闭。未打包的 CLI 从终端运行时，TCC 身份属于宿主终端，提示也显示终端名称；正式分发需使用带自身 bundle ID 的 `.app`。
 - **Linux Wayland（KWin 优先）**：不使用门户选择器。通过 `org.kde.kwin.Scripting` 加载一次性 KWin 脚本，读取 `workspace.cursorPos`、`workspace.screenAt(pos)` 与 `workspace.screens` 的 `name` / `geometry` / `devicePixelRatio`，用 `callDBus` 回调本进程导出的对象返回结果，然后卸载脚本；脚本加载设超时并清理临时文件。随后调用 `org.kde.KWin.ScreenShot2.CaptureScreen(output_name, options, pipe)` 抓取该输出，选项含 `include-cursor: false`、`native-resolution: true`；从管道并发读取原始像素，按返回的 QImage 格式转换为 BGRA8。桌面包的 `.desktop` 必须声明 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`；接口被拒或不可用时报告可操作错误，不回退门户选择器。其他 Wayland 合成器后续单独评估（届时走 ScreenCast 门户 + PipeWire，并持久化单次有效的 `restore_token`）。
 - **Linux X11**：XShm 抓取目标显示器矩形，XRandR 枚举输出，`QueryPointer` 判断光标所在显示器；XShm 不可用时退回 `XGetImage`。采集线程使用独立的 X 连接，不跨线程共享。
 - **Windows**：Windows.Graphics.Capture 抓取显示器，D3D11 staging texture 回读；Win32 查询光标所在显示器，声明 per-monitor DPI aware V2；HDR 屏上 WGC 可能返回 FP16，MVP 只请求 SDR BGRA8，否则报不支持的格式。
@@ -163,7 +163,7 @@ Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口�
 
 - 支持拖拽、键盘微调、像素尺寸提示、Esc 取消、Enter 确认；确认后立即隐藏覆盖窗口，再从冻结帧取子视图交给 pipeline。覆盖窗口显示期间再次触发时，关闭旧窗口、递增请求代号并重新采集。
 - 渲染后端使用 Slint 默认的 winit 后端与 GPU 渲染器（FemtoVG 或 Skia），软件渲染只作为 Wayland layer-shell 外壳的备选路径评估。
-- macOS：用 `raw-window-handle-06` 取得 `NSWindow`，把窗口层级提到菜单栏/Dock 之上，设置 `canJoinAllSpaces` 与 `fullScreenAuxiliary`，激活应用并取得键盘焦点；不要进入系统全屏 Space（会触发切屏动画）。
+- macOS：通过 Slint 的 winit 事件循环 builder 在启动时固定 `Accessory` 策略、禁止自动激活，避免 winit 把未打包进程改回 `Regular` 并抢占前台。`raw-window-handle-06` 取得 `NSWindow` 前，由首次呈现入口拦截 winit 的 `makeKeyAndOrderFront:`，在窗口真正上屏前完成无边框、层级、`canJoinAllSpaces`、`fullScreenAuxiliary` 与目标显示器 frame 配置，再交给 AppKit 显示；不要等 `show()` 后再改属性，否则从其他全屏空间触发会先播放切屏动画。覆盖窗口显示时隐藏系统光标并绘制自绘十字光标（指针位置由 Slint 指针事件更新），隐藏时恢复系统光标。权限卡保持浮动层级但支持拖动（顶部拖动区 + 原生窗口拖动）；HUD 使用 `orderFrontRegardless`、穿透点击、跨所有应用与全屏空间，不激活应用。失焦取消只在窗口真正成为过 key window 后生效，避免呈现阶段的激活过渡被误判为用户切换应用。
 - Windows：声明 per-monitor DPI aware，窗口创建后设置置顶，并隐藏在任务栏/Alt-Tab 中；无边框窗口按 `DisplayInfo.logical_bounds` 定位。
 - Linux Wayland（KWin）：winit/Slint 后端不支持 layer-shell。先验证无边框全屏 toplevel 在 KWin 多显示器下能稳定落在目标输出并取得焦点；若不可靠，则用 `smithay-client-toolkit` 创建 `zwlr_layer_shell_v1` 的 `overlay` 层表面，锚定目标输出并设键盘交互 `exclusive`，渲染侧评估用 Slint 软件渲染器把同一份视图/`ViewModel` 画进 `wl_shm` 缓冲。控制器与 `ViewModel` 与平台无关，只有窗口/渲染适配不同。其他合成器后续再评估。
 - Linux X11：无边框置顶窗口按显示器逻辑边界排布；必要时使用 override-redirect（Slint/winit 未必暴露，作为已知风险在 X11 阶段验证）。
@@ -478,6 +478,18 @@ timeout_ms = 20000
 | 端到端（本地翻译） | OCR 与翻译部分 250–500ms；按需采集延迟另计，实测后更新 |
 | 端到端（远程翻译） | 另计网络往返，通常 300–1500ms |
 
+macOS 实测基线（macOS 26.6.2，Apple Silicon，单显示器 1728×1117 逻辑 / 3456×2234 物理，release 构建，冷启动）：
+
+| 指标 | 实测 |
+|------|------|
+| 进程启动 → 首帧呈现 | 约 312–317ms |
+| 触发 → 采集就绪 | 约 92–95ms（采集约 88–90ms，BGRA→RGBA 约 4ms） |
+| 触发 → 覆盖窗口首帧 | 约 223–229ms |
+| 确认 → OCR 完成（首次含模型加载） | 约 1.1s（模型加载约 0.68s，推理约 0.4s；随选区与模型冷热波动） |
+| 确认 → 剪贴板 | 约 1.1s（模型已加载后随推理耗时变化） |
+
+HUD 停留时间：成功约 1.6s，未识别到文字约 2.4s，错误约 4s。`SNAPFLOW_DIAG=1` 会在 stderr 输出上述分段耗时。
+
 按需采集的冷启动延迟受平台、合成器、权限流程和 KWin 脚本往返影响很大；只有各平台实测显示热键→覆盖窗口的延迟不可接受时，才评估在采集层内部预热设备或采集流，并单独权衡系统录制指示器与自身窗口排除问题。
 
 OCR 目标为总计 120ms，最低要求为 500ms，均只统计 OCR 本身。按 PP-OCRv6 small 在 M4 Max 上预热后的实测，180×900 到 1200×700 的样例总计 70–232ms，全部满足 500ms 的最低要求；1.18MP 以上的检测输入尚未达到 120ms 目标，瓶颈是模型前向计算。检测不再单独沿用 90ms 的旧目标。是否降低长边上限、切 tiny 或 int8，待更多真实截图评估。
@@ -515,15 +527,16 @@ macOS 的 Retina 屏幕与 Windows 的高 DPI 会让实际像素量翻倍，预�
 10. 模型随安装包附带还是首次下载，需要结合三平台发布方式统一决定。
 11. OCR 目标为总计 120ms、最低要求为 500ms。M4 Max 实测总计 70–232ms，全部满足最低要求；1.18MP 以上的检测输入尚未达到 120ms 目标，需要根据真实截图集决定是否降低长边上限、换 tiny 档或做 int8 量化。
 12. KWin 专属路径依赖脚本 API（`workspace.cursorPos`、`workspace.screenAt`、`workspace.screens`）与 `ScreenShot2.CaptureScreen` 的权限配置和输出名映射。脚本一次性加载/回调会引入额外延迟，接口被拒时没有门户选择器兜底，只能给出可操作错误；脚本超时、临时文件清理与 KWin 版本差异需要覆盖测试。
-13. 按需冷快照延迟尚无实测数据；若 macOS 或 KWin 的首帧延迟影响体验，是否引入采集流预热需结合系统录制指示器与自身窗口排除重新评估。
-14. Slint 显示缓冲只有 RGBA，冻结帧显示需要一份 BGRA→RGBA 拷贝；高分屏下两份全屏帧带来数千万字节的临时内存与一次内存带宽开销，转换耗时需实测。
+13. 按需冷快照延迟已有 macOS 实测基线（见第 13 节）；KWin 的首帧延迟仍待实测，若影响体验，是否引入采集流预热需结合系统录制指示器与自身窗口排除重新评估。
+14. Slint 显示缓冲只有 RGBA，冻结帧显示需要一份 BGRA→RGBA 拷贝；高分屏下两份全屏帧带来数千万字节的临时内存与一次内存带宽开销，转换耗时应按平台标记在基准中。
+15. macOS 15+ 的 ScreenCaptureKit“绕过系统窗口选择器”确认提示不能从应用侧关闭；保留直接采集就必须接受该系统提示，正式分发依赖 `.app` 身份让提示正确归属于 SnapFlow。
 
 ## 15. 实施阶段
 
 当前 OCR 子系统已完成（见 `docs/ocr/design.md`）。后续按下列顺序推进截屏与覆盖窗口：
 
 1. 契约与骨架：`capture` 的 `Frame` / `DisplayInfo` / `CaptureBackend`、`Frame::view`、采集线程与请求代号；`overlay` 纯 Rust 状态机与单测、`FakeCapture`、CLI 触发路径与剪贴板输出。
-2. macOS 闭环：ScreenCaptureKit `SCScreenshotManager` 按需采集光标所在显示器，权限检查与提示；冻结帧覆盖窗口（Slint 视图 + `raw-window-handle-06` 调整 `NSWindow`）；走通“触发 → 采集 → 框选 → OCR → 文本进剪贴板”，记录延迟基线。
+2. macOS 闭环（已完成基础版本）：ScreenCaptureKit `SCScreenshotManager` 按需采集光标所在显示器，权限检查与提示；冻结帧覆盖窗口（Slint 视图 + `raw-window-handle-06` 调整 `NSWindow`）；走通“触发 → 采集 → 框选 → OCR → 文本进剪贴板”，记录延迟基线。多显示器/分数缩放验收与正式 `.app` 分发留到打包阶段。
 3. KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen` 采集，`.desktop` 权限声明；覆盖窗口先试无边框全屏 toplevel，不可靠则做 layer-shell 外壳；接入快捷键，走通端到端闭环。其他 Wayland 合成器放到可用性阶段之后评估。
 4. Linux X11：XShm + XRandR 按显示器采集与光标所在显示器判断，置顶覆盖窗口，接入快捷键并走通端到端。
 5. Windows：Windows.Graphics.Capture 按显示器采集与 D3D11 回读、per-monitor DPI、置顶覆盖窗口与排除自身窗口，接入快捷键并走通端到端。
