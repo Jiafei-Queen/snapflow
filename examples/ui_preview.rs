@@ -13,7 +13,9 @@ use snapflow::app::permission::{self, PENDING_NOTE, PermissionAction, Permission
 use snapflow::app::status;
 use snapflow::overlay::state::{OverlayInput, OverlayState};
 use snapflow::platform::geometry::PixelPoint;
-use snapflow::ui::{Overlay, PermissionDialog, StatusHud, StatusKind, UiRect};
+use snapflow::ui::{
+    ConsoleWindow, Overlay, PermissionDialog, StatusHud, StatusKind, UiRect,
+};
 
 enum PreviewCase {
     Permission {
@@ -32,6 +34,10 @@ enum PreviewCase {
         cursor: (f32, f32),
         file: &'static str,
     },
+    Console {
+        setup: fn(&ConsoleWindow),
+        file: &'static str,
+    },
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -44,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let permission = PermissionDialog::new()?;
     let hud = StatusHud::new()?;
     let overlay = Overlay::new()?;
+    let console = ConsoleWindow::new()?;
 
     let (width, height) = (1280u32, 800u32);
     overlay.set_frame(slint::Image::from_rgba8(synthetic_screen(width, height)));
@@ -97,6 +104,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cursor: (700.0, 0.0),
             file: "overlay-top-flip.png",
         },
+        PreviewCase::Console {
+            setup: console_overview,
+            file: "console-overview.png",
+        },
+        PreviewCase::Console {
+            setup: console_settings,
+            file: "console-settings.png",
+        },
+        PreviewCase::Console {
+            setup: console_diagnostics,
+            file: "console-diagnostics.png",
+        },
+        PreviewCase::Console {
+            setup: console_onboarding_permission,
+            file: "console-onboarding-permission.png",
+        },
     ]);
 
     // (case_index, phase)：phase 0 展示窗口，phase 1 等待数帧后截图并隐藏。
@@ -117,6 +140,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let _ = permission.hide();
                 let _ = hud.hide();
                 let _ = overlay.hide();
+                let _ = console.hide();
                 show_case(
                     &cases[index],
                     width,
@@ -124,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &permission,
                     &hud,
                     &overlay,
+                    &console,
                 );
                 *cursor.borrow_mut() = (index, 1);
             } else {
@@ -141,6 +166,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     PreviewCase::Overlay { file, .. } => {
                         let shot = overlay.window().take_snapshot();
                         let _ = overlay.hide();
+                        (*file, shot)
+                    }
+                    PreviewCase::Console { file, .. } => {
+                        let shot = console.window().take_snapshot();
+                        let _ = console.hide();
                         (*file, shot)
                     }
                 };
@@ -183,6 +213,7 @@ fn show_case(
     permission: &PermissionDialog,
     hud: &StatusHud,
     overlay: &Overlay,
+    console: &ConsoleWindow,
 ) {
     match case {
         PreviewCase::Permission {
@@ -265,7 +296,72 @@ fn show_case(
                 .set_position(LogicalPosition::new(0.0, 0.0));
             let _ = overlay.show();
         }
+        PreviewCase::Console { setup, .. } => {
+            setup(console);
+            console.window().set_size(LogicalSize::new(920.0, 620.0));
+            console
+                .window()
+                .set_position(LogicalPosition::new(20.0, 20.0));
+            let _ = console.show();
+        }
     }
+}
+
+fn set_console_base(console: &ConsoleWindow) {
+    console.set_permission_granted(true);
+    console.set_permission_status("已授权，可正常截取屏幕".into());
+    console.set_model_status("已就绪（PP-OCRv6 small 1.0.0）".into());
+    console.set_model_path("models/pp-ocrv6-small/1.0.0".into());
+    console.set_hotkey_clipboard_text("<M-S-s>".into());
+    console.set_hotkey_translate_text("<M-S-t>".into());
+    console.set_last_result_text("上次结果：已复制 12 行文字 · 确认到剪贴板约 1.1s".into());
+    console.set_diagnostics_text(
+        "SnapFlow 0.1.0\n系统：macOS 14.5 aarch64\n配置：~/.config/snapflow/config.toml（已加载）\n屏幕录制权限：已授权\n模型目录：models/pp-ocrv6-small/1.0.0\n模型状态：已就绪（PP-OCRv6 small 1.0.0）\n热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）\n登录时启动：关闭"
+            .into(),
+    );
+}
+
+fn console_overview(console: &ConsoleWindow) {
+    set_console_base(console);
+    console.set_page(0);
+    console.set_onboarding_active(false);
+    console.set_permission_dot(slint::Color::from_rgb_u8(61, 122, 94));
+    console.set_model_dot(slint::Color::from_rgb_u8(61, 122, 94));
+    console.set_permission_granted(false);
+    console.set_permission_status("未授权：点击「申请权限」或到系统设置允许".into());
+    console.set_permission_dot(slint::Color::from_rgb_u8(181, 67, 74));
+    console.set_model_status("未安装：找不到 manifest.json".into());
+    console.set_model_dot(slint::Color::from_rgb_u8(181, 67, 74));
+}
+
+fn console_settings(console: &ConsoleWindow) {
+    set_console_base(console);
+    console.set_page(1);
+    console.set_onboarding_active(false);
+    console.set_open_console_on_launch(true);
+    console.set_launch_at_login(false);
+    console.set_hotkey_capturing(0);
+    console.set_has_hotkey_message(false);
+}
+
+fn console_diagnostics(console: &ConsoleWindow) {
+    set_console_base(console);
+    console.set_page(2);
+    console.set_onboarding_active(false);
+}
+
+fn console_onboarding_permission(console: &ConsoleWindow) {
+    set_console_base(console);
+    console.set_onboarding_active(true);
+    console.set_onboarding_step(2);
+    console.set_onboarding_title("允许 SnapFlow 截取屏幕".into());
+    console.set_onboarding_body(
+        "框选文字前需要先截取当前屏幕。只有在你触发截图后，SnapFlow 才会采集光标所在显示器的一帧，并在本机完成文字识别；截图内容不会上传。\n\n当前状态：未授权。点击「申请权限」会打开系统权限提示；如果没有看到提示，可以打开系统设置手动允许。"
+            .into(),
+    );
+    console.set_onboarding_primary_label("申请权限".into());
+    console.set_onboarding_secondary_label("打开系统设置".into());
+    console.set_onboarding_has_secondary(true);
 }
 
 fn to_ui_rect(rect: snapflow::overlay::VisualRect) -> UiRect {

@@ -1,0 +1,1145 @@
+import { Theme } from "theme.slint";
+import { ActionButton } from "components/action-button.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 40px;
+    background: root.selected ? Theme.primary : (touch.has-hover ? Theme.bg : Theme.clear);
+
+    Text {
+        x: 16px;
+        y: 0;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.label;
+        color: root.selected ? Theme.bg : Theme.text;
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        font-weight: root.selected ? 600 : 400;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component ToggleRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> checked;
+    callback toggled();
+
+    height: 58px;
+    background: Theme.clear;
+
+    VerticalLayout {
+        x: 16px;
+        y: 9px;
+        width: parent.width - 16px - 64px;
+        height: parent.height - 18px;
+        spacing: 2px;
+
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        Text {
+            text: root.description;
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 400;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 16px - 18px;
+        y: (parent.height - 18px) / 2;
+        width: 18px;
+        height: 18px;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: root.checked ? Theme.primary : Theme.accent;
+
+        if root.checked : Rectangle {
+            x: 3px;
+            y: 3px;
+            width: 10px;
+            height: 10px;
+            background: Theme.primary;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.toggled();
+        }
+    }
+}
+
+component StatusDot inherits Rectangle {
+    in property <color> dot-color;
+    width: 8px;
+    height: 8px;
+    border-radius: 0px;
+    background: root.dot-color;
+}
+
+export component ConsoleWindow inherits Window {
+    in property <int> page: 0;
+
+    in property <bool> onboarding-active;
+    in property <int> onboarding-step: 1;
+    in property <string> onboarding-title;
+    in property <string> onboarding-body;
+    in property <string> onboarding-primary-label;
+    in property <string> onboarding-secondary-label;
+    in property <bool> onboarding-has-secondary;
+
+    in property <bool> hotkeys-paused;
+    in property <color> permission-dot;
+    in property <string> permission-status;
+    in property <bool> permission-granted;
+    in property <color> model-dot;
+    in property <string> model-status;
+    in property <string> model-path;
+    in property <string> last-result-text;
+
+    in property <string> hotkey-clipboard-text;
+    in property <string> hotkey-translate-text;
+    in property <int> hotkey-capturing: 0;
+    in property <string> hotkey-message;
+    in property <bool> has-hotkey-message;
+
+    in property <bool> open-console-on-launch;
+    in property <bool> launch-at-login;
+
+    in property <string> diagnostics-text;
+
+    in property <string> toast-text;
+    in property <bool> has-toast;
+
+    callback drag-window();
+    callback close-clicked();
+    callback quit-clicked();
+    callback navigate(page: int);
+
+    callback onboarding-primary();
+    callback onboarding-secondary();
+    callback onboarding-skip();
+
+    callback capture-clipboard();
+    callback capture-translate();
+    callback toggle-pause();
+    callback permission-request();
+    callback permission-settings();
+    callback permission-recheck();
+    callback open-model-folder();
+    callback toggle-open-console();
+    callback toggle-launch-at-login();
+    callback edit-hotkey(action: int);
+    callback cancel-hotkey-edit();
+    callback hotkey-key(token: string, alt: bool, ctrl: bool, shift: bool, meta: bool);
+    callback reset-hotkeys();
+    callback refresh-checks();
+    callback copy-diagnostics();
+    callback open-config-folder();
+    callback replay-onboarding();
+
+    public function grab-focus() {
+        key-focus.focus();
+    }
+
+    function key-token(text: string) -> string {
+        if (text == Key.Space) { return "Space"; }
+        if (text == Key.Return) { return "Enter"; }
+        if (text == Key.Tab) { return "Tab"; }
+        if (text == Key.Backspace) { return "Backspace"; }
+        if (text == Key.Delete) { return "Delete"; }
+        if (text == Key.Insert) { return "Insert"; }
+        if (text == Key.Home) { return "Home"; }
+        if (text == Key.End) { return "End"; }
+        if (text == Key.PageUp) { return "PageUp"; }
+        if (text == Key.PageDown) { return "PageDown"; }
+        if (text == Key.UpArrow) { return "Up"; }
+        if (text == Key.DownArrow) { return "Down"; }
+        if (text == Key.LeftArrow) { return "Left"; }
+        if (text == Key.RightArrow) { return "Right"; }
+        if (text == Key.F1) { return "F1"; }
+        if (text == Key.F2) { return "F2"; }
+        if (text == Key.F3) { return "F3"; }
+        if (text == Key.F4) { return "F4"; }
+        if (text == Key.F5) { return "F5"; }
+        if (text == Key.F6) { return "F6"; }
+        if (text == Key.F7) { return "F7"; }
+        if (text == Key.F8) { return "F8"; }
+        if (text == Key.F9) { return "F9"; }
+        if (text == Key.F10) { return "F10"; }
+        if (text == Key.F11) { return "F11"; }
+        if (text == Key.F12) { return "F12"; }
+        return text;
+    }
+
+    title: "SnapFlow";
+    no-frame: true;
+    width: 920px;
+    height: 620px;
+    background: Theme.bg;
+    forward-focus: key-focus;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.line;
+
+        // 顶栏
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 40px;
+            background: Theme.bg;
+
+            Rectangle {
+                x: 20px;
+                y: 15px;
+                width: 10px;
+                height: 10px;
+                background: Theme.primary;
+            }
+
+            Text {
+                x: 38px;
+                y: 0;
+                height: 40px;
+                text: "SnapFlow";
+                color: Theme.text;
+                font-family: Theme.font-ui;
+                font-size: 15px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            Text {
+                x: 122px;
+                y: 0;
+                height: 40px;
+                text: "控制台";
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 400;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                x: parent.width - 72px;
+                y: 0;
+                width: 72px;
+                height: 40px;
+                background: close-touch.has-hover ? Theme.primary : Theme.clear;
+
+                Text {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    text: "关闭";
+                    color: close-touch.has-hover ? Theme.bg : Theme.primary;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            close-touch := TouchArea {
+                x: parent.width - 72px;
+                y: 0;
+                width: 72px;
+                height: 40px;
+                mouse-cursor: pointer;
+
+                clicked => {
+                    root.close-clicked();
+                }
+            }
+
+            drag-touch := TouchArea {
+                x: 0;
+                y: 0;
+                width: parent.width - 72px;
+                height: 40px;
+                mouse-cursor: move;
+
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        root.drag-window();
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            y: 40px;
+            x: 0;
+            width: parent.width;
+            height: 1px;
+            background: Theme.line;
+        }
+
+        // 侧边栏
+        Rectangle {
+            x: 0;
+            y: 41px;
+            width: 196px;
+            height: parent.height - 41px;
+            background: Theme.surface;
+
+            Rectangle {
+                x: 195px;
+                y: 0;
+                width: 1px;
+                height: parent.height;
+                background: Theme.line;
+            }
+
+            VerticalLayout {
+                x: 0;
+                y: 14px;
+                width: 195px;
+                height: parent.height - 28px;
+                spacing: 2px;
+
+                NavItem {
+                    label: "概览";
+                    selected: !root.onboarding-active && root.page == 0;
+                    clicked => { root.navigate(0); }
+                }
+
+                NavItem {
+                    label: "设置";
+                    selected: !root.onboarding-active && root.page == 1;
+                    clicked => { root.navigate(1); }
+                }
+
+                NavItem {
+                    label: "诊断";
+                    selected: !root.onboarding-active && root.page == 2;
+                    clicked => { root.navigate(2); }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.clear;
+                }
+
+                Text {
+                    x: 16px;
+                    text: "版本 0.1.0";
+                    color: Theme.primary;
+                    font-family: Theme.font-ui;
+                    font-size: 11px;
+                    font-weight: 400;
+                }
+
+                quit-touch := TouchArea {
+                    height: 34px;
+                    width: parent.width;
+                    mouse-cursor: pointer;
+
+                    Text {
+                        x: 16px;
+                        y: 0;
+                        width: parent.width - 32px;
+                        height: parent.height;
+                        text: "退出 SnapFlow";
+                        color: quit-touch.has-hover ? Theme.danger : Theme.primary;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    clicked => { root.quit-clicked(); }
+                }
+            }
+        }
+
+        // 主内容区
+        Rectangle {
+            x: 196px;
+            y: 41px;
+            width: parent.width - 196px;
+            height: parent.height - 41px;
+            background: Theme.bg;
+
+            // 首次引导
+            if root.onboarding-active : Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                background: Theme.bg;
+
+                Rectangle {
+                    x: 36px;
+                    y: 30px;
+                    width: parent.width - 72px;
+                    height: 32px;
+
+                    Text {
+                        x: 0;
+                        y: 0;
+                        height: 32px;
+                        text: "第 " + root.onboarding-step + " 步 / 共 6 步";
+                        color: Theme.primary;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    skip-touch := TouchArea {
+                        x: parent.width - 72px;
+                        y: 0;
+                        width: 72px;
+                        height: 32px;
+                        mouse-cursor: pointer;
+
+                        Text {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            text: "跳过引导";
+                            color: skip-touch.has-hover ? Theme.text : Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 400;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+
+                        clicked => { root.onboarding-skip(); }
+                    }
+                }
+
+                // 进度方块
+                HorizontalLayout {
+                    x: 36px;
+                    y: 72px;
+                    width: parent.width - 72px;
+                    height: 6px;
+                    spacing: 6px;
+
+                    for step in 6 : Rectangle {
+                        horizontal-stretch: 1;
+                        height: 6px;
+                        background: step < root.onboarding-step ? Theme.primary : Theme.accent;
+                    }
+                }
+
+                VerticalLayout {
+                    x: 36px;
+                    y: 108px;
+                    width: parent.width - 72px;
+                    height: parent.height - 108px - 88px;
+                    spacing: 16px;
+
+                    Text {
+                        text: root.onboarding-title;
+                        color: Theme.text;
+                        font-family: Theme.font-ui;
+                        font-size: 22px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: root.onboarding-body;
+                        color: Theme.text;
+                        font-family: Theme.font-ui;
+                        font-size: 13px;
+                        font-weight: 400;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.clear;
+                    }
+                }
+
+                HorizontalLayout {
+                    x: 36px;
+                    y: parent.height - 72px;
+                    width: parent.width - 72px;
+                    height: 32px;
+                    alignment: end;
+                    spacing: 8px;
+
+                    if root.onboarding-has-secondary : ActionButton {
+                        label: root.onboarding-secondary-label;
+                        clicked => { root.onboarding-secondary(); }
+                    }
+
+                    ActionButton {
+                        label: root.onboarding-primary-label;
+                        primary: true;
+                        clicked => { root.onboarding-primary(); }
+                    }
+                }
+            }
+
+            // 概览
+            if !root.onboarding-active && root.page == 0 : Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                background: Theme.bg;
+
+                VerticalLayout {
+                    x: 28px;
+                    y: 22px;
+                    width: parent.width - 56px;
+                    height: parent.height - 44px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: "概览";
+                        color: Theme.text;
+                        font-family: Theme.font-ui;
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+
+                    // 快捷操作
+                    Rectangle {
+                        height: 76px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        HorizontalLayout {
+                            x: 16px;
+                            y: 22px;
+                            width: parent.width - 32px;
+                            height: 32px;
+                            spacing: 8px;
+                            alignment: start;
+
+                            ActionButton {
+                                label: "OCR 到剪贴板";
+                                primary: true;
+                                clicked => { root.capture-clipboard(); }
+                            }
+
+                            ActionButton {
+                                label: "OCR 到翻译";
+                                clicked => { root.capture-translate(); }
+                            }
+
+                            ActionButton {
+                                label: root.hotkeys-paused ? "恢复热键" : "暂停热键";
+                                clicked => { root.toggle-pause(); }
+                            }
+                        }
+                    }
+
+                    // 检查清单
+                    Rectangle {
+                        height: 138px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        VerticalLayout {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: 0px;
+
+                            HorizontalLayout {
+                                height: 68px;
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+
+                                StatusDot {
+                                    dot-color: root.permission-dot;
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "屏幕录制权限";
+                                        color: Theme.text;
+                                        font-family: Theme.font-ui;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.permission-status;
+                                        color: Theme.primary;
+                                        font-family: Theme.font-ui;
+                                        font-size: 12px;
+                                        font-weight: 400;
+                                        wrap: no-wrap;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                if !root.permission-granted : ActionButton {
+                                    label: "申请权限";
+                                    primary: true;
+                                    clicked => { root.permission-request(); }
+                                }
+                                if !root.permission-granted : ActionButton {
+                                    label: "系统设置";
+                                    clicked => { root.permission-settings(); }
+                                }
+                                ActionButton {
+                                    label: "重新检查";
+                                    clicked => { root.permission-recheck(); }
+                                }
+                            }
+
+                            Rectangle {
+                                x: 16px;
+                                width: parent.width - 32px;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+
+                            HorizontalLayout {
+                                height: 68px;
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+
+                                StatusDot {
+                                    dot-color: root.model-dot;
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "OCR 模型";
+                                        color: Theme.text;
+                                        font-family: Theme.font-ui;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.model-status;
+                                        color: Theme.primary;
+                                        font-family: Theme.font-ui;
+                                        font-size: 12px;
+                                        font-weight: 400;
+                                        wrap: no-wrap;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                ActionButton {
+                                    label: "模型文件夹";
+                                    clicked => { root.open-model-folder(); }
+                                }
+
+                                ActionButton {
+                                    label: "重新检查";
+                                    clicked => { root.refresh-checks(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 热键与最近结果
+                    Rectangle {
+                        height: 150px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            height: parent.height - 24px;
+                            spacing: 9px;
+
+                            HorizontalLayout {
+                                height: 24px;
+                                alignment: start;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "OCR 到剪贴板";
+                                    color: Theme.text;
+                                    font-family: Theme.font-ui;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    height: 22px;
+                                    min-width: max(64px, chord-clipboard.preferred-width + 16px);
+                                    background: Theme.bg;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+
+                                    chord-clipboard := Text {
+                                        text: root.hotkey-clipboard-text;
+                                        color: Theme.text;
+                                        font-family: Theme.font-readout;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 24px;
+                                alignment: start;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "OCR 到翻译窗口";
+                                    color: Theme.text;
+                                    font-family: Theme.font-ui;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    height: 22px;
+                                    min-width: max(64px, chord-translate.preferred-width + 16px);
+                                    background: Theme.bg;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+
+                                    chord-translate := Text {
+                                        text: root.hotkey-translate-text;
+                                        color: Theme.text;
+                                        font-family: Theme.font-readout;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.line;
+                            }
+
+                            Text {
+                                text: root.last-result-text;
+                                color: Theme.primary;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 400;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 设置
+            if !root.onboarding-active && root.page == 1 : Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                background: Theme.bg;
+
+                VerticalLayout {
+                    x: 28px;
+                    y: 22px;
+                    width: parent.width - 56px;
+                    height: parent.height - 44px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: "设置";
+                        color: Theme.text;
+                        font-family: Theme.font-ui;
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+
+                    Text {
+                        text: "通用";
+                        color: Theme.primary;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+
+                    Rectangle {
+                        height: 118px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        VerticalLayout {
+                            x: 0;
+                            y: 0;
+                            width: parent.width;
+                            height: parent.height;
+                            spacing: 0px;
+
+                            ToggleRow {
+                                title: "启动时打开控制台";
+                                description: "关闭后启动只驻留菜单栏图标，仍可随时打开控制台";
+                                checked: root.open-console-on-launch;
+                                toggled => { root.toggle-open-console(); }
+                            }
+
+                            Rectangle {
+                                x: 16px;
+                                width: parent.width - 32px;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+
+                            ToggleRow {
+                                title: "登录时启动";
+                                description: "登录后在后台运行，只显示菜单栏图标";
+                                checked: root.launch-at-login;
+                                toggled => { root.toggle-launch-at-login(); }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "热键";
+                        color: Theme.primary;
+                        font-family: Theme.font-ui;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+
+                    Rectangle {
+                        height: 190px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: root.hotkey-capturing != 0 ? Theme.primary : Theme.accent;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            height: parent.height - 24px;
+                            spacing: 10px;
+
+                            HorizontalLayout {
+                                height: 38px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: "OCR 到剪贴板";
+                                        color: Theme.text;
+                                        font-family: Theme.font-ui;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "框选后识别文字并写入剪贴板";
+                                        color: Theme.primary;
+                                        font-family: Theme.font-ui;
+                                        font-size: 12px;
+                                        font-weight: 400;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 28px;
+                                    min-width: max(88px, chord-setting-clipboard.preferred-width + 18px);
+                                    background: Theme.bg;
+                                    border-width: 1px;
+                                    border-color: root.hotkey-capturing == 1 ? Theme.primary : Theme.accent;
+
+                                    chord-setting-clipboard := Text {
+                                        text: root.hotkey-capturing == 1 ? "按下新键…" : root.hotkey-clipboard-text;
+                                        color: Theme.text;
+                                        font-family: root.hotkey-capturing == 1 ? Theme.font-ui : Theme.font-readout;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                ActionButton {
+                                    label: root.hotkey-capturing == 1 ? "取消" : "修改";
+                                    clicked => {
+                                        if (root.hotkey-capturing == 1) {
+                                            root.cancel-hotkey-edit();
+                                        } else {
+                                            root.edit-hotkey(1);
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.line;
+                            }
+
+                            HorizontalLayout {
+                                height: 38px;
+                                spacing: 10px;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: "OCR 到翻译窗口";
+                                        color: Theme.text;
+                                        font-family: Theme.font-ui;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "框选后在翻译窗口中查看原文和译文";
+                                        color: Theme.primary;
+                                        font-family: Theme.font-ui;
+                                        font-size: 12px;
+                                        font-weight: 400;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 28px;
+                                    min-width: max(88px, chord-setting-translate.preferred-width + 18px);
+                                    background: Theme.bg;
+                                    border-width: 1px;
+                                    border-color: root.hotkey-capturing == 2 ? Theme.primary : Theme.accent;
+
+                                    chord-setting-translate := Text {
+                                        text: root.hotkey-capturing == 2 ? "按下新键…" : root.hotkey-translate-text;
+                                        color: Theme.text;
+                                        font-family: root.hotkey-capturing == 2 ? Theme.font-ui : Theme.font-readout;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                ActionButton {
+                                    label: root.hotkey-capturing == 2 ? "取消" : "修改";
+                                    clicked => {
+                                        if (root.hotkey-capturing == 2) {
+                                            root.cancel-hotkey-edit();
+                                        } else {
+                                            root.edit-hotkey(2);
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: root.has-hotkey-message
+                                    ? root.hotkey-message
+                                    : "点击修改后按下新的快捷键，按 Esc 取消。仅支持字母、数字与功能键。";
+                                color: root.has-hotkey-message ? Theme.danger : Theme.primary;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 400;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: end;
+
+                        ActionButton {
+                            label: "恢复默认键位";
+                            clicked => { root.reset-hotkeys(); }
+                        }
+                    }
+                }
+            }
+
+            // 诊断
+            if !root.onboarding-active && root.page == 2 : Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                background: Theme.bg;
+
+                VerticalLayout {
+                    x: 28px;
+                    y: 22px;
+                    width: parent.width - 56px;
+                    height: parent.height - 44px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: "诊断";
+                        color: Theme.text;
+                        font-family: Theme.font-ui;
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+
+                    Rectangle {
+                        height: parent.height - 24px - 32px - 24px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        Text {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            height: parent.height - 24px;
+                            text: root.diagnostics-text;
+                            color: Theme.text;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 400;
+                            wrap: word-wrap;
+                            overflow: clip;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        spacing: 8px;
+                        alignment: start;
+
+                        ActionButton {
+                            label: "重新检查";
+                            clicked => { root.refresh-checks(); }
+                        }
+
+                        ActionButton {
+                            label: "复制诊断信息";
+                            primary: true;
+                            clicked => { root.copy-diagnostics(); }
+                        }
+
+                        ActionButton {
+                            label: "模型文件夹";
+                            clicked => { root.open-model-folder(); }
+                        }
+
+                        ActionButton {
+                            label: "配置文件夹";
+                            clicked => { root.open-config-folder(); }
+                        }
+
+                        ActionButton {
+                            label: "重新运行引导";
+                            clicked => { root.replay-onboarding(); }
+                        }
+                    }
+                }
+            }
+
+            // 提示条
+            if root.has-toast : Rectangle {
+                x: 28px;
+                y: parent.height - 52px;
+                width: parent.width - 56px;
+                height: 36px;
+                background: Theme.primary;
+
+                Text {
+                    x: 12px;
+                    y: 0;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    text: root.toast-text;
+                    color: Theme.bg;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
+    key-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (root.hotkey-capturing != 0) {
+                if (event.text == Key.Escape) {
+                    root.cancel-hotkey-edit();
+                    return accept;
+                }
+                if (event.text != "") {
+                    root.hotkey-key(key-token(event.text), event.modifiers.alt, event.modifiers.control, event.modifiers.shift, event.modifiers.meta);
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                root.close-clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+}
