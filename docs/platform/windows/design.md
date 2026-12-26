@@ -90,12 +90,13 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 
 ## 真机验证清单
 
-编译检查（macOS 主机）：
+编译检查（macOS 主机，先拉取 x64 运行时 DLL）：
 
 ```sh
+python3 tools/fetch_ort_runtime.py --arch x86_64
 cargo check --target x86_64-pc-windows-msvc
-# 或本机装有 MinGW 时跳过 ORT 下载做完整类型检查
-ORT_SKIP_DOWNLOAD=1 cargo check --target x86_64-pc-windows-gnu
+# 或本机装有 MinGW / LLVM 时做完整类型检查
+cargo check --target x86_64-pc-windows-gnullvm
 ```
 
 Windows 真机（按验收项逐条确认）：
@@ -111,6 +112,6 @@ Windows 真机（按验收项逐条确认）：
 
 - 单实例命名管道（`platform/instance.rs`）：让 CLI 命令转发给常驻实例。
 - 托盘（`tray-icon` 或 `Shell_NotifyIcon`）、注册表自启、热键录制（低级键盘钩子或界面录制）。
-- exe manifest（PerMonitorV2、图标、版本信息）与便携 zip 打包，携带 `onnxruntime.dll`。
+- exe manifest（PerMonitorV2、图标、版本信息）与便携 zip 打包；`onnxruntime.dll` 与 VC++ 运行时依赖已内嵌在 exe 中，无需随包额外携带。
 - CPU / DirectML 执行提供者评估与延迟基线。
 - 仅在真实需求出现时评估 WGC / DXGI 采集后端，替换 HDR、独占全屏等受限场景。

@@ -2,10 +2,16 @@
 //!
 //! 自启命令固定为 `<当前可执行文件> run`，即只启动后台常驻与托盘，不弹控制台。
 
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io;
+#[cfg(unix)]
+use std::io::Write;
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +39,7 @@ pub fn entry_path() -> Option<PathBuf> {
 }
 
 /// 在目标文件同目录写入临时文件并原子替换，失败时保留原文件。
+#[cfg(unix)]
 fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()

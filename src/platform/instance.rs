@@ -22,6 +22,7 @@ impl InstanceCommand {
         }
     }
 
+    #[cfg(unix)]
     fn parse(value: &str) -> Option<Self> {
         match value {
             "show-console" => Some(Self::ShowConsole),

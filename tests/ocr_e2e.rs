@@ -2,6 +2,7 @@ use std::sync::atomic::AtomicBool;
 
 use snapflow::image::ImageRef;
 use snapflow::ocr::OcrEngine;
+use snapflow::runtime::shared_environment;
 
 /// 端到端回归。模型与样例图不进入仓库，未配置环境变量时跳过。
 #[test]
@@ -24,10 +25,7 @@ fn ocr_end_to_end_when_configured() {
         bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
     }
 
-    let env = ort::environment::init()
-        .with_name("snapflow-test")
-        .build()
-        .expect("failed to initialize ORT environment");
+    let env = shared_environment().expect("failed to initialize ORT environment");
     let mut engine = OcrEngine::open(&env, &model_dir).expect("failed to load OCR model");
     let image = ImageRef::new(&bgra, width, height, ImageRef::bgra_stride(width));
     let output = engine

@@ -3,3 +3,5 @@
 /models
 __pycache__/
 /dist
+# Windows ONNX Runtime / VC++ DLLs are fetched by tools/fetch_ort_runtime.py
+*.dll

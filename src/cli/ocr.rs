@@ -68,7 +68,7 @@ pub(super) fn parse_options(
 }
 
 pub(super) fn cmd_ocr(options: Options) -> Result<(), Box<dyn std::error::Error>> {
-    let env = ort::environment::init().with_name("snapflow").build()?;
+    let env = snapflow::runtime::shared_environment().map_err(std::io::Error::other)?;
     let mut engine = open_engine(&env, &options)?;
     let cancel = AtomicBool::new(false);
 
@@ -86,7 +86,7 @@ pub(super) fn cmd_ocr(options: Options) -> Result<(), Box<dyn std::error::Error>
 }
 
 pub(super) fn cmd_bench(options: Options) -> Result<(), Box<dyn std::error::Error>> {
-    let env = ort::environment::init().with_name("snapflow").build()?;
+    let env = snapflow::runtime::shared_environment().map_err(std::io::Error::other)?;
     let mut engine = open_engine(&env, &options)?;
     let cancel = AtomicBool::new(false);
 
