@@ -3,6 +3,7 @@
 mod capture;
 mod permission;
 mod pixels;
+pub mod tray;
 pub mod window;
 
 pub use capture::MacosCapture;
