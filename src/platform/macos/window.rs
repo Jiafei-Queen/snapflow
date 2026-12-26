@@ -244,7 +244,7 @@ fn configure_hud_window(ns_window: &NSWindow) {
             | NSWindowCollectionBehavior::IgnoresCycle
             | NSWindowCollectionBehavior::CanJoinAllApplications,
     );
-    ns_window.setHasShadow(false);
+    ns_window.setHasShadow(true);
     ns_window.setOpaque(true);
     ns_window.setHidesOnDeactivate(false);
     ns_window.setIgnoresMouseEvents(true);

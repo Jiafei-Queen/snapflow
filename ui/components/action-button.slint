@@ -11,10 +11,10 @@ export component ActionButton {
 
     background := Rectangle {
         background: root.primary
-            ? (touch.pressed ? Theme.signal-pressed : (touch.has-hover ? Theme.signal-hover : Theme.signal))
-            : (touch.pressed ? Theme.line : (touch.has-hover ? Theme.line : Theme.clear));
+            ? (touch.pressed ? Theme.primary-pressed : (touch.has-hover ? Theme.primary-hover : Theme.primary))
+            : (touch.pressed ? Theme.surface : (touch.has-hover ? Theme.surface : Theme.bg));
         border-width: root.primary ? 0px : 1px;
-        border-color: root.focused ? Theme.signal : Theme.line;
+        border-color: root.focused || touch.has-hover || touch.pressed ? Theme.primary : Theme.accent;
         border-radius: Theme.radius-control;
     }
 
@@ -24,8 +24,8 @@ export component ActionButton {
         width: parent.width + 6px;
         height: parent.height + 6px;
         border-width: 1px;
-        border-radius: 8px;
-        border-color: Theme.signal;
+        border-radius: 0px;
+        border-color: Theme.primary;
         background: Theme.clear;
     }
 
@@ -36,7 +36,7 @@ export component ActionButton {
 
         Text {
             text: root.label;
-            color: root.primary ? Theme.ink : Theme.paper;
+            color: root.primary ? Theme.bg : Theme.primary;
             font-family: Theme.font-ui;
             font-size: 13px;
             font-weight: 600;
@@ -46,6 +46,8 @@ export component ActionButton {
     }
 
     touch := TouchArea {
+        mouse-cursor: pointer;
+
         clicked => {
             root.clicked();
         }

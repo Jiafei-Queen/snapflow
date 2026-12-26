@@ -1,20 +1,23 @@
+import "../fonts/YuanSoraSC-Regular.otf";
+import "../fonts/YuanSoraSC-SemiBold.otf";
+
 export global Theme {
-    out property <color> ink: #0C0F12;
-    out property <color> surface: #15191E;
-    out property <color> line: #2A3038;
-    out property <color> paper: #F3F1EC;
-    out property <color> muted: #A7ADB5;
-    out property <color> signal: #F0A13A;
-    out property <color> signal-hover: #F7B455;
-    out property <color> signal-pressed: #D98A24;
-    out property <color> ok: #6BC48E;
-    out property <color> danger: #F06A5D;
-    out property <color> mask: #0C0F1285;
-    out property <color> hud-surface: #15191EF2;
-    out property <color> hint-surface: #15191EED;
+    out property <color> bg: #F6F4F5;
+    out property <color> surface: #EBE6E8;
+    out property <color> primary: #47486F;
+    out property <color> accent: #9498AD;
+    out property <color> text: #283358;
+
+    out property <color> primary-hover: #53557E;
+    out property <color> primary-pressed: #3A3B5C;
+    out property <color> line: Theme.accent;
+    out property <color> ok: #3D7A5E;
+    out property <color> danger: #B5434A;
+    out property <color> mask: #2833588F;
     out property <color> clear: #00000000;
-    out property <string> font-ui: "PingFang SC";
-    out property <string> font-readout: "Menlo";
-    out property <length> radius-control: 5px;
-    out property <length> radius-panel: 6px;
+
+    out property <string> font-ui: "YuanSora SC";
+    out property <string> font-readout: "Monaco";
+    out property <length> radius-control: 0px;
+    out property <length> radius-panel: 0px;
 }

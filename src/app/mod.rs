@@ -2,8 +2,8 @@
 
 mod capture_service;
 mod events;
-mod permission;
-mod status;
+pub mod permission;
+pub mod status;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -855,6 +855,8 @@ impl App {
 
         self.status_hud.set_kind(kind);
         self.status_hud.set_message(layout.text.into());
+        self.status_hud.set_hud_width(layout.width);
+        self.status_hud.set_hud_height(layout.height);
         self.status_hud
             .window()
             .set_size(LogicalSize::new(width, height));

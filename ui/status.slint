@@ -9,33 +9,35 @@ export enum StatusKind {
 export component StatusHud inherits Window {
     in property <StatusKind> kind;
     in property <string> message;
+    in property <length> hud-width: 280px;
+    in property <length> hud-height: 44px;
 
     callback pump();
 
     title: "SnapFlow";
     no-frame: true;
-    width: 280px;
-    height: 44px;
-    background: Theme.hud-surface;
+    width: root.hud-width;
+    height: root.hud-height;
+    background: Theme.bg;
 
     Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
         height: parent.height;
-        background: Theme.hud-surface;
+        background: Theme.bg;
         border-width: 1px;
-        border-color: Theme.line;
+        border-color: Theme.primary;
 
         Rectangle {
-            x: 16px;
+            x: 15px;
             y: (parent.height - self.height) / 2;
-            width: 6px;
-            height: 6px;
-            border-radius: 3px;
+            width: 8px;
+            height: 8px;
+            border-radius: 0px;
             background: root.kind == StatusKind.Success
                 ? Theme.ok
-                : (root.kind == StatusKind.Error ? Theme.danger : Theme.muted);
+                : (root.kind == StatusKind.Error ? Theme.danger : Theme.accent);
         }
 
         Text {
@@ -44,11 +46,13 @@ export component StatusHud inherits Window {
             width: parent.width - 48px;
             height: parent.height;
             text: root.message;
-            color: Theme.paper;
+            color: Theme.text;
             font-family: Theme.font-ui;
             font-size: 13px;
+            font-weight: 400;
             vertical-alignment: center;
             wrap: no-wrap;
+            overflow: clip;
         }
     }
 }

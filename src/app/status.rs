@@ -53,27 +53,109 @@ pub fn layout(kind: StatusKind, message: &str) -> HudLayout {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TokenKind {
+    Space,
+    Newline,
+    Wide,
+    Narrow,
+}
+
+fn token_kind(ch: char) -> TokenKind {
+    if ch == '\n' {
+        TokenKind::Newline
+    } else if ch.is_whitespace() {
+        TokenKind::Space
+    } else if is_wide(ch) {
+        TokenKind::Wide
+    } else {
+        TokenKind::Narrow
+    }
+}
+
+/// 切分为换行单元：空白成段、连续西文/符号成词、宽字符按字成单元、换行符单独成单元。
+fn wrap_tokens(message: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut chars = message.char_indices().peekable();
+
+    while let Some((start, ch)) = chars.next() {
+        let kind = token_kind(ch);
+        if kind == TokenKind::Newline || kind == TokenKind::Wide {
+            tokens.push(&message[start..start + ch.len_utf8()]);
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(next_index, next_ch)) = chars.peek() {
+            if token_kind(next_ch) != kind {
+                break;
+            }
+            chars.next();
+            end = next_index + next_ch.len_utf8();
+        }
+        tokens.push(&message[start..end]);
+    }
+    tokens
+}
+
+fn push_line(lines: &mut Vec<(String, f32)>, current: &mut String) {
+    let trimmed_len = current.trim_end().len();
+    current.truncate(trimmed_len);
+    let width = text_width(current);
+    lines.push((std::mem::take(current), width));
+}
+
+/// 优先在空格或汉字边界折行；超过整行宽度的长串（如路径）才按字符硬切。
 fn wrap_message(message: &str, available: f32, max_lines: usize) -> (String, usize) {
     let mut lines: Vec<(String, f32)> = Vec::new();
     let mut current = String::new();
     let mut current_width = 0.0;
 
-    for ch in message.chars() {
-        if ch == '\n' {
-            lines.push((std::mem::take(&mut current), current_width));
+    for token in wrap_tokens(message) {
+        if token == "\n" {
+            push_line(&mut lines, &mut current);
             current_width = 0.0;
             continue;
         }
-        let width = char_width(ch);
-        if current_width + width > available && !current.is_empty() {
-            lines.push((std::mem::take(&mut current), current_width));
+        let is_space = token.chars().next().is_some_and(char::is_whitespace);
+        if is_space {
+            if current.is_empty() {
+                continue;
+            }
+            let width = text_width(token);
+            current.push_str(token);
+            current_width += width;
+            continue;
+        }
+
+        let token_width = text_width(token);
+        if current_width + token_width <= available {
+            current.push_str(token);
+            current_width += token_width;
+            continue;
+        }
+
+        if !current.is_empty() {
+            push_line(&mut lines, &mut current);
             current_width = 0.0;
         }
-        current.push(ch);
-        current_width += width;
+
+        if token_width <= available {
+            current.push_str(token);
+            current_width += token_width;
+        } else {
+            for ch in token.chars() {
+                let width = char_width(ch);
+                if current_width + width > available && !current.is_empty() {
+                    lines.push((std::mem::take(&mut current), current_width));
+                    current_width = 0.0;
+                }
+                current.push(ch);
+                current_width += width;
+            }
+        }
     }
-    if !current.is_empty() || lines.is_empty() {
-        lines.push((current, current_width));
+    if !current.trim().is_empty() || lines.is_empty() {
+        push_line(&mut lines, &mut current);
     }
 
     if lines.len() > max_lines {
@@ -139,6 +221,23 @@ mod tests {
         let lines: Vec<&str> = hud.text.lines().collect();
         assert!(lines.len() > 1 && lines.len() <= HUD_MAX_LINES);
         for line in lines {
+            assert!(text_width(line) <= hud.width - HUD_PADDING_LEFT - HUD_PADDING_RIGHT);
+        }
+    }
+
+    #[test]
+    fn long_english_token_wraps_at_space_instead_of_mid_word() {
+        let hud = layout(
+            StatusKind::Error,
+            "识别失败：模型目录错误：找不到 manifest.json，请检查 SNAPFLOW_MODEL_DIR 或 models/pp-ocrv6-small/1.0.0 是否存在并包含完整文件",
+        );
+        let lines: Vec<&str> = hud.text.lines().collect();
+        assert!(
+            lines.iter().any(|line| line.contains("SNAPFLOW_MODEL_DIR")),
+            "环境变量被从中间拆开：{lines:?}"
+        );
+        for line in lines {
+            assert!(!line.starts_with(' ') && !line.ends_with(' '));
             assert!(text_width(line) <= hud.width - HUD_PADDING_LEFT - HUD_PADDING_RIGHT);
         }
     }
