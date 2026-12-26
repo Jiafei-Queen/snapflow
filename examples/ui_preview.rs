@@ -120,6 +120,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             setup: console_onboarding_permission,
             file: "console-onboarding-permission.png",
         },
+        PreviewCase::Console {
+            setup: console_diagnostics_toast,
+            file: "console-diagnostics-toast.png",
+        },
+        PreviewCase::Console {
+            setup: console_onboarding_toast,
+            file: "console-onboarding-toast.png",
+        },
     ]);
 
     // (case_index, phase)：phase 0 展示窗口，phase 1 等待数帧后截图并隐藏。
@@ -362,6 +370,18 @@ fn console_onboarding_permission(console: &ConsoleWindow) {
     console.set_onboarding_primary_label("申请权限".into());
     console.set_onboarding_secondary_label("打开系统设置".into());
     console.set_onboarding_has_secondary(true);
+}
+
+fn console_diagnostics_toast(console: &ConsoleWindow) {
+    console_diagnostics(console);
+    console.set_toast_text("已复制诊断信息".into());
+    console.set_has_toast(true);
+}
+
+fn console_onboarding_toast(console: &ConsoleWindow) {
+    console_onboarding_permission(console);
+    console.set_toast_text("权限仍未生效：请确认已在系统设置中允许 SnapFlow".into());
+    console.set_has_toast(true);
 }
 
 fn to_ui_rect(rect: snapflow::overlay::VisualRect) -> UiRect {
