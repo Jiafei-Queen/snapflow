@@ -20,17 +20,23 @@ pub enum TrayError {
 pub struct TrayIcon {
     #[cfg(target_os = "macos")]
     inner: super::macos::tray::MacosTray,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    inner: super::windows::tray::WindowsTray,
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     _private: (),
 }
 
 impl TrayIcon {
-    pub fn install(on_action: impl Fn(TrayAction) + 'static) -> Result<Self, TrayError> {
+    pub fn install(on_action: impl Fn(TrayAction) + Send + 'static) -> Result<Self, TrayError> {
         #[cfg(target_os = "macos")]
         {
             super::macos::tray::MacosTray::install(on_action).map(|inner| Self { inner })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            super::windows::tray::WindowsTray::install(on_action).map(|inner| Self { inner })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = on_action;
             Err(TrayError::Unsupported)
@@ -40,14 +46,18 @@ impl TrayIcon {
     pub fn set_paused(&self, paused: bool) {
         #[cfg(target_os = "macos")]
         self.inner.set_paused(paused);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        self.inner.set_paused(paused);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = paused;
     }
 
     pub fn set_tooltip(&self, text: &str) {
         #[cfg(target_os = "macos")]
         self.inner.set_tooltip(text);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        self.inner.set_tooltip(text);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = text;
     }
 }
