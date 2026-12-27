@@ -1,0 +1,5 @@
+# Windows GNU / GNULLVM 工具链默认可能动态链接 libunwind / libgcc，
+# 登录自启时 PATH 不含 MSYS2 / LLVM 工具链目录会报缺少 DLL。
+# 固定静态链接 C 运行时与 unwind，保证 exe 只依赖 Windows 系统 DLL。
+[target.'cfg(all(windows, target_env = "gnu"))']
+rustflags = ["-C", "target-feature=+crt-static"]

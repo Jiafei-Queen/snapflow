@@ -120,6 +120,8 @@ cargo check --target x86_64-pc-windows-msvc
 cargo check --target x86_64-pc-windows-gnullvm
 ```
 
+`.cargo/config.toml` 为所有 Windows GNU / GNULLVM 目标添加了 `-C target-feature=+crt-static`。这两个工具链默认可能动态链接 `libunwind.dll` 或 `libgcc_s_*.dll`；交互式终端中工具链 bin 目录通常在 `PATH` 里所以能运行，但通过注册表 Run 登录自启时 `PATH` 不包含 MSYS2 / LLVM 目录，会弹出缺少 `libunwind.dll` 的系统错误。静态链接后 exe 只依赖 Windows 系统 DLL；如怀疑仍有运行时依赖，可用 `llvm-readobj --needed-libs` 或 `objdump -p` 检查导入表，不应出现 `libunwind.dll`、`libgcc_s*.dll`、`libwinpthread*.dll`。
+
 Windows 真机（按验收项逐条确认）：
 
 1. `cargo run -- capture-frame --list`：各显示器物理/逻辑尺寸、缩放比例、主屏标记正确；负坐标副屏正确；100% / 125% / 150% 混合缩放。
@@ -129,7 +131,7 @@ Windows 真机（按验收项逐条确认）：
 5. 覆盖窗口显示时点击其他窗口应触发失焦取消。
 6. 拖动控制台 / 翻译窗口标题栏后松开鼠标，按钮仍可正常点击，光标不残留 move 样式，窗口不会进入“只能拖动”的状态。
 7. 托盘：`cargo run -- run` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
-8. 登录时启动：控制台设置页切换“登录时启动”成功且无平台未实现报错；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下出现 `SnapFlow` 值且数据为 `"<当前 exe 路径>" run`，再次切换后该值被删除；重新登录 Windows 后后台启动 `snapflow run` 并出现托盘图标，不弹控制台。
+8. 登录时启动：控制台设置页切换“登录时启动”成功且无平台未实现报错；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下出现 `SnapFlow` 值且数据为 `"<当前 exe 路径>" run`，再次切换后该值被删除；重新登录 Windows 后后台启动 `snapflow run` 并出现托盘图标，不弹控制台，也不出现缺少 `libunwind.dll` 等运行时 DLL 的系统错误。
 9. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
 
 ## 后续阶段

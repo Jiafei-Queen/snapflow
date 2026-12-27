@@ -368,7 +368,7 @@ ONNX Runtime 通过 `ort` 的 `load-dynamic` 特性在运行时加载动态库�
 
 这样应用发布不绑定特定 ORT 版本，也便于用户使用系统自带的运行时；代价是需要在启动时检查库版本并给出可读的错误信息。
 
-64 位 Windows（ARM64 / x64）已采用上述动态加载方式：按目标架构在 `assets/ort/windows-aarch64/` 或 `assets/ort/windows-x86_64/` 下打包官方 ONNX Runtime 1.31.0 `onnxruntime.dll` 及其 VC++ 运行时依赖，通过 `include_bytes!` 内嵌进可执行文件，首次启动时解压并逐个校验到 `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`，先预加载 VC++ 运行时，再调用 `ort::init_from` 加载 DLL；设置 `ORT_DYLIB_PATH` 时直接加载该路径（同目录存在 VC++ 运行时也会预加载）。macOS、Linux 暂时仍使用 `ort` 的 `download-binaries` 与 `copy-dylibs` 默认特性，构建时获取预编译运行时，后续发布打包前再迁移，避免安装包与 ORT 版本绑定；32 位 Windows 未内嵌运行时，需要通过 `ORT_DYLIB_PATH` 指定 `onnxruntime.dll`。
+64 位 Windows（ARM64 / x64）已采用上述动态加载方式：按目标架构在 `assets/ort/windows-aarch64/` 或 `assets/ort/windows-x86_64/` 下打包官方 ONNX Runtime 1.31.0 `onnxruntime.dll` 及其 VC++ 运行时依赖，通过 `include_bytes!` 内嵌进可执行文件，首次启动时解压并逐个校验到 `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`，先预加载 VC++ 运行时，再调用 `ort::init_from` 加载 DLL；设置 `ORT_DYLIB_PATH` 时直接加载该路径（同目录存在 VC++ 运行时也会预加载）。Windows GNU / GNULLVM 目标通过 `.cargo/config.toml` 启用 `crt-static`，避免 exe 在登录自启等精简 `PATH` 环境下依赖工具链目录中的 `libunwind.dll` / `libgcc_s`。macOS、Linux 暂时仍使用 `ort` 的 `download-binaries` 与 `copy-dylibs` 默认特性，构建时获取预编译运行时，后续发布打包前再迁移，避免安装包与 ORT 版本绑定；32 位 Windows 未内嵌运行时，需要通过 `ORT_DYLIB_PATH` 指定 `onnxruntime.dll`。
 
 CoreML 与 DirectML 并非在所有模型上都更快，小模型受算子切分和传输开销影响，可能不如纯 CPU。实现阶段需要用同一组样例在三平台分别测量，再决定默认值；配置里只记录实际生效的提供者。
 
