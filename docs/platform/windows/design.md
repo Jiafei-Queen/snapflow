@@ -1,6 +1,6 @@
 # Windows 适配设计
 
-本文描述 Windows 平台当前实现的核心闭环：全局热键触发 → 采集光标所在显示器 → 冻结帧覆盖窗口框选 → OCR → 剪贴板 / 翻译窗口。单实例命名管道、托盘、开机自启、热键录制与安装包属于后续阶段，尚未接入。
+本文描述 Windows 平台的核心闭环：全局热键触发 → 采集光标所在显示器 → 冻结帧覆盖窗口框选 → OCR → 剪贴板 / 翻译窗口，以及系统托盘入口。单实例命名管道、开机自启、热键录制与安装包属于后续阶段，尚未接入。
 
 ## 支持范围
 
@@ -82,11 +82,22 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 - 覆盖窗口显示期间不全局隐藏系统光标；Slint 视图继续绘制自绘十字。`restore_cursor` 为空操作，`initial_cursor_position` 由 `GetCursorPos` 与显示器逻辑原点换算。
 - 覆盖窗口与 HUD 展示前记录前台窗口；确认或取消后 `restore_previous_app` 尝试把焦点还给该窗口。
 
+## 系统托盘
+
+`src/platform/windows/tray.rs` 使用 `Shell_NotifyIconW` 实现与 macOS 一致的外部行为：
+
+- 托盘图标运行在独立线程的隐藏顶层工具窗口中，自建 `GetMessageW` 消息循环；不与 Slint/winit 事件循环耦合。动作经 `EventSink` 投递回主线程。
+- 左键点击打开控制台；右键点击（含键盘上下文菜单）弹出菜单：打开控制台、OCR 到剪贴板、OCR 到翻译窗口、暂停/恢复热键、退出 SnapFlow。
+- 图标由 `include_bytes!` 内嵌的 `assets/icons/tray/windows/tray-{light,dark}.ico` 提供，按 `HKCU\...\Themes\Personalize\SystemUsesLightTheme` 选择：浅色任务栏使用 `tray-dark.ico`，深色任务栏使用 `tray-light.ico`。根据 `GetDpiForSystem` + `GetSystemMetricsForDpi(SM_CXSMICON)` 选择最接近的 ICO 帧，`WM_SETTINGCHANGE` 时重新读取主题并更新。
+- 使用 `NOTIFYICON_VERSION_4` 回调。`set_paused` 更新菜单“暂停热键 / 恢复热键”标签与悬停提示“SnapFlow — 监听中 / 已暂停”，并通过 `NIM_MODIFY` 刷新 `szTip`。
+- 菜单使用 `TrackPopupMenuEx(TPM_RETURNCMD | TPM_RIGHTBUTTON)`，弹出前 `SetForegroundWindow`，关闭后补发 `WM_NULL`，避免点击菜单外区域后菜单残留。
+- 监听 `TaskbarCreated` 广播，Explorer 重启后自动重新添加图标。析构时发送 `WM_CLOSE` 并等待托盘线程完成 `NIM_DELETE`、销毁 `HICON`、销毁窗口与注销窗口类后退出，避免幽灵图标。
+
 ## 入口与权限
 
 - Windows 没有屏幕录制权限，`preflight_screen_capture` / `request_screen_capture` 固定返回 `Granted`，权限卡与系统设置跳转不会触发；`open_screen_recording_settings` 为空操作。
 - `capture-frame` 的 `--list` 与 `--output` 可直接用于验证采集与坐标。
-- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘、单实例命名管道、注册表自启与热键录制仍待实现，当前通过 `snapflow run` 常驻并监听热键触发核心闭环。
+- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘已接入，单实例命名管道、注册表自启与热键录制仍待实现，当前通过 `snapflow run` 常驻并监听热键触发核心闭环。
 
 ## 真机验证清单
 
@@ -106,12 +117,13 @@ Windows 真机（按验收项逐条确认）：
 3. `SNAPFLOW_DIAG=1 cargo run -- run`：热键触发的覆盖窗口精确盖满光标所在显示器，盖住任务栏，不出现在任务栏 / Alt-Tab；Esc 取消、拖拽框选、方向键微调、Enter 确认；确认后 OCR 文本进入剪贴板、HUD 出现后焦点回到原窗口。
 4. 在混合 DPI 显示器间移动光标分别触发，验证覆盖窗口、HUD、翻译窗位置与选区像素映射。
 5. 覆盖窗口显示时点击其他窗口应触发失焦取消。
-6. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
+6. 托盘：`cargo run -- run` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
+7. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
 
 ## 后续阶段
 
 - 单实例命名管道（`platform/instance.rs`）：让 CLI 命令转发给常驻实例。
-- 托盘（`tray-icon` 或 `Shell_NotifyIcon`）、注册表自启、热键录制（低级键盘钩子或界面录制）。
+- 注册表自启、热键录制（低级键盘钩子或界面录制）。
 - exe manifest（PerMonitorV2、图标、版本信息）与便携 zip 打包；`onnxruntime.dll` 与 VC++ 运行时依赖已内嵌在 exe 中，无需随包额外携带。
 - CPU / DirectML 执行提供者评估与延迟基线。
 - 仅在真实需求出现时评估 WGC / DXGI 采集后端，替换 HDR、独占全屏等受限场景。

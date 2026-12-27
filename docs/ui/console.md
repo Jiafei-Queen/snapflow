@@ -10,9 +10,9 @@
 - 关闭控制台窗口只隐藏到后台，热键继续工作；退出需点击菜单栏菜单的“退出 SnapFlow”或控制台左下角的“退出 SnapFlow”。
 - 单实例通过平台命令通道：Unix 在用户私有目录（`$XDG_RUNTIME_DIR` 或 `~/.local/run`）中创建并校验归属的 socket，连接时校验对端 UID；Windows 尚未实现。
 
-## 菜单栏图标
+## 菜单栏 / 托盘图标
 
-macOS 使用 `NSStatusItem`，按钮显示 `assets/icons/tray/macos/tray-template@2x.png` 模板图标（18 pt，随菜单栏外观自动反色；解码失败时回退为 `SF` 文本），悬停提示“SnapFlow — 监听中 / 已暂停”。菜单项：
+各平台统一交互：**左键点击打开控制台，右键点击打开菜单**（macOS 也支持 Control-点击）。菜单项：
 
 - 打开控制台
 - OCR 到剪贴板
@@ -20,7 +20,11 @@ macOS 使用 `NSStatusItem`，按钮显示 `assets/icons/tray/macos/tray-templat
 - 暂停热键 / 恢复热键
 - 退出 SnapFlow
 
-其他平台的托盘实现留待各平台阶段；无托盘能力的桌面环境默认应打开控制台并提供 `snapflow console`。
+悬停提示为“SnapFlow — 监听中 / 已暂停”。
+
+- **macOS**：使用 `NSStatusItem`，按钮显示 `assets/icons/tray/macos/tray-template@2x.png` 模板图标（18 pt，随菜单栏外观自动反色；解码失败时回退为 `SF` 文本）。不再把菜单直接挂到 status item 上，由按钮 action 区分左键与右键 / Control-点击后调用 `NSMenu.popUpMenuPositioningItem`。
+- **Windows**：使用 `Shell_NotifyIconW` 与独立托盘线程，图标从内嵌的 `assets/icons/tray/windows/tray-light.ico` / `tray-dark.ico` 按 `SystemUsesLightTheme` 选择（浅色任务栏用 `tray-dark`，深色任务栏用 `tray-light`），随 DPI 与主题切换更新，Explorer 重启后自动恢复，退出时清理。
+- **Linux / 其他平台**：托盘尚未实现；无托盘能力的桌面环境默认应打开控制台并提供 `snapflow console`。
 
 ## 页面
 
