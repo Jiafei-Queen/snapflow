@@ -78,7 +78,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 
 - `focus_window` 复刻 `windowctl` 的 `foreground()`：`AttachThreadInput` 附加当前前台线程与目标线程 → `BringWindowToTop` → `SetForegroundWindow`，返回前解除附加。直接调用 `SetForegroundWindow` 会被前台锁间歇性拒绝。
 - 失焦取消用 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND, …, WINEVENT_OUTOFCONTEXT)` 监听前台变化：只有在覆盖窗口成为过前台之后，前台切到其他窗口才回调一次。out-of-context 事件投递到安装钩子的 UI 线程，回调保存在线程局部变量中，析构时 `UnhookWinEvent` 并清理。
-- 窗口拖动：`ReleaseCapture` + `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`。
+- 窗口拖动：通过 Slint 的 `WinitWindowAccessor::with_winit_window` 调用 winit `Window::drag_window()`，由 winit 进入系统移动循环并在 `WM_EXITSIZEMOVE` 后补发鼠标释放事件。不能直接 `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`：那样 Slint 收不到指针抬起，拖动区域会一直持有捕获，光标卡在 move 样式，整个窗口只能拖动、按钮无法点击。
 - 覆盖窗口显示期间不全局隐藏系统光标；Slint 视图继续绘制自绘十字。`restore_cursor` 为空操作，`initial_cursor_position` 由 `GetCursorPos` 与显示器逻辑原点换算。
 - 覆盖窗口与 HUD 展示前记录前台窗口；确认或取消后 `restore_previous_app` 尝试把焦点还给该窗口。
 
@@ -117,8 +117,9 @@ Windows 真机（按验收项逐条确认）：
 3. `SNAPFLOW_DIAG=1 cargo run -- run`：热键触发的覆盖窗口精确盖满光标所在显示器，盖住任务栏，不出现在任务栏 / Alt-Tab；Esc 取消、拖拽框选、方向键微调、Enter 确认；确认后 OCR 文本进入剪贴板、HUD 出现后焦点回到原窗口。
 4. 在混合 DPI 显示器间移动光标分别触发，验证覆盖窗口、HUD、翻译窗位置与选区像素映射。
 5. 覆盖窗口显示时点击其他窗口应触发失焦取消。
-6. 托盘：`cargo run -- run` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
-7. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
+6. 拖动控制台 / 翻译窗口标题栏后松开鼠标，按钮仍可正常点击，光标不残留 move 样式，窗口不会进入“只能拖动”的状态。
+7. 托盘：`cargo run -- run` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
+8. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
 
 ## 后续阶段
 

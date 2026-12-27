@@ -5,19 +5,18 @@ use std::ptr::null_mut;
 use std::time::Duration;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HTCAPTION, HWND_TOPMOST, IsIconic, IsWindow,
-    SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WDA_EXCLUDEFROMCAPTURE, WDA_MONITOR, WINEVENT_OUTOFCONTEXT, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, SW_RESTORE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
+    WDA_MONITOR, WINEVENT_OUTOFCONTEXT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 
 use super::coords::{self, ensure_per_monitor_dpi_awareness};
@@ -356,12 +355,14 @@ fn foreground(hwnd: HWND) -> Result<(), WindowError> {
 }
 
 pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    let hwnd = hwnd_of(window)?;
-    unsafe {
-        ReleaseCapture();
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as WPARAM, 0);
-    }
-    Ok(())
+    // 必须走 winit 的窗口拖动：它会在 WM_EXITSIZEMOVE 后补发鼠标释放事件。
+    // 直接在 Slint 指针按下回调里发送 WM_NCLBUTTONDOWN 会让 Slint 收不到抬起，
+    // 导致指针捕获一直停留在拖动区域，光标卡在 move 且整窗只响应拖动。
+    use slint::winit_030::WinitWindowAccessor;
+    window
+        .with_winit_window(|winit_window| winit_window.drag_window())
+        .ok_or_else(|| WindowError::Native("window is not ready for dragging".into()))?
+        .map_err(|error| WindowError::Native(error.to_string()))
 }
 
 pub fn initial_cursor_position(bounds: LogicalRect, scale: f32) -> Option<(f32, f32)> {
