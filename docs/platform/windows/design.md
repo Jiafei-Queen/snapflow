@@ -1,6 +1,6 @@
 # Windows 适配设计
 
-本文描述 Windows 平台的核心闭环：全局热键触发 → 采集光标所在显示器 → 冻结帧覆盖窗口框选 → OCR → 剪贴板 / 翻译窗口，以及系统托盘入口。单实例命名管道、开机自启、热键录制与安装包属于后续阶段，尚未接入。
+本文描述 Windows 平台的核心闭环：全局热键触发 → 采集光标所在显示器 → 冻结帧覆盖窗口框选 → OCR → 剪贴板 / 翻译窗口，以及系统托盘与登录自启入口。单实例命名管道、热键录制与安装包属于后续阶段，尚未接入。
 
 ## 支持范围
 
@@ -93,11 +93,21 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 - 菜单使用 `TrackPopupMenuEx(TPM_RETURNCMD | TPM_RIGHTBUTTON)`，弹出前 `SetForegroundWindow`，关闭后补发 `WM_NULL`，避免点击菜单外区域后菜单残留。
 - 监听 `TaskbarCreated` 广播，Explorer 重启后自动重新添加图标。析构时发送 `WM_CLOSE` 并等待托盘线程完成 `NIM_DELETE`、销毁 `HICON`、销毁窗口与注销窗口类后退出，避免幽灵图标。
 
+## 登录时启动
+
+`src/platform/autostart.rs` 在 Windows 上写入当前用户的注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `SnapFlow`，数据为 `"<当前 exe 路径>" run`（路径始终加引号并包含结尾 NUL，支持空格与中文路径），无需管理员权限。
+
+- `set_enabled(true)`：创建/打开 Run 项并写入 `REG_SZ` 值。
+- `set_enabled(false)`：打开 Run 项并删除该值；项或值不存在视为成功。
+- `is_enabled()`：查询该值是否存在且类型为 `REG_SZ`，不要求路径与当前 exe 一致。
+- 注册表调用失败通过 `AutostartError::Register` 返回带 Win32 错误的可读消息，控制台提示并回读实际状态。
+- Windows 没有 `entry_path()` 对应的文件路径，返回 `None`。
+
 ## 入口与权限
 
 - Windows 没有屏幕录制权限，`preflight_screen_capture` / `request_screen_capture` 固定返回 `Granted`，权限卡与系统设置跳转不会触发；`open_screen_recording_settings` 为空操作。
 - `capture-frame` 的 `--list` 与 `--output` 可直接用于验证采集与坐标。
-- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘已接入，单实例命名管道、注册表自启与热键录制仍待实现，当前通过 `snapflow run` 常驻并监听热键触发核心闭环。
+- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘与登录自启已接入，单实例命名管道与热键录制仍待实现，当前通过 `snapflow run` 常驻并监听热键触发核心闭环。
 
 ## 真机验证清单
 
@@ -119,12 +129,13 @@ Windows 真机（按验收项逐条确认）：
 5. 覆盖窗口显示时点击其他窗口应触发失焦取消。
 6. 拖动控制台 / 翻译窗口标题栏后松开鼠标，按钮仍可正常点击，光标不残留 move 样式，窗口不会进入“只能拖动”的状态。
 7. 托盘：`cargo run -- run` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
-8. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
+8. 登录时启动：控制台设置页切换“登录时启动”成功且无平台未实现报错；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下出现 `SnapFlow` 值且数据为 `"<当前 exe 路径>" run`，再次切换后该值被删除；重新登录 Windows 后后台启动 `snapflow run` 并出现托盘图标，不弹控制台。
+9. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
 
 ## 后续阶段
 
 - 单实例命名管道（`platform/instance.rs`）：让 CLI 命令转发给常驻实例。
-- 注册表自启、热键录制（低级键盘钩子或界面录制）。
+- 热键录制（低级键盘钩子或界面录制）。
 - exe manifest（PerMonitorV2、图标、版本信息）与便携 zip 打包；`onnxruntime.dll` 与 VC++ 运行时依赖已内嵌在 exe 中，无需随包额外携带。
 - CPU / DirectML 执行提供者评估与延迟基线。
 - 仅在真实需求出现时评估 WGC / DXGI 采集后端，替换 HDR、独占全屏等受限场景。

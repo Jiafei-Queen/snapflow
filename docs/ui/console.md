@@ -48,7 +48,7 @@
 ### 设置
 
 - 启动时打开控制台（写入 `[general] open_console_on_launch`）。
-- 登录时启动：macOS 写入 `~/Library/LaunchAgents/com.snapflow.app.plist` 并调用 `launchctl bootstrap`；Linux 写入 XDG autostart 文件；自启命令固定为 `snapflow run`，不弹控制台。
+- 登录时启动：macOS 写入 `~/Library/LaunchAgents/com.snapflow.app.plist` 并调用 `launchctl bootstrap`；Linux 写入 XDG autostart 文件；Windows 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `SnapFlow` 值。自启命令固定为 `"<exe>" run`，不弹控制台。
 - 热键：点击“修改”后按下新组合键；Esc 取消。录制期间临时暂停全局热键以避免当前组合触发截图，完成或取消后恢复。macOS 使用本地 NSEvent 监视器按物理键码读取，避免 Option 组合被转换为特殊字符；其他平台由界面按键事件兜底，仅支持字母、数字与功能键。保存后立即重新注册并写回 `config.toml`；键位冲突、被占用或保存失败会保留原键位并提示。
 
 ### 诊断

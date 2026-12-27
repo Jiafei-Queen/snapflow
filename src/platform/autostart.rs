@@ -292,7 +292,145 @@ mod platform {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(target_os = "windows")]
+mod platform {
+    use std::io;
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::ptr::{null, null_mut};
+
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+        RegSetValueExW,
+    };
+
+    use super::AutostartError;
+
+    const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE_NAME: &str = "SnapFlow";
+
+    struct RegistryKey(HKEY);
+
+    impl Drop for RegistryKey {
+        fn drop(&mut self) {
+            // SAFETY: 句柄由 RegOpenKeyExW 或 RegCreateKeyExW 成功返回。
+            unsafe {
+                RegCloseKey(self.0);
+            }
+        }
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// 构造 Run 值的数据：`"<exe>" run`，含结尾 NUL；路径始终加引号以支持空格与中文。
+    pub(super) fn command_line(exe: &Path) -> Vec<u16> {
+        let mut command = Vec::new();
+        command.push(u16::from(b'"'));
+        command.extend(exe.as_os_str().encode_wide());
+        command.extend("\" run".encode_utf16());
+        command.push(0);
+        command
+    }
+
+    fn registry_error(operation: &str, status: u32) -> AutostartError {
+        let error = io::Error::from_raw_os_error(status as i32);
+        AutostartError::Register(format!("{operation} failed: {error}"))
+    }
+
+    fn open_key(access: u32) -> Result<Option<RegistryKey>, u32> {
+        let subkey = wide(RUN_SUBKEY);
+        let mut key = null_mut();
+        // SAFETY: 子键为 NUL 结尾的 UTF-16，输出句柄指向栈上有效存储。
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, access, &mut key) };
+        match status {
+            ERROR_SUCCESS => Ok(Some(RegistryKey(key))),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            _ => Err(status),
+        }
+    }
+
+    pub fn entry_path() -> Option<PathBuf> {
+        // Windows 自启项保存在注册表 Run 项中，没有对应的文件路径。
+        None
+    }
+
+    pub fn is_enabled() -> bool {
+        let Ok(Some(key)) = open_key(KEY_QUERY_VALUE) else {
+            return false;
+        };
+        let value_name = wide(VALUE_NAME);
+        let mut value_type: REG_VALUE_TYPE = 0;
+        let mut size = 0u32;
+        // SAFETY: key 有效、value_name 为 NUL 结尾 UTF-16，此处只查询类型与大小。
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                value_name.as_ptr(),
+                null(),
+                &mut value_type,
+                null_mut(),
+                &mut size,
+            )
+        };
+        status == ERROR_SUCCESS && value_type == REG_SZ && size > 0
+    }
+
+    pub fn set_enabled(enabled: bool) -> Result<(), AutostartError> {
+        if !enabled {
+            return disable();
+        }
+        let exe = std::env::current_exe()?;
+        let command = command_line(&exe);
+        let subkey = wide(RUN_SUBKEY);
+        let value_name = wide(VALUE_NAME);
+        let mut key = null_mut();
+        // SAFETY: 子键为 NUL 结尾 UTF-16，输出句柄指向栈上有效存储。
+        let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut key) };
+        if status != ERROR_SUCCESS {
+            return Err(registry_error("RegCreateKeyW", status));
+        }
+        let key = RegistryKey(key);
+        let bytes = (command.len() * size_of::<u16>()) as u32;
+        // SAFETY: command 为含结尾 NUL 的 UTF-16 字符串，字节长度与切片一致。
+        let status = unsafe {
+            RegSetValueExW(
+                key.0,
+                value_name.as_ptr(),
+                0,
+                REG_SZ,
+                command.as_ptr().cast::<u8>(),
+                bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(registry_error("RegSetValueExW", status));
+        }
+        Ok(())
+    }
+
+    fn disable() -> Result<(), AutostartError> {
+        let key = match open_key(KEY_SET_VALUE) {
+            Ok(Some(key)) => key,
+            Ok(None) => return Ok(()),
+            Err(status) => return Err(registry_error("RegOpenKeyExW", status)),
+        };
+        let value_name = wide(VALUE_NAME);
+        // SAFETY: key 有效、value_name 为 NUL 结尾 UTF-16。
+        let status = unsafe { RegDeleteValueW(key.0, value_name.as_ptr()) };
+        match status {
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+            _ => Err(registry_error("RegDeleteValueW", status)),
+        }
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
 mod platform {
     use std::path::PathBuf;
 
@@ -348,5 +486,18 @@ mod macos_tests {
     #[test]
     fn plist_escapes_xml_special_characters() {
         assert_eq!(super::platform::escape_plist("a&b<c>"), "a&amp;b&lt;c&gt;");
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    #[test]
+    fn command_line_quotes_executable_and_appends_run() {
+        let command = super::platform::command_line(std::path::Path::new(
+            r"C:\Program Files\SnapFlow\snapflow.exe",
+        ));
+        assert_eq!(command.last(), Some(&0));
+        let text = String::from_utf16(&command[..command.len() - 1]).unwrap();
+        assert_eq!(text, r#""C:\Program Files\SnapFlow\snapflow.exe" run"#);
     }
 }

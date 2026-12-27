@@ -543,7 +543,7 @@ macOS 的 Retina 屏幕与 Windows 的高 DPI 会让实际像素量翻倍，预�
 2. macOS 闭环（已完成基础版本）：ScreenCaptureKit `SCScreenshotManager` 按需采集光标所在显示器，权限检查与提示；冻结帧覆盖窗口（Slint 视图 + `raw-window-handle-06` 调整 `NSWindow`）；走通“触发 → 采集 → 框选 → OCR → 文本进剪贴板”，记录延迟基线。多显示器/分数缩放验收与正式 `.app` 分发留到打包阶段。
 3. KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen` 采集，`.desktop` 权限声明；覆盖窗口先试无边框全屏 toplevel，不可靠则做 layer-shell 外壳；接入快捷键，走通端到端闭环。其他 Wayland 合成器放到可用性阶段之后评估。
 4. Linux X11：XShm + XRandR 按显示器采集与光标所在显示器判断，置顶覆盖窗口，接入快捷键并走通端到端。
-5. Windows（核心闭环已验证，继续补齐常驻集成）：GDI BitBlt 按显示器采集、per-monitor DPI、置顶覆盖窗口与排除自身窗口，接入全局热键与系统托盘并走通端到端。单实例命名管道、开机自启、热键录制与打包继续推进；HDR / 独占全屏需要时再评估 WGC 后端。
+5. Windows（核心闭环已验证，继续补齐常驻集成）：GDI BitBlt 按显示器采集、per-monitor DPI、置顶覆盖窗口与排除自身窗口，接入全局热键、系统托盘与登录自启并走通端到端。单实例命名管道、热键录制与打包继续推进；HDR / 独占全屏需要时再评估 WGC 后端。
 6. 翻译与可用性（进行中）：本地 Opus-MT 翻译、把译文合成回选区截图的翻译窗口已完成；远程翻译、历史、缓存、控制台翻译设置界面与模型下载管理待做。
 7. 扩展与优化：其他 Wayland 合成器、多显示器同时覆盖的评估、常驻采集流 / 预热（仅在延迟实测需要时）、窗口选择、放大镜、Lua 钩子、量化、KV 缓存、执行提供者选择与三平台打包基准。
 
