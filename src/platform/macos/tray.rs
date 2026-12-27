@@ -1,4 +1,5 @@
-//! macOS 菜单栏图标（NSStatusItem）：自定义菜单项通过 tag 映射到 TrayAction。
+//! macOS 菜单栏图标（NSStatusItem）：左键打开控制台，右键/Control-点击弹出菜单，
+//! 自定义菜单项通过 tag 映射到 TrayAction。
 
 use std::cell::RefCell;
 
@@ -7,10 +8,12 @@ use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSCellImagePosition, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem,
-    NSVariableStatusItemLength,
+    NSApplication, NSCellImagePosition, NSEventMask, NSEventModifierFlags, NSEventType, NSImage,
+    NSMenu, NSMenuItem, NSStatusBar, NSStatusBarButton, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::{MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSSize, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSData, NSObject, NSObjectProtocol, NSPoint, NSSize, NSString,
+};
 
 use super::super::tray::{TrayAction, TrayError};
 
@@ -44,6 +47,33 @@ type TrayCallback = Box<dyn Fn(TrayAction)>;
 
 thread_local! {
     static TRAY_CALLBACK: RefCell<Option<TrayCallback>> = RefCell::new(None);
+    /// 右键时从按钮弹出菜单；不把菜单挂到 status item 上，否则 AppKit 会拦截左键。
+    static TRAY_MENU: RefCell<Option<Retained<NSMenu>>> = RefCell::new(None);
+}
+
+fn invoke_action(action: TrayAction) {
+    TRAY_CALLBACK.with(|slot| {
+        if let Some(callback) = slot.borrow().as_ref() {
+            callback(action);
+        }
+    });
+}
+
+fn show_menu(button: &NSStatusBarButton) {
+    let menu = TRAY_MENU.with(|slot| slot.borrow().clone());
+    let Some(menu) = menu else {
+        return;
+    };
+    button.highlight(true);
+    menu.popUpMenuPositioningItem_atLocation_inView(
+        None,
+        NSPoint {
+            x: 0.0,
+            y: button.bounds().size.height,
+        },
+        Some(button),
+    );
+    button.highlight(false);
 }
 
 fn action_for_tag(tag: isize) -> Option<TrayAction> {
@@ -72,11 +102,32 @@ define_class!(
             let Some(action) = action_for_tag(sender.tag()) else {
                 return;
             };
-            TRAY_CALLBACK.with(|slot| {
-                if let Some(callback) = slot.borrow().as_ref() {
-                    callback(action);
-                }
+            invoke_action(action);
+        }
+
+        #[unsafe(method(handleButtonClick:))]
+        fn handle_button_click(&self, sender: &NSStatusBarButton) {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let event = NSApplication::sharedApplication(mtm).currentEvent();
+            let secondary = event.is_some_and(|event| {
+                let kind = event.r#type();
+                let control =
+                    (event.modifierFlags().0 & NSEventModifierFlags::Control.0) != 0;
+                matches!(
+                    kind,
+                    NSEventType::RightMouseUp
+                        | NSEventType::RightMouseDown
+                        | NSEventType::RightMouseDragged
+                ) || (control
+                    && matches!(kind, NSEventType::LeftMouseUp | NSEventType::LeftMouseDown))
             });
+            if secondary {
+                show_menu(sender);
+            } else {
+                invoke_action(TrayAction::OpenConsole);
+            }
         }
     }
 );
@@ -100,9 +151,6 @@ impl MacosTray {
     pub fn install(on_action: impl Fn(TrayAction) + 'static) -> Result<Self, TrayError> {
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| TrayError::Native("not on main thread".into()))?;
-        TRAY_CALLBACK.with(|slot| {
-            *slot.borrow_mut() = Some(Box::new(on_action));
-        });
 
         let target = TrayMenuTarget::new(mtm);
         let menu = NSMenu::new(mtm);
@@ -140,7 +188,6 @@ impl MacosTray {
 
         let status_item =
             NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-        status_item.setMenu(Some(&menu));
         let button = status_item
             .button(mtm)
             .ok_or_else(|| TrayError::Native("status item has no button".into()))?;
@@ -153,6 +200,21 @@ impl MacosTray {
             button.setTitle(&NSString::from_str("SF"));
         }
         button.setToolTip(Some(&NSString::from_str("SnapFlow — 监听中")));
+
+        // 不设置 `status_item.menu`，由按钮 action 区分左键（打开控制台）与
+        // 右键 / Control-点击（弹出菜单）。
+        button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
+        // SAFETY: target 是有效的 Objective-C 对象，action 是已定义的方法选择器。
+        unsafe {
+            button.setTarget(Some(target.as_ref()));
+            button.setAction(Some(sel!(handleButtonClick:)));
+        }
+        TRAY_CALLBACK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(on_action));
+        });
+        TRAY_MENU.with(|slot| {
+            *slot.borrow_mut() = Some(menu);
+        });
 
         Ok(Self {
             status_item,
@@ -185,6 +247,9 @@ impl Drop for MacosTray {
     fn drop(&mut self) {
         NSStatusBar::systemStatusBar().removeStatusItem(&self.status_item);
         TRAY_CALLBACK.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+        TRAY_MENU.with(|slot| {
             *slot.borrow_mut() = None;
         });
     }
