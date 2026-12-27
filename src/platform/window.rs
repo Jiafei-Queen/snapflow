@@ -61,6 +61,12 @@ pub fn prepare_app() -> Result<(), WindowError> {
     super::windows::window::prepare_app()
 }
 
+/// GUI / 常驻启动时释放仅属于当前进程的控制台窗口（Windows）；其他平台无操作。
+pub fn detach_owned_console() {
+    #[cfg(target_os = "windows")]
+    super::windows::window::detach_owned_console();
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn prepare_app() -> Result<(), WindowError> {
     Err(WindowError::Unsupported("prepare_app"))

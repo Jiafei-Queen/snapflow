@@ -1,19 +1,24 @@
 //! Windows 原生窗口行为：置顶覆盖窗口、焦点、呈现回调与自身窗口排除。
 
 use std::cell::{Cell, RefCell};
+use std::os::windows::io::IntoRawHandle;
 use std::ptr::null_mut;
 use std::time::Duration;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::System::Console::{
+    FreeConsole, GetConsoleProcessList, GetConsoleWindow, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    SetStdHandle,
+};
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, SW_RESTORE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, SW_HIDE,
+    SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE,
     WDA_MONITOR, WINEVENT_OUTOFCONTEXT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
@@ -97,6 +102,49 @@ fn hwnd_of_handle(handle: &slint::WindowHandle) -> Result<HWND, WindowError> {
 pub fn prepare_app() -> Result<(), WindowError> {
     ensure_per_monitor_dpi_awareness();
     Ok(())
+}
+
+/// 当 GUI / 常驻进程由资源管理器或登录自启单独拉起时，释放系统为 console 子系统
+/// 创建的终端窗口；从已有终端启动时保持终端不变，便于查看日志与输出。
+pub fn detach_owned_console() {
+    let mut processes = [0u32; 4];
+    // SAFETY: 传入有效数组指针与容量；返回值是附加到当前控制台的进程数。
+    let count = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+    if count != 1 {
+        return;
+    }
+
+    // FreeConsole 后原控制台句柄会失效；先把 stdout/stderr 指向 NUL，避免后续
+    // println!/eprintln! 写失败触发 panic（Rust 标准库每次写入都会重新取句柄）。
+    if redirect_std_streams_to_nul() {
+        // SAFETY: 当前进程是该控制台唯一附加进程，释放后对应 Console Host 窗口
+        // 或 Windows Terminal 标签页会随之关闭。
+        if unsafe { FreeConsole() } != 0 {
+            return;
+        }
+    }
+
+    // 兜底：无法释放控制台时至少隐藏它，避免终端窗口常驻桌面。
+    // SAFETY: GetConsoleWindow 返回当前进程控制台窗口句柄，没有控制台时为空。
+    let window = unsafe { GetConsoleWindow() };
+    if !window.is_null() {
+        // SAFETY: window 是当前进程的控制台窗口，隐藏不关闭控制台。
+        unsafe {
+            ShowWindow(window, SW_HIDE);
+        }
+    }
+}
+
+fn redirect_std_streams_to_nul() -> bool {
+    let Ok(nul) = std::fs::OpenOptions::new().write(true).open("NUL") else {
+        return false;
+    };
+    // 句柄故意泄漏到进程结束：SetStdHandle 不接管所有权，关闭后标准流会失效。
+    let handle = nul.into_raw_handle();
+    // SAFETY: handle 是有效的 NUL 写句柄，标准输出/错误句柄槽位由系统维护。
+    let out = unsafe { SetStdHandle(STD_OUTPUT_HANDLE, handle) };
+    let err = unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) };
+    out != 0 && err != 0
 }
 
 pub fn queue_overlay_presentation(

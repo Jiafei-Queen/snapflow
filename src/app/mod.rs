@@ -97,6 +97,7 @@ pub fn run_capture(
     process_started: Instant,
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
+    platform::window::detach_owned_console();
     run(process_started, RunMode::OneShot, None, force_gpu)
 }
 
@@ -104,6 +105,7 @@ pub fn run_resident(
     process_started: Instant,
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
+    platform::window::detach_owned_console();
     launch_desktop(process_started, DesktopLaunch::Headless, force_gpu)
 }
 
@@ -111,6 +113,7 @@ pub fn run_gui(
     process_started: Instant,
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
+    platform::window::detach_owned_console();
     launch_desktop(process_started, DesktopLaunch::Gui, force_gpu)
 }
 
@@ -118,6 +121,7 @@ pub fn run_console(
     process_started: Instant,
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
+    platform::window::detach_owned_console();
     launch_desktop(process_started, DesktopLaunch::Console, force_gpu)
 }
 

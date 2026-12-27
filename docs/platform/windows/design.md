@@ -103,6 +103,13 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 - 注册表调用失败通过 `AutostartError::Register` 返回带 Win32 错误的可读消息，控制台提示并回读实际状态。
 - Windows 没有 `entry_path()` 对应的文件路径，返回 `None`。
 
+## 控制台子系统与终端窗口
+
+`snapflow.exe` 保持 Windows console 子系统，保证 `ocr`、`models`、`capture-frame` 等 CLI 子命令可在终端直接输出并由脚本等待。GUI / 常驻入口（无参数、`console`、`run`、`capture`）启动时调用 `platform::window::detach_owned_console()`：
+
+- 用 `GetConsoleProcessList` 判断当前进程是否是该控制台的唯一附加进程。登录自启或资源管理器直接启动时，系统会为 console 子系统程序新建控制台且只有本进程，此时先把 stdout / stderr 重定向到 `NUL`（避免 `FreeConsole` 后 `println!` / `eprintln!` 写失败触发 panic），再调用 `FreeConsole` 关闭控制台窗口或 Windows Terminal 标签页；失败时兜底用 `ShowWindow(GetConsoleWindow(), SW_HIDE)` 隐藏窗口。
+- 从已有终端启动时（shell、`cargo` 等进程也附着在同一控制台），不做任何处理，保留终端输出与交互。
+
 ## 入口与权限
 
 - Windows 没有屏幕录制权限，`preflight_screen_capture` / `request_screen_capture` 固定返回 `Granted`，权限卡与系统设置跳转不会触发；`open_screen_recording_settings` 为空操作。
@@ -131,7 +138,7 @@ Windows 真机（按验收项逐条确认）：
 5. 覆盖窗口显示时点击其他窗口应触发失焦取消。
 6. 拖动控制台 / 翻译窗口标题栏后松开鼠标，按钮仍可正常点击，光标不残留 move 样式，窗口不会进入“只能拖动”的状态。
 7. 托盘：`cargo run -- run` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
-8. 登录时启动：控制台设置页切换“登录时启动”成功且无平台未实现报错；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下出现 `SnapFlow` 值且数据为 `"<当前 exe 路径>" run`，再次切换后该值被删除；重新登录 Windows 后后台启动 `snapflow run` 并出现托盘图标，不弹控制台，也不出现缺少 `libunwind.dll` 等运行时 DLL 的系统错误。
+8. 登录时启动：控制台设置页切换“登录时启动”成功且无平台未实现报错；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下出现 `SnapFlow` 值且数据为 `"<当前 exe 路径>" run`，再次切换后该值被删除；重新登录 Windows 后后台启动 `snapflow run` 并出现托盘图标，不弹控制台、不残留终端窗口，也不出现缺少 `libunwind.dll` 等运行时 DLL 的系统错误。
 9. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
 
 ## 后续阶段
