@@ -73,6 +73,8 @@ impl DisplaySnapshot {
 }
 
 pub trait AppWindowHost {
+    fn set_geometry(&mut self, window: &slint::Window, geometry: WindowGeometry);
+
     fn queue_presentation(
         &mut self,
         window: &slint::Window,

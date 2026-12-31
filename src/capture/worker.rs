@@ -36,9 +36,14 @@ pub struct CaptureResult {
     pub outcome: Result<CapturedFrame, CaptureError>,
 }
 
-struct WorkerRequest {
-    generation: u64,
-    target: CaptureTarget,
+enum WorkerRequest {
+    Capture {
+        generation: u64,
+        target: CaptureTarget,
+    },
+    Displays {
+        reply: Sender<Result<Vec<DisplayInfo>, CaptureError>>,
+    },
 }
 
 pub struct CaptureWorker {
@@ -68,9 +73,25 @@ impl CaptureWorker {
         let generation = self.next_generation;
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         self.requests
-            .send(WorkerRequest { generation, target })
+            .send(WorkerRequest::Capture { generation, target })
             .map_err(|_| CaptureError::Unavailable("capture thread exited".into()))?;
         Ok(generation)
+    }
+
+    pub fn displays(&self, timeout: Duration) -> Result<Vec<DisplayInfo>, CaptureError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.requests
+            .send(WorkerRequest::Displays { reply: reply_tx })
+            .map_err(|_| CaptureError::Unavailable("capture thread exited".into()))?;
+        match reply_rx.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(CaptureError::CaptureTimeout {
+                stage: "waiting for display list",
+            }),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(CaptureError::Unavailable("capture thread exited".into()))
+            }
+        }
     }
 
     pub fn submit_cursor(&mut self) -> Result<u64, CaptureError> {
@@ -121,27 +142,45 @@ fn worker_loop(
     results: Sender<CaptureResult>,
 ) {
     while let Ok(request) = requests.recv() {
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            capture_once(backend.as_mut(), request.target)
-        }));
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(payload) => {
-                let _ = results.send(CaptureResult {
-                    generation: request.generation,
-                    outcome: Err(CaptureError::BackendPanicked(panic_message(payload))),
-                });
-                break;
+        match request {
+            WorkerRequest::Capture { generation, target } => {
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    capture_once(backend.as_mut(), target)
+                }));
+                let outcome = match outcome {
+                    Ok(outcome) => outcome,
+                    Err(payload) => {
+                        let _ = results.send(CaptureResult {
+                            generation,
+                            outcome: Err(CaptureError::BackendPanicked(panic_message(payload))),
+                        });
+                        break;
+                    }
+                };
+                if results
+                    .send(CaptureResult {
+                        generation,
+                        outcome,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
-        };
-        if results
-            .send(CaptureResult {
-                generation: request.generation,
-                outcome,
-            })
-            .is_err()
-        {
-            break;
+            WorkerRequest::Displays { reply } => {
+                let outcome = catch_unwind(AssertUnwindSafe(|| backend.displays()));
+                match outcome {
+                    Ok(result) => {
+                        let _ = reply.send(result);
+                    }
+                    Err(payload) => {
+                        let _ = reply.send(Err(CaptureError::BackendPanicked(panic_message(
+                            payload,
+                        ))));
+                        break;
+                    }
+                }
+            }
         }
     }
 }
@@ -375,6 +414,18 @@ mod tests {
         fn capture(&mut self, _display: DisplayId) -> Result<Frame, CaptureError> {
             panic!("模拟后端崩溃");
         }
+    }
+
+    #[test]
+    fn displays_query_returns_backend_displays() {
+        let worker = spawn(FakeCapture::new(
+            two_displays(),
+            LogicalPoint::new(10.0, 10.0),
+        ));
+        let displays = worker.displays(Duration::from_secs(1)).unwrap();
+        assert_eq!(displays.len(), 2);
+        assert_eq!(displays[0].id, DisplayId(1));
+        assert_eq!(displays[1].id, DisplayId(2));
     }
 
     #[test]

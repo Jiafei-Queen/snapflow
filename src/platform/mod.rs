@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::capture::{CaptureBackend, CaptureError, PermissionState};
-use crate::platform::contract::{OverlayError, OverlayEventSink, OverlayHost};
+use crate::platform::contract::{
+    AppWindowHost, HudError, HudHost, OverlayError, OverlayEventSink, OverlayHost,
+};
 
 pub mod autostart;
 pub mod contract;
@@ -72,6 +74,14 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
 
 pub fn create_overlay_host(sink: OverlayEventSink) -> Result<Box<dyn OverlayHost>, OverlayError> {
     Ok(Box::new(slint_host::SlintOverlayHost::new(sink)?))
+}
+
+pub fn create_app_window_host() -> Box<dyn AppWindowHost> {
+    Box::new(slint_host::SlintAppWindowHost::new())
+}
+
+pub fn create_hud_host() -> Result<Box<dyn HudHost>, HudError> {
+    Ok(Box::new(slint_host::SlintHudHost::new()?))
 }
 
 /// 在系统文件管理器中打开目录或文件。

@@ -1,4 +1,4 @@
-//! 采集服务线程：独占采集后端，按覆盖层宿主声明的格式准备显示缓冲后回传主线程。
+//! 采集服务线程：独占采集后端，按覆盖层宿主声明的格式准备显示缓冲并异步刷新显示器快照。
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,12 +8,16 @@ use std::time::{Duration, Instant};
 use super::events::{AppEvent, EventSink, PreparedCapture};
 use crate::capture::{CaptureError, CaptureWorker, CapturedFrame};
 use crate::platform;
-use crate::platform::contract::{OverlayPixelFormat, OverlayPixels, RgbaDisplayFrame};
+use crate::platform::contract::{
+    DisplaySnapshot, OverlayPixelFormat, OverlayPixels, RgbaDisplayFrame,
+};
 
 const CAPTURE_WAIT: Duration = Duration::from_secs(10);
+const DISPLAY_QUERY_WAIT: Duration = Duration::from_secs(3);
 
 enum Command {
     Capture(u64),
+    RefreshDisplays,
 }
 
 pub struct CaptureService {
@@ -36,13 +40,20 @@ impl CaptureService {
                     "failed to start capture service thread: {error}"
                 ))
             })?;
-        Ok(Self { commands })
+        let service = Self { commands };
+        service.refresh_displays();
+        Ok(service)
     }
 
     pub fn trigger(&self, generation: u64) -> Result<(), CaptureError> {
         self.commands
             .send(Command::Capture(generation))
             .map_err(|_| CaptureError::Unavailable("capture service thread exited".into()))
+    }
+
+    /// 异步请求刷新显示器快照，不阻塞调用线程。
+    pub fn refresh_displays(&self) {
+        let _ = self.commands.send(Command::RefreshDisplays);
     }
 }
 
@@ -52,12 +63,21 @@ fn service_loop(
     commands: Receiver<Command>,
     sink: Arc<EventSink>,
 ) {
-    while let Ok(Command::Capture(generation)) = commands.recv() {
-        let outcome = capture_once(&mut worker, pixel_format);
-        sink.emit(AppEvent::CaptureReady {
-            generation,
-            outcome,
-        });
+    while let Ok(command) = commands.recv() {
+        match command {
+            Command::Capture(generation) => {
+                let outcome = capture_once(&mut worker, pixel_format);
+                sink.emit(AppEvent::CaptureReady {
+                    generation,
+                    outcome,
+                });
+            }
+            Command::RefreshDisplays => {
+                if let Ok(displays) = worker.displays(DISPLAY_QUERY_WAIT) {
+                    sink.emit(AppEvent::DisplaySnapshot(DisplaySnapshot::new(displays)));
+                }
+            }
+        }
     }
 }
 

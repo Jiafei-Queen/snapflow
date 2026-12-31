@@ -19,7 +19,6 @@ use slint::{
 
 use crate::capture::{
     CaptureError, CaptureTimings, DisplayInfo, Frame, LogicalPoint, LogicalRect, PixelRect,
-    display_at,
 };
 use crate::config::{self, Config};
 use crate::console::{
@@ -33,7 +32,9 @@ use crate::overlay::state::{OverlayInput, OverlayKey, OverlayOutcome, OverlaySta
 use crate::overlay::visual::{OverlayVisual, project_with_action};
 use crate::pipeline::{OcrJob, OcrReady, OcrTimings, OcrWorker, PipelineError, default_model_dir};
 use crate::platform::contract::{
-    APP_ID, DismissFocus, OverlayEvent, OverlayHost, OverlayRequest, PointerPhase,
+    APP_ID, AppWindowHost, DismissFocus, DisplaySnapshot, HudHost, HudKind, HudRequest,
+    OverlayEvent, OverlayHost, OverlayRequest, PointerPhase, PresentationKind, WindowGeometry,
+    WindowRole,
 };
 use crate::platform::geometry::logical_to_pixel;
 use crate::platform::hotkey_capture::Session as HotkeyCaptureSession;
@@ -45,10 +46,7 @@ use crate::translate::{
     CropRgba, Language, OcrBlock, PreparedTranslation, TranslateJob, TranslateReady,
     TranslateWorker, catalog as translate_catalog, store as translate_store, translate_geometry,
 };
-use crate::ui::{
-    ConsoleWindow, ModelItem, PermissionDialog, StatusHud, StatusKind, TranslateItem,
-    TranslateWindow,
-};
+use crate::ui::{ConsoleWindow, ModelItem, PermissionDialog, TranslateItem, TranslateWindow};
 
 use capture_service::CaptureService;
 use events::{AppEvent, EventSink, PreparedCapture, WakeHandle};
@@ -181,13 +179,14 @@ fn run(
     slint::set_xdg_app_id(APP_ID).map_err(slint_error)?;
     platform::window::prepare_app()?;
     let permission_dialog = PermissionDialog::new().map_err(slint_error)?;
-    let status_hud = StatusHud::new().map_err(slint_error)?;
     let translate_window = TranslateWindow::new().map_err(slint_error)?;
     let console_window = ConsoleWindow::new().map_err(slint_error)?;
 
     let (event_tx, event_rx) = mpsc::channel();
     let wake = WakeHandle::slint_event_loop();
     let sink = EventSink::new(event_tx, wake.clone());
+    let window_host = platform::create_app_window_host();
+    let hud_host = platform::create_hud_host()?;
     let overlay_host = platform::create_overlay_host({
         let overlay_sink = sink.clone();
         Arc::new(move |event| overlay_sink.emit(AppEvent::Overlay(event)))
@@ -264,8 +263,9 @@ fn run(
 
     let app = Rc::new(RefCell::new(App::new(
         overlay_host,
+        window_host,
+        hud_host,
         permission_dialog,
-        status_hud,
         translate_window,
         console_window,
         event_rx,
@@ -381,12 +381,7 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
         let weak = weak.clone();
         move || {
             if let Some(app) = weak.upgrade() {
-                let app = app.borrow();
-                if let Err(error) =
-                    platform::window::begin_window_drag(app.permission_dialog.window())
-                {
-                    eprintln!("Failed to drag permission window: {error}");
-                }
+                app.borrow_mut().begin_drag_permission();
             }
         }
     });
@@ -427,12 +422,7 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
         let weak = weak.clone();
         move || {
             if let Some(app) = weak.upgrade() {
-                let app = app.borrow();
-                if let Err(error) =
-                    platform::window::begin_window_drag(app.translate_window.window())
-                {
-                    eprintln!("Failed to drag translation window: {error}");
-                }
+                app.borrow_mut().begin_drag_translate();
             }
         }
     });
@@ -441,11 +431,7 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
         let weak = weak.clone();
         move || {
             if let Some(app) = weak.upgrade() {
-                let app = app.borrow();
-                if let Err(error) = platform::window::begin_window_drag(app.console_window.window())
-                {
-                    eprintln!("Failed to drag console window: {error}");
-                }
+                app.borrow_mut().begin_drag_console();
             }
         }
     });
@@ -787,10 +773,12 @@ struct TranslateModelDownloadState {
 
 struct App {
     overlay_host: Box<dyn OverlayHost>,
+    window_host: Box<dyn AppWindowHost>,
+    hud_host: Box<dyn HudHost>,
     permission_dialog: PermissionDialog,
-    status_hud: StatusHud,
     translate_window: TranslateWindow,
     console_window: ConsoleWindow,
+    display_snapshot: Option<DisplaySnapshot>,
     events: mpsc::Receiver<AppEvent>,
     sink: Arc<EventSink>,
     capture_service: CaptureService,
@@ -854,8 +842,9 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn new(
         overlay_host: Box<dyn OverlayHost>,
+        window_host: Box<dyn AppWindowHost>,
+        hud_host: Box<dyn HudHost>,
         permission_dialog: PermissionDialog,
-        status_hud: StatusHud,
         translate_window: TranslateWindow,
         console_window: ConsoleWindow,
         events: mpsc::Receiver<AppEvent>,
@@ -874,10 +863,12 @@ impl App {
         let translate_target = parse_translate_config(&config).unwrap_or(Language::Zh);
         let mut app = Self {
             overlay_host,
+            window_host,
+            hud_host,
             permission_dialog,
-            status_hud,
             translate_window,
             console_window,
+            display_snapshot: None,
             events,
             sink,
             capture_service,
@@ -980,9 +971,13 @@ impl App {
             AppEvent::OcrReady(ready) => self.handle_ocr_ready(ready),
             AppEvent::TranslateReady(ready) => self.handle_translate_ready(ready),
             AppEvent::Overlay(event) => self.handle_overlay_event(event),
+            AppEvent::DisplaySnapshot(snapshot) => {
+                self.display_snapshot = Some(snapshot);
+            }
+            AppEvent::WindowPresented(role) => self.handle_window_presented(role),
             AppEvent::DismissStatus { token } => {
                 if token == self.status_token && self.status_visible {
-                    let _ = self.status_hud.hide();
+                    self.hud_host.dismiss(token);
                     self.status_visible = false;
                     self.quit_if_oneshot();
                 }
@@ -1042,7 +1037,7 @@ impl App {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
         if self.status_visible {
-            let _ = self.status_hud.hide();
+            self.hud_host.dismiss(self.status_token);
             self.status_visible = false;
             self.status_token = self.status_token.wrapping_add(1);
         }
@@ -1078,7 +1073,7 @@ impl App {
         if let Err(error) = self.capture_service.trigger(generation) {
             self.awaiting_capture = None;
             self.show_status(
-                StatusKind::Error,
+                HudKind::Error,
                 &format!("无法开始采集：{error}"),
                 1,
                 ERROR_HUD_HOLD,
@@ -1104,7 +1099,7 @@ impl App {
             Err(error) => {
                 self.log_diag("capture failed");
                 self.show_status(
-                    StatusKind::Error,
+                    HudKind::Error,
                     &format!("采集失败：{error}"),
                     1,
                     ERROR_HUD_HOLD,
@@ -1200,7 +1195,54 @@ impl App {
     fn fail_and_finish(&mut self, message: &str) {
         self.hide_overlay_without_restore();
         self.log_diag("failed");
-        self.show_status(StatusKind::Error, message, 1, ERROR_HUD_HOLD, None);
+        self.show_status(HudKind::Error, message, 1, ERROR_HUD_HOLD, None);
+    }
+
+    fn handle_window_presented(&mut self, role: WindowRole) {
+        match role {
+            WindowRole::Permission => {
+                if !self.permission_visible {
+                    return;
+                }
+                if let Err(error) = self.window_host.focus(self.permission_dialog.window()) {
+                    eprintln!("Failed to focus permission window: {error}");
+                }
+                self.permission_dialog.invoke_grab_focus();
+            }
+            WindowRole::Translate => {
+                if !self.translate_visible {
+                    return;
+                }
+                if let Err(error) = self.window_host.focus(self.translate_window.window()) {
+                    eprintln!("Failed to focus translation window: {error}");
+                }
+                self.translate_window.invoke_grab_focus();
+            }
+            WindowRole::Console => {
+                if self.console_visible {
+                    self.console_window.invoke_grab_focus();
+                }
+            }
+            WindowRole::Overlay | WindowRole::Hud => {}
+        }
+    }
+
+    fn begin_drag_permission(&mut self) {
+        if let Err(error) = self.window_host.begin_drag(self.permission_dialog.window()) {
+            eprintln!("Failed to drag permission window: {error}");
+        }
+    }
+
+    fn begin_drag_translate(&mut self) {
+        if let Err(error) = self.window_host.begin_drag(self.translate_window.window()) {
+            eprintln!("Failed to drag translation window: {error}");
+        }
+    }
+
+    fn begin_drag_console(&mut self) {
+        if let Err(error) = self.window_host.begin_drag(self.console_window.window()) {
+            eprintln!("Failed to drag console window: {error}");
+        }
     }
 
     fn apply_overlay_visual(&mut self) {
@@ -1334,7 +1376,7 @@ impl App {
             self.awaiting_ocr = None;
             self.log_diag("failed");
             self.show_status(
-                StatusKind::Error,
+                HudKind::Error,
                 &format!("无法提交识别任务：{error}"),
                 1,
                 ERROR_HUD_HOLD,
@@ -1400,7 +1442,7 @@ impl App {
                         let message = format!("已复制 {} 行文字", text.lines);
                         self.log_diag("done");
                         self.show_status(
-                            StatusKind::Success,
+                            HudKind::Success,
                             &message,
                             0,
                             SUCCESS_HUD_HOLD,
@@ -1415,7 +1457,7 @@ impl App {
                         self.last_result = Some(format!("上次结果：写入剪贴板失败：{error}"));
                         self.log_diag("clipboard failed");
                         self.show_status(
-                            StatusKind::Error,
+                            HudKind::Error,
                             &format!("已识别文字，但写入剪贴板失败：{error}"),
                             1,
                             ERROR_HUD_HOLD,
@@ -1440,7 +1482,7 @@ impl App {
                         let message = "翻译失败：缺少裁剪图像数据";
                         self.last_result = Some(format!("上次结果：{message}"));
                         self.show_status(
-                            StatusKind::Error,
+                            HudKind::Error,
                             message,
                             1,
                             ERROR_HUD_HOLD,
@@ -1453,7 +1495,7 @@ impl App {
                 self.last_result = Some("上次结果：未识别到文字".into());
                 self.log_diag("no text");
                 self.show_status(
-                    StatusKind::Empty,
+                    HudKind::Empty,
                     "未识别到文字",
                     0,
                     EMPTY_HUD_HOLD,
@@ -1467,76 +1509,55 @@ impl App {
                 let message = format!("识别失败：{error}");
                 self.last_result = Some(format!("上次结果：{message}"));
                 self.log_diag("OCR failed");
-                self.show_status(StatusKind::Error, &message, 1, ERROR_HUD_HOLD, Some(bounds));
+                self.show_status(HudKind::Error, &message, 1, ERROR_HUD_HOLD, Some(bounds));
             }
         }
         self.sync_console();
     }
 
-    fn current_display(&self) -> (LogicalRect, f32) {
-        let mut backend = match platform::create_capture_backend() {
-            Ok(backend) => backend,
-            Err(_) => return (LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0),
-        };
-        let cursor = backend.cursor_position().ok();
-        let displays = backend.displays().ok();
-        if let (Some(cursor), Some(displays)) = (cursor, displays)
-            && let Some(display) = display_at(&displays, cursor)
-                .or_else(|| displays.iter().find(|display| display.primary))
-                .or_else(|| displays.first())
+    fn cached_display_geometry(&self) -> WindowGeometry {
+        if let Some(display) = self
+            .display_snapshot
+            .as_ref()
+            .and_then(DisplaySnapshot::preferred_display)
         {
-            return (display.logical_bounds, display.scale);
+            return WindowGeometry::new(display.logical_bounds, display.scale);
         }
-        (LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0)
+        WindowGeometry::new(LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0)
     }
 
     fn show_status(
         &mut self,
-        kind: StatusKind,
+        kind: HudKind,
         message: &str,
         exit_code: i32,
         hold: Duration,
         bounds: Option<(LogicalRect, f32)>,
     ) {
         self.exit_code = exit_code;
-        if kind == StatusKind::Error {
+        if kind == HudKind::Error {
             self.last_error = Some(message.to_string());
         }
         if self.status_visible {
-            let _ = self.status_hud.hide();
+            self.hud_host.dismiss(self.status_token);
             self.status_visible = false;
         }
         self.status_token = self.status_token.wrapping_add(1);
         let token = self.status_token;
-        let (bounds, scale) = bounds.unwrap_or_else(|| self.current_display());
-        let layout = status::layout(kind, message);
-        let (width, height) = (layout.width, layout.height);
-        let (x, y) = status::bottom_center(bounds, width, height);
+        let display_bounds = bounds
+            .map(|(bounds, scale)| WindowGeometry::new(bounds, scale))
+            .unwrap_or_else(|| self.cached_display_geometry());
 
-        self.status_hud.set_kind(kind);
-        self.status_hud.set_message(layout.text.into());
-        self.status_hud.set_hud_width(layout.width);
-        self.status_hud.set_hud_height(layout.height);
-        platform::window::set_window_geometry(
-            self.status_hud.window(),
-            x,
-            y,
-            f64::from(width),
-            f64::from(height),
-            scale,
-        );
-        if let Err(error) = platform::window::queue_hud_presentation(self.status_hud.window()) {
-            eprintln!("Failed to prepare status HUD: {error}");
-            self.quit_if_oneshot();
-            return;
-        }
-        if let Err(error) = self.status_hud.show() {
-            platform::window::cancel_queued_presentation();
+        if let Err(error) = self.hud_host.show(HudRequest {
+            token,
+            kind,
+            message: message.to_string(),
+            display_bounds: Some(display_bounds),
+        }) {
             eprintln!("Failed to show status HUD: {error}");
             self.quit_if_oneshot();
             return;
         }
-        platform::window::restore_previous_app();
         self.status_visible = true;
 
         let sink = self.sink.clone();
@@ -1557,28 +1578,20 @@ impl App {
         self.apply_permission_ui(&view);
 
         if !self.permission_visible {
-            let (bounds, scale) = self.current_display();
-            let (x, y) = dialog_position(bounds, DIALOG_WIDTH, DIALOG_HEIGHT);
-            platform::window::set_window_geometry(
-                self.permission_dialog.window(),
-                x,
-                y,
-                f64::from(DIALOG_WIDTH),
-                f64::from(DIALOG_HEIGHT),
-                scale,
+            let display = self.cached_display_geometry();
+            let (x, y) = dialog_position(display.bounds, DIALOG_WIDTH, DIALOG_HEIGHT);
+            let geometry = WindowGeometry::new(
+                LogicalRect::new(x, y, f64::from(DIALOG_WIDTH), f64::from(DIALOG_HEIGHT)),
+                display.scale,
             );
-            let weak_dialog = self.permission_dialog.as_weak();
-            if let Err(error) = platform::window::queue_dialog_presentation(
+            let sink = self.sink.clone();
+            if let Err(error) = self.window_host.queue_presentation(
                 self.permission_dialog.window(),
-                move || {
-                    let Some(ui) = weak_dialog.upgrade() else {
-                        return;
-                    };
-                    if let Err(error) = platform::window::focus_window(ui.window()) {
-                        eprintln!("Failed to focus permission window: {error}");
-                    }
-                    ui.invoke_grab_focus();
-                },
+                PresentationKind::Dialog,
+                Some(geometry),
+                Box::new(move || {
+                    sink.emit(AppEvent::WindowPresented(WindowRole::Permission));
+                }),
             ) {
                 eprintln!("Failed to prepare permission window: {error}");
                 self.exit_code = 1;
@@ -1586,7 +1599,7 @@ impl App {
                 return;
             }
             if let Err(error) = self.permission_dialog.show() {
-                platform::window::cancel_queued_presentation();
+                self.window_host.cancel_queued_presentation();
                 eprintln!("Failed to show permission dialog: {error}");
                 self.exit_code = 1;
                 self.quit_if_oneshot();
@@ -1694,7 +1707,7 @@ impl App {
             }
             PermissionAction::Cancel => {
                 self.close_permission();
-                platform::window::restore_previous_app();
+                self.window_host.restore_previous_app();
                 self.exit_code = 0;
                 self.quit_if_oneshot();
             }
@@ -1779,7 +1792,7 @@ impl App {
         if let Err(error) = self.present_translate_window() {
             eprintln!("Failed to show translation window: {error}");
             self.show_status(
-                StatusKind::Error,
+                HudKind::Error,
                 &format!("无法显示翻译窗口：{error}"),
                 1,
                 ERROR_HUD_HOLD,
@@ -1789,19 +1802,23 @@ impl App {
     }
 
     fn apply_translate_geometry(
-        &self,
+        &mut self,
         geometry: &crate::translate::scene::TranslateGeometry,
         scale: f32,
     ) {
-        let window = &self.translate_window;
-        platform::window::set_window_geometry(
-            window.window(),
-            geometry.window_x,
-            geometry.window_y,
-            geometry.window_width,
-            geometry.window_height,
-            scale,
+        self.window_host.set_geometry(
+            self.translate_window.window(),
+            WindowGeometry::new(
+                LogicalRect::new(
+                    geometry.window_x,
+                    geometry.window_y,
+                    geometry.window_width,
+                    geometry.window_height,
+                ),
+                scale,
+            ),
         );
+        let window = &self.translate_window;
         window.set_window_width(geometry.window_width as f32);
         window.set_window_height(geometry.window_height as f32);
         window.set_stage_width(geometry.stage_width as f32);
@@ -1813,25 +1830,25 @@ impl App {
 
     fn present_translate_window(&mut self) -> Result<(), String> {
         if self.translate_visible {
-            if let Err(error) = platform::window::focus_window(self.translate_window.window()) {
+            if let Err(error) = self.window_host.focus(self.translate_window.window()) {
                 eprintln!("Failed to focus translation window: {error}");
             }
             self.translate_window.invoke_grab_focus();
             return Ok(());
         }
-        let weak_window = self.translate_window.as_weak();
-        platform::window::queue_dialog_presentation(self.translate_window.window(), move || {
-            let Some(ui) = weak_window.upgrade() else {
-                return;
-            };
-            if let Err(error) = platform::window::focus_window(ui.window()) {
-                eprintln!("Failed to focus translation window: {error}");
-            }
-            ui.invoke_grab_focus();
-        })
-        .map_err(|error| error.to_string())?;
+        let sink = self.sink.clone();
+        self.window_host
+            .queue_presentation(
+                self.translate_window.window(),
+                PresentationKind::Dialog,
+                None,
+                Box::new(move || {
+                    sink.emit(AppEvent::WindowPresented(WindowRole::Translate));
+                }),
+            )
+            .map_err(|error| error.to_string())?;
         if let Err(error) = self.translate_window.show() {
-            platform::window::cancel_queued_presentation();
+            self.window_host.cancel_queued_presentation();
             return Err(error.to_string());
         }
         self.translate_visible = true;
@@ -1952,7 +1969,7 @@ impl App {
 
     fn close_translate_window(&mut self) {
         self.hide_translate_without_restore();
-        platform::window::restore_previous_app();
+        self.window_host.restore_previous_app();
         self.exit_code = 0;
         self.quit_if_oneshot();
     }
@@ -2048,25 +2065,22 @@ impl App {
             }
         }
         self.refresh_checks();
+        self.capture_service.refresh_displays();
         if !self.console_visible {
-            let (bounds, scale) = self.current_display();
-            let (x, y) = dialog_position(bounds, CONSOLE_WIDTH, CONSOLE_HEIGHT);
-            platform::window::set_window_geometry(
-                self.console_window.window(),
-                x,
-                y,
-                f64::from(CONSOLE_WIDTH),
-                f64::from(CONSOLE_HEIGHT),
-                scale,
+            let display = self.cached_display_geometry();
+            let (x, y) = dialog_position(display.bounds, CONSOLE_WIDTH, CONSOLE_HEIGHT);
+            let geometry = WindowGeometry::new(
+                LogicalRect::new(x, y, f64::from(CONSOLE_WIDTH), f64::from(CONSOLE_HEIGHT)),
+                display.scale,
             );
-            let weak = self.console_window.as_weak();
-            if let Err(error) = platform::window::queue_console_presentation(
+            let sink = self.sink.clone();
+            if let Err(error) = self.window_host.queue_presentation(
                 self.console_window.window(),
-                move || {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.invoke_grab_focus();
-                    }
-                },
+                PresentationKind::Console,
+                Some(geometry),
+                Box::new(move || {
+                    sink.emit(AppEvent::WindowPresented(WindowRole::Console));
+                }),
             ) {
                 let message = format!("无法准备控制台窗口：{error}");
                 self.last_error = Some(message.clone());
@@ -2074,7 +2088,7 @@ impl App {
                 return;
             }
             if let Err(error) = self.console_window.show() {
-                platform::window::cancel_queued_presentation();
+                self.window_host.cancel_queued_presentation();
                 eprintln!("Failed to show console window: {error}");
                 let message = format!("无法显示控制台：{error}");
                 self.last_error = Some(message.clone());
@@ -2084,7 +2098,7 @@ impl App {
             self.console_visible = true;
         } else {
             self.sync_console();
-            if let Err(error) = platform::window::focus_window(self.console_window.window()) {
+            if let Err(error) = self.window_host.focus(self.console_window.window()) {
                 eprintln!("Failed to focus console window: {error}");
             }
             self.console_window.invoke_grab_focus();

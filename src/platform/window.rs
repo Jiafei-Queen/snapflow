@@ -1,10 +1,8 @@
-//! 覆盖窗口与普通窗口的原生行为兼容入口。
+//! 进程启动窗口策略与旧有系统设置跳转入口。
 //!
-//! 内部统一委托给每线程共享的 `SlintWindowRuntime`，保证阶段 1A 过渡期间
-//! `OverlayHost` 与既有普通窗口调用共用同一份待呈现队列和前台应用状态。
+//! 覆盖层与普通窗口的呈现、焦点、拖动、光标和焦点归还均已迁至 `OverlayHost`、
+//! `AppWindowHost` 与 `HudHost`（共享每线程 `SlintWindowRuntime`）。
 
-use crate::capture::LogicalRect;
-use crate::platform::contract::{PresentationKind, WindowGeometry};
 use crate::platform::slint_host::{SlintWindowRuntime, runtime::to_legacy_window_error};
 
 #[derive(Debug, thiserror::Error)]
@@ -17,21 +15,6 @@ pub enum WindowError {
     Native(String),
 }
 
-/// 按目标显示器的逻辑坐标与缩放设置窗口几何。
-pub fn set_window_geometry(
-    window: &slint::Window,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    scale: f32,
-) {
-    SlintWindowRuntime::current().set_window_geometry(
-        window,
-        WindowGeometry::new(LogicalRect::new(x, y, width, height), scale),
-    );
-}
-
 pub fn prepare_app() -> Result<(), WindowError> {
     SlintWindowRuntime::current()
         .prepare_app()
@@ -42,54 +25,6 @@ pub fn prepare_app() -> Result<(), WindowError> {
 pub fn detach_owned_console() {
     #[cfg(target_os = "windows")]
     super::windows::window::detach_owned_console();
-}
-
-pub fn queue_dialog_presentation(
-    window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    SlintWindowRuntime::current()
-        .queue_presentation(window, PresentationKind::Dialog, None, move |_| {
-            on_presented()
-        })
-        .map_err(to_legacy_window_error)
-}
-
-pub fn queue_console_presentation(
-    window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    SlintWindowRuntime::current()
-        .queue_presentation(window, PresentationKind::Console, None, move |_| {
-            on_presented()
-        })
-        .map_err(to_legacy_window_error)
-}
-
-pub fn queue_hud_presentation(window: &slint::Window) -> Result<(), WindowError> {
-    SlintWindowRuntime::current()
-        .queue_presentation(window, PresentationKind::Hud, None, |_| {})
-        .map_err(to_legacy_window_error)
-}
-
-pub fn cancel_queued_presentation() {
-    SlintWindowRuntime::current().cancel_queued_presentation();
-}
-
-pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
-    SlintWindowRuntime::current()
-        .focus_window(window)
-        .map_err(to_legacy_window_error)
-}
-
-pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    SlintWindowRuntime::current()
-        .begin_window_drag(window)
-        .map_err(to_legacy_window_error)
-}
-
-pub fn restore_previous_app() {
-    SlintWindowRuntime::current().restore_previous_app();
 }
 
 #[cfg(target_os = "macos")]

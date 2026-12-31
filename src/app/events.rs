@@ -11,7 +11,7 @@ use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
 use crate::console::ModelDownloadInfo;
 use crate::hotkey::HotkeyAction;
 use crate::pipeline::OcrReady;
-use crate::platform::contract::{OverlayEvent, OverlayPixels};
+use crate::platform::contract::{DisplaySnapshot, OverlayEvent, OverlayPixels, WindowRole};
 use crate::platform::hotkey_capture::CapturedKey;
 use crate::platform::instance::InstanceCommand;
 use crate::platform::tray::TrayAction;
@@ -34,6 +34,8 @@ pub enum AppEvent {
     OcrReady(OcrReady),
     TranslateReady(TranslateReady),
     Overlay(OverlayEvent),
+    DisplaySnapshot(DisplaySnapshot),
+    WindowPresented(WindowRole),
     DismissStatus {
         token: u64,
     },
