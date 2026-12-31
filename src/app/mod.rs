@@ -695,6 +695,14 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_copy_autostart_snippet({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().copy_autostart_snippet();
+            }
+        }
+    });
     app.borrow().console_window.on_edit_hotkey({
         let weak = weak.clone();
         move |action| {
@@ -2511,6 +2519,18 @@ impl App {
         console.set_has_hotkey_message(self.hotkey_message.is_some());
         console.set_open_console_on_launch(self.config.general.open_console_on_launch);
         console.set_launch_at_login(self.config.general.launch_at_login);
+        match autostart::support() {
+            autostart::AutostartSupport::Managed => {
+                console.set_autostart_managed(true);
+                console.set_autostart_snippet_summary("".into());
+                console.set_autostart_snippet("".into());
+            }
+            autostart::AutostartSupport::ConfigSnippet { summary, snippet } => {
+                console.set_autostart_managed(false);
+                console.set_autostart_snippet_summary(summary.into());
+                console.set_autostart_snippet(snippet.into());
+            }
+        }
         console.set_diagnostics_text(self.diagnostics_content().into());
         console.set_toast_text(self.toast.clone().unwrap_or_default().into());
         console.set_has_toast(self.toast.is_some());
@@ -3212,6 +3232,21 @@ impl App {
                 let message = format!("无法更新登录时启动：{error}");
                 self.last_error = Some(message.clone());
                 self.config.general.launch_at_login = autostart::is_enabled();
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn copy_autostart_snippet(&mut self) {
+        let autostart::AutostartSupport::ConfigSnippet { snippet, .. } = autostart::support()
+        else {
+            return;
+        };
+        match self.clipboard.set_text(snippet) {
+            Ok(()) => self.set_toast("已复制自启动配置片段"),
+            Err(error) => {
+                let message = format!("复制自启动片段失败：{error}");
+                self.last_error = Some(message.clone());
                 self.set_toast(message);
             }
         }

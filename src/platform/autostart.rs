@@ -26,6 +26,18 @@ pub enum AutostartError {
     Register(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutostartSupport {
+    /// 系统支持应用直接切换登录自启动。
+    Managed,
+    /// 当前桌面/合成器不读取系统自启动项，需将片段加入桌面配置文件。
+    ConfigSnippet { summary: String, snippet: String },
+}
+
+pub fn support() -> AutostartSupport {
+    platform::support()
+}
+
 pub fn is_enabled() -> bool {
     platform::is_enabled()
 }
@@ -106,6 +118,10 @@ mod platform {
 </dict>
 </plist>
 "#;
+
+    pub fn support() -> super::AutostartSupport {
+        super::AutostartSupport::Managed
+    }
 
     pub fn entry_path() -> Option<PathBuf> {
         let home = std::env::var_os("HOME")?;
@@ -253,11 +269,113 @@ mod platform {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::{AutostartError, write_atomic};
+    use super::{AutostartError, AutostartSupport, write_atomic};
+    #[cfg(target_os = "linux")]
+    use crate::platform::linux::hotkeys::external::shell_quote_arg;
+    #[cfg(target_os = "linux")]
+    use crate::platform::linux::session::{DesktopEnvironment, LinuxSession};
 
-    const DESKTOP_TEMPLATE: &str = "[Desktop Entry]\nType=Application\nName=SnapFlow\nExec=\"{exe}\" run\nTerminal=false\nX-GNOME-Autostart-enabled=true\n";
+    /// 按 FreeDesktop Desktop Entry 规范转义 `Exec` 的单个参数。
+    ///
+    /// 依次处理：
+    /// 1. 含空格或保留字符时用双引号包裹并转义 `"`、`` ` ``、`$`、`\`；
+    /// 2. 将字段码 `%` 转义为 `%%`；
+    /// 3. 按 `.desktop` 字符串值规则把 `\` 转义为 `\\`。
+    pub(super) fn escape_desktop_exec_arg(arg: &str) -> String {
+        let needs_quotes = arg.is_empty()
+            || arg.chars().any(|ch| {
+                matches!(
+                    ch,
+                    ' ' | '\t'
+                        | '\n'
+                        | '"'
+                        | '\''
+                        | '\\'
+                        | '>'
+                        | '<'
+                        | '~'
+                        | '|'
+                        | '&'
+                        | ';'
+                        | '$'
+                        | '*'
+                        | '?'
+                        | '#'
+                        | '('
+                        | ')'
+                        | '`'
+                )
+            });
+
+        let exec_quoted = if needs_quotes {
+            let mut quoted = String::with_capacity(arg.len() + 4);
+            quoted.push('"');
+            for ch in arg.chars() {
+                if matches!(ch, '"' | '`' | '$' | '\\') {
+                    quoted.push('\\');
+                }
+                quoted.push(ch);
+            }
+            quoted.push('"');
+            quoted
+        } else {
+            arg.to_string()
+        };
+
+        let percent_escaped = exec_quoted.replace('%', "%%");
+        percent_escaped.replace('\\', "\\\\")
+    }
+
+    pub(super) fn render_desktop_entry(exe: &Path) -> String {
+        let exec_arg = escape_desktop_exec_arg(&exe.to_string_lossy());
+        format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Version=1.0\n\
+             Name=SnapFlow\n\
+             Comment=Local screenshot OCR and translation\n\
+             Exec={exec_arg} run\n\
+             Icon=snapflow\n\
+             Terminal=false\n\
+             StartupWMClass=snapflow\n\
+             X-GNOME-Autostart-enabled=true\n"
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn support_for_session(session: &LinuxSession, exe: &Path) -> AutostartSupport {
+        let quoted = shell_quote_arg(&exe.to_string_lossy());
+        match session.desktop {
+            DesktopEnvironment::Sway => AutostartSupport::ConfigSnippet {
+                summary: "sway 不读取 XDG 自启动目录，请将以下配置加入 ~/.config/sway/config："
+                    .into(),
+                snippet: format!("exec {quoted} run"),
+            },
+            DesktopEnvironment::Hyprland if !session.uwsm_or_systemd => {
+                AutostartSupport::ConfigSnippet {
+                    summary: "Hyprland 非 UWSM/systemd 会话不自动执行 XDG 自启动，请将以下配置加入 hyprland.conf："
+                        .into(),
+                    snippet: format!("exec-once = {quoted} run"),
+                }
+            }
+            _ => AutostartSupport::Managed,
+        }
+    }
+
+    pub fn support() -> AutostartSupport {
+        #[cfg(target_os = "linux")]
+        {
+            let session = LinuxSession::detect();
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("snapflow"));
+            support_for_session(&session, &exe)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            AutostartSupport::Managed
+        }
+    }
 
     pub fn entry_path() -> Option<PathBuf> {
         let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -272,10 +390,16 @@ mod platform {
     }
 
     pub fn is_enabled() -> bool {
+        if !matches!(support(), AutostartSupport::Managed) {
+            return false;
+        }
         entry_path().is_some_and(|path| path.is_file())
     }
 
     pub fn set_enabled(enabled: bool) -> Result<(), AutostartError> {
+        if enabled && !matches!(support(), AutostartSupport::Managed) {
+            return Err(AutostartError::Unsupported);
+        }
         let path = entry_path().ok_or(AutostartError::NoLocation("XDG_CONFIG_HOME or HOME"))?;
         if !enabled {
             match fs::remove_file(&path) {
@@ -286,7 +410,7 @@ mod platform {
             return Ok(());
         }
         let exe = std::env::current_exe()?;
-        let contents = DESKTOP_TEMPLATE.replace("{exe}", &exe.to_string_lossy());
+        let contents = render_desktop_entry(&exe);
         write_atomic(&path, contents.as_bytes())?;
         Ok(())
     }
@@ -353,6 +477,10 @@ mod platform {
             ERROR_FILE_NOT_FOUND => Ok(None),
             _ => Err(status),
         }
+    }
+
+    pub fn support() -> super::AutostartSupport {
+        super::AutostartSupport::Managed
     }
 
     pub fn entry_path() -> Option<PathBuf> {
@@ -436,6 +564,10 @@ mod platform {
 
     use super::AutostartError;
 
+    pub fn support() -> super::AutostartSupport {
+        super::AutostartSupport::Managed
+    }
+
     pub fn entry_path() -> Option<PathBuf> {
         None
     }
@@ -478,6 +610,86 @@ mod tests {
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("entry.plist")]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::AutostartSupport;
+    use super::platform::{escape_desktop_exec_arg, render_desktop_entry, support_for_session};
+    use crate::platform::linux::session::{EnvSnapshot, LinuxSession};
+    use std::path::Path;
+
+    #[test]
+    fn desktop_exec_escapes_spaces_quotes_backslashes_dollars_and_percent() {
+        assert_eq!(
+            escape_desktop_exec_arg("/usr/bin/snapflow"),
+            "/usr/bin/snapflow"
+        );
+        assert_eq!(
+            escape_desktop_exec_arg("/opt/My Apps/snapflow"),
+            "\"/opt/My Apps/snapflow\""
+        );
+        assert_eq!(
+            escape_desktop_exec_arg(r#"/tmp/a"b\c$d%e/snapflow"#),
+            r#""/tmp/a\\"b\\\\c\\$d%%e/snapflow""#
+        );
+        let desktop = render_desktop_entry(Path::new("/opt/My Apps/snapflow"));
+        assert!(desktop.contains("Exec=\"/opt/My Apps/snapflow\" run\n"));
+        assert!(desktop.contains("Icon=snapflow\n"));
+        assert!(desktop.contains("StartupWMClass=snapflow\n"));
+        assert!(desktop.contains("Terminal=false\n"));
+    }
+
+    #[test]
+    fn autostart_support_matches_desktop_session_capabilities() {
+        let exe = Path::new("/opt/My Apps/snapflow");
+
+        let kde = LinuxSession::detect_from(&EnvSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_current_desktop: Some("KDE".into()),
+            ..EnvSnapshot::default()
+        });
+        assert_eq!(support_for_session(&kde, exe), AutostartSupport::Managed);
+
+        let hypr_uwsm = LinuxSession::detect_from(&EnvSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_current_desktop: Some("Hyprland".into()),
+            uwsm_finalize_varnames: Some("WAYLAND_DISPLAY".into()),
+            ..EnvSnapshot::default()
+        });
+        assert_eq!(
+            support_for_session(&hypr_uwsm, exe),
+            AutostartSupport::Managed
+        );
+
+        let hypr_raw = LinuxSession::detect_from(&EnvSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            xdg_current_desktop: Some("Hyprland".into()),
+            ..EnvSnapshot::default()
+        });
+        match support_for_session(&hypr_raw, exe) {
+            AutostartSupport::ConfigSnippet { snippet, .. } => {
+                assert_eq!(snippet, "exec-once = '/opt/My Apps/snapflow' run");
+            }
+            AutostartSupport::Managed => panic!("raw Hyprland must not fake XDG autostart"),
+        }
+
+        let sway = LinuxSession::detect_from(&EnvSnapshot {
+            xdg_session_type: Some("wayland".into()),
+            wayland_display: Some("wayland-0".into()),
+            swaysock: Some("/run/user/1000/sway.sock".into()),
+            ..EnvSnapshot::default()
+        });
+        match support_for_session(&sway, exe) {
+            AutostartSupport::ConfigSnippet { snippet, .. } => {
+                assert_eq!(snippet, "exec '/opt/My Apps/snapflow' run");
+            }
+            AutostartSupport::Managed => panic!("sway must not fake XDG autostart"),
+        }
     }
 }
 

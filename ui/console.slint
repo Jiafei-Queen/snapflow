@@ -289,6 +289,9 @@ export component ConsoleWindow inherits Window {
 
     in property <bool> open-console-on-launch;
     in property <bool> launch-at-login;
+    in property <bool> autostart-managed: true;
+    in property <string> autostart-snippet-summary;
+    in property <string> autostart-snippet;
 
     in property <string> diagnostics-text;
 
@@ -322,6 +325,7 @@ export component ConsoleWindow inherits Window {
     callback set-translate-target(target: string);
     callback toggle-open-console();
     callback toggle-launch-at-login();
+    callback copy-autostart-snippet();
     callback edit-hotkey(action: int);
     callback cancel-hotkey-edit();
     callback hotkey-key(token: string, alt: bool, ctrl: bool, shift: bool, meta: bool);
@@ -1085,7 +1089,7 @@ export component ConsoleWindow inherits Window {
                     }
 
                     Rectangle {
-                        height: 118px;
+                        height: root.autostart-managed ? 118px : 154px;
                         background: Theme.bg;
                         border-width: 1px;
                         border-color: Theme.accent;
@@ -1111,11 +1115,61 @@ export component ConsoleWindow inherits Window {
                                 background: Theme.line;
                             }
 
-                            ToggleRow {
+                            if root.autostart-managed : ToggleRow {
                                 title: "登录时启动";
                                 description: "登录后在后台运行，只显示菜单栏图标";
                                 checked: root.launch-at-login;
                                 toggled => { root.toggle-launch-at-login(); }
+                            }
+
+                            if !root.autostart-managed : Rectangle {
+                                height: 94px;
+                                background: Theme.clear;
+
+                                HorizontalLayout {
+                                    x: 16px;
+                                    y: 10px;
+                                    width: parent.width - 32px;
+                                    height: parent.height - 20px;
+                                    spacing: 12px;
+                                    cross-axis-alignment: center;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: "登录时启动（由合成器配置管理）";
+                                            color: Theme.text;
+                                            font-family: Theme.font-ui;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+
+                                        Text {
+                                            text: root.autostart-snippet-summary;
+                                            color: Theme.primary;
+                                            font-family: Theme.font-ui;
+                                            font-size: 11px;
+                                            wrap: no-wrap;
+                                            overflow: elide;
+                                        }
+
+                                        Text {
+                                            text: root.autostart-snippet;
+                                            color: Theme.text;
+                                            font-family: Theme.font-readout;
+                                            font-size: 11px;
+                                            wrap: no-wrap;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    ActionButton {
+                                        label: "复制自启命令";
+                                        clicked => { root.copy-autostart-snippet(); }
+                                    }
+                                }
                             }
                         }
                     }
