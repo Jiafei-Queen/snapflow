@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use snapflow::capture::{CaptureTarget, CaptureWorker, CapturedFrame, DisplayId, Frame};
+use snapflow::capture::{
+    CaptureCapabilities, CaptureTarget, CaptureWorker, CapturedFrame, DisplayId, DisplayInfo,
+    Frame, LogicalPoint,
+};
 use snapflow::platform;
 use snapflow::platform::contract::{Readiness, SetupRequirement, readiness::describe_requirement};
 
@@ -86,7 +89,7 @@ pub(super) fn cmd_capture_frame(
     let mut worker = CaptureWorker::spawn(backend)?;
     let target = match options.display {
         Some(display) => CaptureTarget::Display(display),
-        None => CaptureTarget::Cursor,
+        None => CaptureTarget::Auto,
     };
 
     let started = Instant::now();
@@ -109,26 +112,51 @@ pub(super) fn cmd_capture_frame(
 
 fn list_displays() -> Result<(), Box<dyn std::error::Error>> {
     let mut backend = platform::create_capture_backend()?;
-    let cursor = backend.cursor_position()?;
+    let capabilities = backend.capabilities();
+    let cursor = if capabilities.cursor_target {
+        backend.cursor_position()?
+    } else {
+        None
+    };
     let displays = backend.displays()?;
 
-    println!("Cursor: ({:.1}, {:.1})", cursor.x, cursor.y);
+    for line in format_display_list(capabilities, cursor, &displays) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn format_display_list(
+    capabilities: CaptureCapabilities,
+    cursor: Option<LogicalPoint>,
+    displays: &[DisplayInfo],
+) -> Vec<String> {
+    let mut lines = Vec::with_capacity(displays.len() + 1);
+    match (capabilities.cursor_target, cursor) {
+        (true, Some(cursor)) => lines.push(format!("Cursor: ({:.1}, {:.1})", cursor.x, cursor.y)),
+        _ => lines.push("Cursor: 光标位置不可用".to_string()),
+    }
     for display in displays {
         let bounds = display.logical_bounds;
-        println!(
-            "Display {}{}: logical ({:.1}, {:.1}) {:.1}×{:.1}, physical {}×{}, scale {:.3}",
+        let physical = match display.pixel_size {
+            Some((width, height)) => format!("{width}×{height}"),
+            None => format!(
+                "待采集确定（逻辑 {:.1}×{:.1} / 缩放 {:.3}）",
+                bounds.width, bounds.height, display.scale
+            ),
+        };
+        lines.push(format!(
+            "Display {}{}: logical ({:.1}, {:.1}) {:.1}×{:.1}, physical {physical}, scale {:.3}",
             display.id.0,
             if display.primary { " (primary)" } else { "" },
             bounds.x,
             bounds.y,
             bounds.width,
             bounds.height,
-            display.pixel_size.0,
-            display.pixel_size.1,
             display.scale
-        );
+        ));
     }
-    Ok(())
+    lines
 }
 
 fn save_frame_png(frame: &Frame, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -167,10 +195,13 @@ fn print_capture_text(captured: &CapturedFrame, wall: Duration, output: Option<&
         "  Logical bounds: ({:.1}, {:.1}) {:.1}×{:.1}",
         bounds.x, bounds.y, bounds.width, bounds.height
     );
-    println!(
-        "  Physical size: {}×{}, scale {:.3}",
-        display.pixel_size.0, display.pixel_size.1, display.scale
-    );
+    match display.pixel_size {
+        Some((width, height)) => println!(
+            "  Physical size: {}×{}, scale {:.3}",
+            width, height, display.scale
+        ),
+        None => println!("  Physical size: 待采集确定, scale {:.3}", display.scale),
+    }
     println!(
         "Frame: {}×{}, stride {}, BGRA8",
         frame.width, frame.height, frame.stride
@@ -187,16 +218,17 @@ fn print_capture_text(captured: &CapturedFrame, wall: Duration, output: Option<&
     }
 }
 
-fn print_capture_json(
+fn build_capture_json(
     captured: &CapturedFrame,
     wall: Duration,
     output: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> serde_json::Value {
     let display = &captured.display;
     let frame = &captured.frame;
     let timings = &captured.timings;
     let bounds = display.logical_bounds;
-    let value = serde_json::json!({
+    let pixel_size = display.pixel_size.map(|(w, h)| [w, h]);
+    serde_json::json!({
         "display": {
             "id": display.id.0,
             "logical_bounds": {
@@ -205,7 +237,7 @@ fn print_capture_json(
                 "width": bounds.width,
                 "height": bounds.height,
             },
-            "pixel_size": [display.pixel_size.0, display.pixel_size.1],
+            "pixel_size": pixel_size,
             "scale": display.scale,
             "primary": display.primary,
         },
@@ -222,7 +254,101 @@ fn print_capture_json(
             "wall": wall.as_secs_f64() * 1000.0,
         },
         "output": output.map(|path| path.display().to_string()),
-    });
+    })
+}
+
+fn print_capture_json(
+    captured: &CapturedFrame,
+    wall: Duration,
+    output: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let value = build_capture_json(captured, wall, output);
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use snapflow::capture::{CaptureTimings, LogicalRect, PixelFormat};
+    use std::sync::Arc;
+
+    #[test]
+    fn list_output_handles_known_and_unknown_pixel_size_and_missing_cursor() {
+        let displays = vec![
+            DisplayInfo {
+                id: DisplayId(1),
+                logical_bounds: LogicalRect::new(0.0, 0.0, 1920.0, 1080.0),
+                pixel_size: Some((3840, 2160)),
+                scale: 2.0,
+                primary: true,
+            },
+            DisplayInfo {
+                id: DisplayId(2),
+                logical_bounds: LogicalRect::new(1920.0, 0.0, 1280.0, 720.0),
+                pixel_size: None,
+                scale: 1.5,
+                primary: false,
+            },
+        ];
+
+        let with_cursor = format_display_list(
+            CaptureCapabilities {
+                cursor_target: true,
+                excludes_own_windows: true,
+            },
+            Some(LogicalPoint::new(100.0, 200.0)),
+            &displays,
+        );
+        assert_eq!(with_cursor[0], "Cursor: (100.0, 200.0)");
+        assert!(with_cursor[1].contains("physical 3840×2160"));
+        assert!(with_cursor[2].contains("待采集确定"));
+
+        let without_cursor = format_display_list(
+            CaptureCapabilities {
+                cursor_target: false,
+                excludes_own_windows: false,
+            },
+            None,
+            &displays,
+        );
+        assert!(without_cursor[0].contains("光标位置不可用"));
+    }
+
+    #[test]
+    fn capture_json_serializes_backfilled_and_unknown_pixel_size() {
+        let frame = Arc::new(Frame {
+            display: DisplayId(1),
+            width: 100,
+            height: 50,
+            stride: 400,
+            format: PixelFormat::Bgra8,
+            data: vec![0u8; 20_000].into_boxed_slice(),
+            captured_at: Instant::now(),
+        });
+        let captured_known = CapturedFrame {
+            display: DisplayInfo {
+                id: DisplayId(1),
+                logical_bounds: LogicalRect::new(0.0, 0.0, 100.0, 50.0),
+                pixel_size: Some((100, 50)),
+                scale: 1.0,
+                primary: true,
+            },
+            frame: frame.clone(),
+            timings: CaptureTimings::default(),
+        };
+        let known_json = build_capture_json(&captured_known, Duration::from_millis(5), None);
+        assert_eq!(known_json["display"]["pixel_size"], serde_json::json!([100, 50]));
+
+        let captured_unknown = CapturedFrame {
+            display: DisplayInfo {
+                pixel_size: None,
+                ..captured_known.display.clone()
+            },
+            frame,
+            timings: CaptureTimings::default(),
+        };
+        let unknown_json = build_capture_json(&captured_unknown, Duration::from_millis(5), None);
+        assert!(unknown_json["display"]["pixel_size"].is_null());
+    }
 }

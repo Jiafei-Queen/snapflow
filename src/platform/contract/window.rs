@@ -90,6 +90,12 @@ pub trait AppWindowHost {
     fn restore_previous_app(&mut self);
 
     fn cancel_queued_presentation(&mut self);
+
+    /// 当采集后端 `excludes_own_windows == false` 时，在提交抓屏前确认自身窗口隐藏已生效。
+    /// macOS / Windows 走系统级排除，默认无操作。
+    fn sync_hidden_windows(&mut self) -> Result<(), WindowError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

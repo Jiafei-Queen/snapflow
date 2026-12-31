@@ -1115,6 +1115,11 @@ impl App {
         self.hide_overlay_without_restore();
         self.hide_translate_without_restore();
         self.hide_console_without_restore();
+        if !self.capture_service.capabilities().excludes_own_windows
+            && let Err(error) = self.window_host.sync_hidden_windows()
+        {
+            eprintln!("Warning: failed to synchronize hidden windows before capture: {error}");
+        }
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }

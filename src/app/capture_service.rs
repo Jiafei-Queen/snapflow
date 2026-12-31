@@ -6,7 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::events::{AppEvent, EventSink, PreparedCapture};
-use crate::capture::{CaptureError, CaptureWorker, CapturedFrame};
+use crate::capture::{CaptureCapabilities, CaptureError, CaptureWorker, CapturedFrame};
 use crate::platform;
 use crate::platform::contract::{
     DisplaySnapshot, OverlayPixelFormat, OverlayPixels, RgbaDisplayFrame,
@@ -21,6 +21,7 @@ enum Command {
 }
 
 pub struct CaptureService {
+    capabilities: CaptureCapabilities,
     commands: Sender<Command>,
 }
 
@@ -31,6 +32,7 @@ impl CaptureService {
     ) -> Result<Self, CaptureError> {
         let backend = platform::create_capture_backend()?;
         let worker = CaptureWorker::spawn(backend)?;
+        let capabilities = worker.capabilities();
         let (commands, command_rx) = mpsc::channel();
         thread::Builder::new()
             .name("snapflow-capture".into())
@@ -40,9 +42,16 @@ impl CaptureService {
                     "failed to start capture service thread: {error}"
                 ))
             })?;
-        let service = Self { commands };
+        let service = Self {
+            capabilities,
+            commands,
+        };
         service.refresh_displays();
         Ok(service)
+    }
+
+    pub fn capabilities(&self) -> CaptureCapabilities {
+        self.capabilities
     }
 
     pub fn trigger(&self, generation: u64) -> Result<(), CaptureError> {
@@ -85,7 +94,7 @@ fn capture_once(
     worker: &mut CaptureWorker,
     pixel_format: OverlayPixelFormat,
 ) -> Result<PreparedCapture, CaptureError> {
-    let worker_generation = worker.submit_cursor()?;
+    let worker_generation = worker.submit_auto()?;
     let result = worker.wait_for(worker_generation, CAPTURE_WAIT)?;
     let captured = result.outcome?;
     prepare_capture(captured, pixel_format)

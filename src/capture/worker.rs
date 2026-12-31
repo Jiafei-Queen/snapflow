@@ -7,13 +7,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{CaptureBackend, CaptureError, DisplayId, DisplayInfo, Frame, display_at};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaptureTarget {
-    Cursor,
-    Display(DisplayId),
-}
+use super::{
+    CaptureBackend, CaptureCapabilities, CaptureError, CaptureTarget, DisplayId, DisplayInfo, Frame,
+};
 
 /// 单次请求的耗时拆分，用于诊断与性能基线。
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,6 +43,7 @@ enum WorkerRequest {
 }
 
 pub struct CaptureWorker {
+    capabilities: CaptureCapabilities,
     requests: Sender<WorkerRequest>,
     results: Receiver<CaptureResult>,
     next_generation: u64,
@@ -54,6 +51,7 @@ pub struct CaptureWorker {
 
 impl CaptureWorker {
     pub fn spawn(backend: Box<dyn CaptureBackend>) -> Result<Self, CaptureError> {
+        let capabilities = backend.capabilities();
         let (request_tx, request_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
         thread::Builder::new()
@@ -63,10 +61,15 @@ impl CaptureWorker {
                 CaptureError::Unavailable(format!("failed to start capture thread: {error}"))
             })?;
         Ok(Self {
+            capabilities,
             requests: request_tx,
             results: result_rx,
             next_generation: 1,
         })
+    }
+
+    pub fn capabilities(&self) -> CaptureCapabilities {
+        self.capabilities
     }
 
     pub fn submit(&mut self, target: CaptureTarget) -> Result<u64, CaptureError> {
@@ -94,8 +97,8 @@ impl CaptureWorker {
         }
     }
 
-    pub fn submit_cursor(&mut self) -> Result<u64, CaptureError> {
-        self.submit(CaptureTarget::Cursor)
+    pub fn submit_auto(&mut self) -> Result<u64, CaptureError> {
+        self.submit(CaptureTarget::Auto)
     }
 
     pub fn submit_display(&mut self, display: DisplayId) -> Result<u64, CaptureError> {
@@ -191,23 +194,7 @@ fn capture_once(
 ) -> Result<CapturedFrame, CaptureError> {
     let total_started = Instant::now();
     let lookup_started = Instant::now();
-    let displays = backend.displays()?;
-    let info = match target {
-        CaptureTarget::Display(id) => displays
-            .iter()
-            .find(|display| display.id == id)
-            .cloned()
-            .ok_or(CaptureError::DisplayNotFound(id))?,
-        CaptureTarget::Cursor => {
-            let point = backend.cursor_position()?;
-            display_at(&displays, point)
-                .cloned()
-                .ok_or(CaptureError::CursorOutsideDisplays {
-                    x: point.x,
-                    y: point.y,
-                })?
-        }
-    };
+    let mut info = backend.resolve_target(target)?;
     let display_lookup = lookup_started.elapsed();
 
     let capture_started = Instant::now();
@@ -220,14 +207,18 @@ fn capture_once(
             frame.display, info.id
         )));
     }
-    let actual = (frame.width, frame.height);
-    if actual != info.pixel_size {
-        return Err(CaptureError::UnexpectedFrameSize {
-            expected: info.pixel_size,
-            actual,
-        });
-    }
     frame.validate()?;
+
+    let actual = (frame.width, frame.height);
+    if let Some(expected) = info.pixel_size
+        && expected != actual
+    {
+        eprintln!(
+            "[capture] display {:?} enumerated pixel_size {:?} differs from captured frame {:?}; using actual frame size",
+            info.id, expected, actual
+        );
+    }
+    info.pixel_size = Some(actual);
 
     Ok(CapturedFrame {
         display: info,
@@ -259,7 +250,7 @@ mod tests {
         DisplayInfo {
             id: DisplayId(id),
             logical_bounds: LogicalRect::new(x, 0.0, width, 100.0),
-            pixel_size: (20, 10),
+            pixel_size: Some((20, 10)),
             scale: 2.0,
             primary: id == 1,
         }
@@ -274,12 +265,15 @@ mod tests {
     }
 
     #[test]
-    fn cursor_target_captures_display_under_cursor() {
+    fn auto_target_captures_display_under_cursor() {
         let mut worker = spawn(FakeCapture::new(
             two_displays(),
             LogicalPoint::new(150.0, 20.0),
         ));
-        let generation = worker.submit_cursor().unwrap();
+        assert!(worker.capabilities().cursor_target);
+        assert!(worker.capabilities().excludes_own_windows);
+
+        let generation = worker.submit_auto().unwrap();
         let captured = worker
             .wait_for(generation, Duration::from_secs(1))
             .unwrap()
@@ -287,6 +281,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(captured.display.id, DisplayId(2));
+        assert_eq!(captured.display.pixel_size, Some((20, 10)));
         assert_eq!(captured.frame.display, DisplayId(2));
         assert_eq!((captured.frame.width, captured.frame.height), (20, 10));
         assert_eq!(captured.frame.format, PixelFormat::Bgra8);
@@ -294,6 +289,60 @@ mod tests {
         let view = captured.frame.view(PixelRect::new(0, 0, 1, 1)).unwrap();
         assert_eq!(view.row(0), &[0, 0, 0x5a, 0xff]);
         assert_eq!(Arc::strong_count(&captured.frame), 1);
+    }
+
+    #[test]
+    fn auto_target_without_cursor_capability_uses_focused_display() {
+        let mut worker = spawn(FakeCapture::without_cursor(
+            two_displays(),
+            Some(DisplayId(2)),
+        ));
+        assert!(!worker.capabilities().cursor_target);
+        assert!(!worker.capabilities().excludes_own_windows);
+
+        let generation = worker.submit_auto().unwrap();
+        let captured = worker
+            .wait_for(generation, Duration::from_secs(1))
+            .unwrap()
+            .outcome
+            .unwrap();
+        assert_eq!(captured.display.id, DisplayId(2));
+    }
+
+    #[test]
+    fn unknown_pixel_size_is_backfilled_from_captured_frame() {
+        let mut unknown = display(1, 0.0, 100.0);
+        unknown.pixel_size = None;
+        let mut backend = FakeCapture::new(vec![unknown], LogicalPoint::new(10.0, 10.0));
+        backend.set_frame_size_override((37, 19));
+
+        let mut worker = spawn(backend);
+        let generation = worker.submit_auto().unwrap();
+        let captured = worker
+            .wait_for(generation, Duration::from_secs(1))
+            .unwrap()
+            .outcome
+            .unwrap();
+
+        assert_eq!((captured.frame.width, captured.frame.height), (37, 19));
+        assert_eq!(captured.display.pixel_size, Some((37, 19)));
+    }
+
+    #[test]
+    fn mismatched_estimated_pixel_size_is_backfilled_with_actual_frame_size() {
+        let mut backend = FakeCapture::new(two_displays(), LogicalPoint::new(10.0, 10.0));
+        backend.set_frame_size_override((15, 9));
+
+        let mut worker = spawn(backend);
+        let generation = worker.submit_auto().unwrap();
+        let captured = worker
+            .wait_for(generation, Duration::from_secs(1))
+            .unwrap()
+            .outcome
+            .unwrap();
+
+        assert_eq!((captured.frame.width, captured.frame.height), (15, 9));
+        assert_eq!(captured.display.pixel_size, Some((15, 9)));
     }
 
     #[test]
@@ -328,7 +377,7 @@ mod tests {
             two_displays(),
             LogicalPoint::new(-10.0, 10.0),
         ));
-        let generation = worker.submit_cursor().unwrap();
+        let generation = worker.submit_auto().unwrap();
         let error = worker
             .wait_for(generation, Duration::from_secs(1))
             .unwrap()
@@ -343,30 +392,37 @@ mod tests {
             two_displays(),
             LogicalPoint::new(10.0, 10.0),
         ));
-        let first = worker.submit_cursor().unwrap();
-        let second = worker.submit_cursor().unwrap();
+        let first = worker.submit_auto().unwrap();
+        let second = worker.submit_auto().unwrap();
         let result = worker.wait_for(second, Duration::from_secs(1)).unwrap();
         assert_eq!(result.generation, second);
         assert_ne!(first, second);
 
         // 再次提交后可以按顺序读出旧代号结果。
-        let third = worker.submit_cursor().unwrap();
-        let fourth = worker.submit_cursor().unwrap();
+        let third = worker.submit_auto().unwrap();
+        let fourth = worker.submit_auto().unwrap();
         let old = worker.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(old.generation, third);
         let newest = worker.wait_for(fourth, Duration::from_secs(1)).unwrap();
         assert_eq!(newest.generation, fourth);
     }
 
-    struct BadSizeBackend;
+    struct InvalidFrameBackend;
 
-    impl CaptureBackend for BadSizeBackend {
-        fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
-            Ok(two_displays())
+    impl CaptureBackend for InvalidFrameBackend {
+        fn capabilities(&self) -> CaptureCapabilities {
+            CaptureCapabilities {
+                cursor_target: true,
+                excludes_own_windows: true,
+            }
         }
 
-        fn cursor_position(&mut self) -> Result<LogicalPoint, CaptureError> {
-            Ok(LogicalPoint::new(10.0, 10.0))
+        fn resolve_target(&mut self, _target: CaptureTarget) -> Result<DisplayInfo, CaptureError> {
+            Ok(display(1, 0.0, 100.0))
+        }
+
+        fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
+            Ok(two_displays())
         }
 
         fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError> {
@@ -374,7 +430,7 @@ mod tests {
                 display,
                 width: 5,
                 height: 5,
-                stride: 20,
+                stride: 12, // stride < width * 4，必须被 Frame::validate() 拒绝
                 format: PixelFormat::Bgra8,
                 data: vec![0; 100].into_boxed_slice(),
                 captured_at: Instant::now(),
@@ -383,32 +439,33 @@ mod tests {
     }
 
     #[test]
-    fn frame_size_mismatch_is_rejected() {
-        let mut worker = CaptureWorker::spawn(Box::new(BadSizeBackend)).unwrap();
-        let generation = worker.submit_cursor().unwrap();
+    fn invalid_frame_metadata_is_still_rejected() {
+        let mut worker = CaptureWorker::spawn(Box::new(InvalidFrameBackend)).unwrap();
+        let generation = worker.submit_auto().unwrap();
         let error = worker
             .wait_for(generation, Duration::from_secs(1))
             .unwrap()
             .outcome
             .unwrap_err();
-        assert!(matches!(
-            error,
-            CaptureError::UnexpectedFrameSize {
-                expected: (20, 10),
-                actual: (5, 5)
-            }
-        ));
+        assert!(matches!(error, CaptureError::InvalidFrame(_)));
     }
 
     struct PanicBackend;
 
     impl CaptureBackend for PanicBackend {
-        fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
-            Ok(two_displays())
+        fn capabilities(&self) -> CaptureCapabilities {
+            CaptureCapabilities {
+                cursor_target: true,
+                excludes_own_windows: true,
+            }
         }
 
-        fn cursor_position(&mut self) -> Result<LogicalPoint, CaptureError> {
-            Ok(LogicalPoint::new(10.0, 10.0))
+        fn resolve_target(&mut self, _target: CaptureTarget) -> Result<DisplayInfo, CaptureError> {
+            Ok(display(1, 0.0, 100.0))
+        }
+
+        fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
+            Ok(two_displays())
         }
 
         fn capture(&mut self, _display: DisplayId) -> Result<Frame, CaptureError> {
@@ -431,7 +488,7 @@ mod tests {
     #[test]
     fn backend_panic_becomes_error_result() {
         let mut worker = CaptureWorker::spawn(Box::new(PanicBackend)).unwrap();
-        let generation = worker.submit_cursor().unwrap();
+        let generation = worker.submit_auto().unwrap();
         let error = worker
             .wait_for(generation, Duration::from_secs(1))
             .unwrap()

@@ -20,7 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRI
 
 use super::coords::{self, MonitorGeometry, ensure_per_monitor_dpi_awareness};
 use crate::capture::{
-    CaptureBackend, CaptureError, DisplayId, DisplayInfo, Frame, LogicalPoint, PixelFormat,
+    CaptureBackend, CaptureCapabilities, CaptureError, CaptureTarget, DisplayId, DisplayInfo,
+    Frame, LogicalPoint, PixelFormat, display_at,
 };
 
 pub struct WindowsCapture;
@@ -33,36 +34,41 @@ impl WindowsCapture {
 }
 
 impl CaptureBackend for WindowsCapture {
-    fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
-        let records = enumerate_monitors()?;
-        Ok(records
-            .into_iter()
-            .map(|record| DisplayInfo {
-                id: record.id,
-                logical_bounds: record.geometry.logical_bounds(),
-                pixel_size: (record.geometry.width as u32, record.geometry.height as u32),
-                scale: record.geometry.scale,
-                primary: record.primary,
-            })
-            .collect())
+    fn capabilities(&self) -> CaptureCapabilities {
+        CaptureCapabilities {
+            cursor_target: true,
+            excludes_own_windows: true,
+        }
     }
 
-    fn cursor_position(&mut self) -> Result<LogicalPoint, CaptureError> {
+    fn resolve_target(&mut self, target: CaptureTarget) -> Result<DisplayInfo, CaptureError> {
         let records = enumerate_monitors()?;
-        let mut point = POINT { x: 0, y: 0 };
-        if unsafe { GetCursorPos(&mut point) } == 0 {
-            return Err(CaptureError::Unavailable(format!(
-                "GetCursorPos failed: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        let geometry: Vec<MonitorGeometry> = records.iter().map(|r| r.geometry).collect();
-        coords::cursor_logical_point(&geometry, point.x, point.y).ok_or_else(|| {
-            CaptureError::CursorOutsideDisplays {
-                x: f64::from(point.x),
-                y: f64::from(point.y),
+        let displays: Vec<DisplayInfo> = records.iter().map(monitor_to_display_info).collect();
+        match target {
+            CaptureTarget::Display(id) => displays
+                .into_iter()
+                .find(|display| display.id == id)
+                .ok_or(CaptureError::DisplayNotFound(id)),
+            CaptureTarget::Auto => {
+                let point = cursor_logical_from_records(&records)?;
+                display_at(&displays, point)
+                    .cloned()
+                    .ok_or(CaptureError::CursorOutsideDisplays {
+                        x: point.x,
+                        y: point.y,
+                    })
             }
-        })
+        }
+    }
+
+    fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
+        let records = enumerate_monitors()?;
+        Ok(records.iter().map(monitor_to_display_info).collect())
+    }
+
+    fn cursor_position(&mut self) -> Result<Option<LogicalPoint>, CaptureError> {
+        let records = enumerate_monitors()?;
+        cursor_logical_from_records(&records).map(Some)
     }
 
     fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError> {
@@ -86,6 +92,33 @@ impl CaptureBackend for WindowsCapture {
         frame.validate()?;
         Ok(frame)
     }
+}
+
+fn monitor_to_display_info(record: &MonitorRecord) -> DisplayInfo {
+    DisplayInfo {
+        id: record.id,
+        logical_bounds: record.geometry.logical_bounds(),
+        pixel_size: Some((record.geometry.width as u32, record.geometry.height as u32)),
+        scale: record.geometry.scale,
+        primary: record.primary,
+    }
+}
+
+fn cursor_logical_from_records(records: &[MonitorRecord]) -> Result<LogicalPoint, CaptureError> {
+    let mut point = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        return Err(CaptureError::Unavailable(format!(
+            "GetCursorPos failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let geometry: Vec<MonitorGeometry> = records.iter().map(|r| r.geometry).collect();
+    coords::cursor_logical_point(&geometry, point.x, point.y).ok_or_else(|| {
+        CaptureError::CursorOutsideDisplays {
+            x: f64::from(point.x),
+            y: f64::from(point.y),
+        }
+    })
 }
 
 struct MonitorRecord {

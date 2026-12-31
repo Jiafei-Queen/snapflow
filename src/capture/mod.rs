@@ -8,7 +8,7 @@ mod worker;
 
 pub use convert::{swizzle_bgra_to_rgba, swizzle_view_bgra_to_rgba};
 pub use fake::FakeCapture;
-pub use worker::{CaptureResult, CaptureTarget, CaptureTimings, CaptureWorker, CapturedFrame};
+pub use worker::{CaptureResult, CaptureTimings, CaptureWorker, CapturedFrame};
 
 use std::time::Instant;
 
@@ -84,12 +84,34 @@ pub enum PixelFormat {
     Bgra8,
 }
 
-/// 显示器元数据。`pixel_size` 是实际采集输出的像素尺寸。
+/// 采集目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureTarget {
+    /// 后端按默认策略选择：优先光标所在显示器，做不到时使用焦点输出。
+    Auto,
+    Display(DisplayId),
+}
+
+/// 采集后端能力声明。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureCapabilities {
+    /// 后端支持按光标位置选屏。
+    pub cursor_target: bool,
+    /// 采集结果天然排除 SnapFlow 自己的窗口。
+    pub excludes_own_windows: bool,
+}
+
+/// 显示器元数据。
+///
+/// `pixel_size` 在枚举阶段已知时为 `Some`，未知时为 `None`；实际采集完成后由
+/// `CaptureWorker` 回填为实采帧尺寸。
 #[derive(Clone, Debug)]
 pub struct DisplayInfo {
     pub id: DisplayId,
     pub logical_bounds: LogicalRect,
-    pub pixel_size: (u32, u32),
+    /// 枚举阶段已知的物理像素尺寸；未知时为 `None`。
+    pub pixel_size: Option<(u32, u32)>,
+    /// 逻辑尺寸到物理像素的已知缩放提示；不能单独用来推算实际帧尺寸。
     pub scale: f32,
     pub primary: bool,
 }
@@ -191,9 +213,15 @@ impl PermissionState {
 
 /// 采集后端。每个后端由采集线程独占，调用方可阻塞等待。
 pub trait CaptureBackend: Send {
+    fn capabilities(&self) -> CaptureCapabilities;
+    fn resolve_target(&mut self, target: CaptureTarget) -> Result<DisplayInfo, CaptureError>;
     fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError>;
-    fn cursor_position(&mut self) -> Result<LogicalPoint, CaptureError>;
     fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError>;
+
+    /// 可选的全局光标位置查询；不支持按光标选屏的后端返回 `Ok(None)`。
+    fn cursor_position(&mut self) -> Result<Option<LogicalPoint>, CaptureError> {
+        Ok(None)
+    }
 }
 
 /// 返回包含该逻辑点的显示器；边界按半开区间处理。
@@ -261,7 +289,7 @@ mod tests {
         DisplayInfo {
             id: DisplayId(id),
             logical_bounds: LogicalRect::new(x, y, width, height),
-            pixel_size: ((width * 2.0) as u32, (height * 2.0) as u32),
+            pixel_size: Some(((width * 2.0) as u32, (height * 2.0) as u32)),
             scale: 2.0,
             primary: id == 1,
         }

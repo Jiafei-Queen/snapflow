@@ -17,7 +17,8 @@ use objc2_screen_capture_kit::{
 
 use super::pixels::extract_frame;
 use crate::capture::{
-    CaptureBackend, CaptureError, DisplayId, DisplayInfo, Frame, LogicalPoint, LogicalRect,
+    CaptureBackend, CaptureCapabilities, CaptureError, CaptureTarget, DisplayId, DisplayInfo,
+    Frame, LogicalPoint, LogicalRect, display_at,
 };
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,12 +32,38 @@ impl MacosCapture {
 }
 
 impl CaptureBackend for MacosCapture {
+    fn capabilities(&self) -> CaptureCapabilities {
+        CaptureCapabilities {
+            cursor_target: true,
+            excludes_own_windows: true,
+        }
+    }
+
+    fn resolve_target(&mut self, target: CaptureTarget) -> Result<DisplayInfo, CaptureError> {
+        let displays = enumerate_displays()?;
+        match target {
+            CaptureTarget::Display(id) => displays
+                .into_iter()
+                .find(|display| display.id == id)
+                .ok_or(CaptureError::DisplayNotFound(id)),
+            CaptureTarget::Auto => {
+                let point = cursor_position()?;
+                display_at(&displays, point)
+                    .cloned()
+                    .ok_or(CaptureError::CursorOutsideDisplays {
+                        x: point.x,
+                        y: point.y,
+                    })
+            }
+        }
+    }
+
     fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
         enumerate_displays()
     }
 
-    fn cursor_position(&mut self) -> Result<LogicalPoint, CaptureError> {
-        cursor_position()
+    fn cursor_position(&mut self) -> Result<Option<LogicalPoint>, CaptureError> {
+        cursor_position().map(Some)
     }
 
     fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError> {
@@ -90,7 +117,7 @@ fn enumerate_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
                 bounds.size.width,
                 bounds.size.height,
             ),
-            pixel_size: (pixel_width, pixel_height),
+            pixel_size: Some((pixel_width, pixel_height)),
             scale: (pixel_width as f64 / bounds.size.width) as f32,
             primary: id == main,
         });
@@ -309,8 +336,11 @@ mod tests {
         for display in &displays {
             assert!(display.logical_bounds.width > 0.0);
             assert!(display.logical_bounds.height > 0.0);
-            assert!(display.pixel_size.0 > 0);
-            assert!(display.pixel_size.1 > 0);
+            let (pixel_w, pixel_h) = display
+                .pixel_size
+                .expect("macOS display enumeration should report pixel_size");
+            assert!(pixel_w > 0);
+            assert!(pixel_h > 0);
             assert!(display.scale > 0.0);
         }
     }

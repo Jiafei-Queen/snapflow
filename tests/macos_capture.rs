@@ -27,7 +27,7 @@ fn macos_capture_when_configured() {
 
     let frame = backend.capture(display.id).expect("capture failed");
     assert_eq!(frame.display, display.id);
-    assert_eq!((frame.width, frame.height), display.pixel_size);
+    assert_eq!(Some((frame.width, frame.height)), display.pixel_size);
     assert!(frame.stride >= frame.width as usize * 4);
     frame.validate().expect("frame data is inconsistent");
     let _ = frame.view(snapflow::capture::PixelRect::new(
