@@ -359,6 +359,7 @@ fn restore_cursor_native() {
     crate::platform::windows::window::restore_cursor();
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn map_window_error(error: LegacyWindowError) -> WindowError {
     match error {
         LegacyWindowError::Unsupported(op) => WindowError::unsupported(op),

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::capture::{CaptureBackend, CaptureError, PermissionState};
+use crate::platform::contract::{OverlayError, OverlayEventSink, OverlayHost};
 
 pub mod autostart;
 pub mod contract;
@@ -67,6 +68,10 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
     Err(CaptureError::Unavailable(
         "capture backend is not implemented on this platform".into(),
     ))
+}
+
+pub fn create_overlay_host(sink: OverlayEventSink) -> Result<Box<dyn OverlayHost>, OverlayError> {
+    Ok(Box::new(slint_host::SlintOverlayHost::new(sink)?))
 }
 
 /// 在系统文件管理器中打开目录或文件。
