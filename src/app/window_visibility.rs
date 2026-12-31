@@ -97,6 +97,7 @@ impl HiddenWindowTracker {
         }
     }
 
+    #[cfg(test)]
     pub fn has_pending(&self) -> bool {
         self.active.is_some()
     }

@@ -1341,6 +1341,13 @@ impl App {
             action: self.active_action,
         });
         self.diag.window_shown_at = Some(Instant::now());
+        if self.diag_enabled {
+            let name = display.name.as_deref().unwrap_or("-");
+            eprintln!(
+                "[diag] overlay present issued: gen={generation} display={:?} ({name})",
+                display.id
+            );
+        }
         if let Err(error) = self.overlay_host.present(OverlayRequest {
             generation,
             display,
@@ -1360,6 +1367,9 @@ impl App {
                     .is_some_and(|session| session.generation == generation)
                 {
                     self.diag.first_render_at = Some(Instant::now());
+                    if self.diag_enabled {
+                        eprintln!("[diag] overlay Presented received: gen={generation}");
+                    }
                 }
             }
             OverlayEvent::Pointer {
@@ -3158,6 +3168,14 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("；")
         };
+        #[cfg(target_os = "linux")]
+        let os = format!(
+            "{} {} ({})",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            crate::platform::linux::session::LinuxSession::detect().summary()
+        );
+        #[cfg(not(target_os = "linux"))]
         let os = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
         diagnostics_text(&DiagnosticsInfo {
             version: env!("CARGO_PKG_VERSION"),

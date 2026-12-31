@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=SnapFlow
+GenericName=Screenshot OCR & Translation
+Comment=Local screenshot OCR and translation
+Exec=snapflow
+Icon=snapflow
+Terminal=false
+Categories=Utility;
+StartupWMClass=snapflow
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+X-GNOME-UsesNotifications=true

@@ -37,7 +37,7 @@ fn decode_png_to_argb32(bytes: &[u8]) -> Result<ksni::Icon, String> {
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     let mut data = rgba.into_raw();
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         // RGBA -> ARGB（网络字节序）
         pixel.rotate_right(1);
     }
