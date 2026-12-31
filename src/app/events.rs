@@ -106,14 +106,14 @@ impl WakeHandle {
         }
     }
 
-    /// 绑定当前主线程的事件排空回调；在绑定完成时若此前已有挂起事件，立即触发一次排空。
+    /// 绑定当前主线程的事件排空回调；绑定完成后无条件触发一次排空，
+    /// 避免更早投递的唤醒闭包在回调注册前已清空 `scheduled` 导致早期事件滞留。
     pub fn register_main_handler(&self, handler: impl Fn() + 'static) -> WakeGuard {
         MAIN_DRAIN_HANDLER.with(|slot| {
             *slot.borrow_mut() = Some(Rc::new(handler));
         });
-        if self.scheduled.swap(false, Ordering::SeqCst) {
-            run_main_drain_handler();
-        }
+        self.scheduled.store(false, Ordering::SeqCst);
+        run_main_drain_handler();
         WakeGuard { _private: () }
     }
 }
@@ -173,6 +173,8 @@ mod tests {
         let _guard = wake.register_main_handler(move || {
             drained_for_handler.fetch_add(1, Ordering::SeqCst);
         });
+        // 注册完成后会主动排空一次。
+        assert_eq!(drained.load(Ordering::SeqCst), 1);
 
         // 连续多次 wake 合并为一次投递。
         wake.wake();
@@ -184,7 +186,7 @@ mod tests {
         let flag = queue.lock().unwrap().pop().unwrap();
         flag.store(false, Ordering::SeqCst);
         run_main_drain_handler();
-        assert_eq!(drained.load(Ordering::SeqCst), 1);
+        assert_eq!(drained.load(Ordering::SeqCst), 2);
 
         wake.wake();
         assert_eq!(queue.lock().unwrap().len(), 1);
@@ -193,6 +195,23 @@ mod tests {
     #[test]
     fn wake_handle_drains_pending_events_registered_before_handler() {
         let wake = WakeHandle::with_scheduler(|_flag| {});
+        wake.wake();
+
+        let drained = Arc::new(AtomicUsize::new(0));
+        let drained_for_handler = drained.clone();
+        let _guard = wake.register_main_handler(move || {
+            drained_for_handler.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(drained.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn wake_handle_drains_events_when_prior_wake_ran_before_registration() {
+        // 模拟早期 wake 的调度闭包在 register_main_handler 之前已执行并清空 scheduled。
+        let wake = WakeHandle::with_scheduler(|flag| {
+            flag.store(false, Ordering::SeqCst);
+            run_main_drain_handler();
+        });
         wake.wake();
 
         let drained = Arc::new(AtomicUsize::new(0));

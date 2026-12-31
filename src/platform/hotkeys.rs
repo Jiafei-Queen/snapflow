@@ -105,6 +105,9 @@ type RegisterFn = Box<dyn Fn(&HotkeyBindings) -> Result<Box<dyn RegistrationHand
 struct ManagedHotkeyInner {
     action_map: Arc<RwLock<HotkeyActionMap>>,
     capture_active: Arc<AtomicBool>,
+    capture_session_id: u64,
+    #[allow(dead_code)]
+    native_capture: Option<crate::platform::hotkey_capture::Session>,
     sink: HotkeyEventSink,
     register: RegisterFn,
     registered: Option<Box<dyn RegistrationHandle>>,
@@ -119,18 +122,22 @@ impl ManagedHotkeyInner {
         Ok(())
     }
 
-    fn restore_after_capture(&mut self) {
+    fn restore_after_capture(&mut self, session_id: u64) -> Option<(HotkeyEventSink, HotkeyError)> {
+        if self.capture_session_id != session_id {
+            return None;
+        }
+        self.native_capture = None;
         self.capture_active.store(false, Ordering::SeqCst);
         if self.paused || self.registered.is_some() {
-            return;
+            return None;
         }
-        let Some(bindings) = self.active_bindings.clone() else {
-            return;
-        };
-        if let Err(error) = self.register_bindings(&bindings) {
-            self.paused = true;
-            let sink = self.sink.clone();
-            sink(HotkeyEvent::Failed { error });
+        let bindings = self.active_bindings?;
+        match self.register_bindings(&bindings) {
+            Ok(()) => None,
+            Err(error) => {
+                self.paused = true;
+                Some((self.sink.clone(), error))
+            }
         }
     }
 }
@@ -147,16 +154,10 @@ impl ManagedHotkeyService {
     ) -> Result<Self, HotkeyError> {
         let action_map = Arc::new(RwLock::new(HotkeyActionMap::from_bindings(initial_bindings)));
         let capture_active = Arc::new(AtomicBool::new(false));
-        let event_sink = sink.clone();
-        spawn_event_listener(action_map.clone(), capture_active.clone(), move |action| {
-            event_sink(HotkeyEvent::Pressed(action));
-        })
-        .map_err(|error| HotkeyError::failed(format!("failed to start hotkey thread: {error}")))?;
-
         let service = Self::with_registrar(
-            sink,
-            action_map,
-            capture_active,
+            sink.clone(),
+            action_map.clone(),
+            capture_active.clone(),
             Box::new(|bindings| {
                 RegisteredHotkeys::register(bindings)
                     .map(|registered| Box::new(registered) as Box<dyn RegistrationHandle>)
@@ -164,10 +165,14 @@ impl ManagedHotkeyService {
             }),
         );
         service.inner.borrow_mut().register_bindings(initial_bindings)?;
-        service.inner.borrow_mut().active_bindings = Some(initial_bindings.clone());
-        let sink = service.inner.borrow().sink.clone();
+        service.inner.borrow_mut().active_bindings = Some(*initial_bindings);
+        let event_sink = sink.clone();
+        spawn_event_listener(action_map, capture_active, move |action| {
+            event_sink(HotkeyEvent::Pressed(action));
+        })
+        .map_err(|error| HotkeyError::failed(format!("failed to start hotkey thread: {error}")))?;
         sink(HotkeyEvent::Applied {
-            effective: initial_bindings.clone(),
+            effective: *initial_bindings,
         });
         Ok(service)
     }
@@ -182,6 +187,8 @@ impl ManagedHotkeyService {
             inner: Rc::new(RefCell::new(ManagedHotkeyInner {
                 action_map,
                 capture_active,
+                capture_session_id: 0,
+                native_capture: None,
                 sink,
                 register,
                 registered: None,
@@ -201,22 +208,34 @@ impl HotkeyService for ManagedHotkeyService {
         let (sink, effective) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.paused {
-                let previous = inner.active_bindings.clone();
-                inner.registered = None;
-                if let Err(error) = inner.register_bindings(desired) {
-                    if let Some(previous) = previous
-                        && inner.register_bindings(&previous).is_err()
-                    {
-                        inner.paused = true;
+                if inner.capture_active.load(Ordering::SeqCst) {
+                    // 录键期间只验证新键位可被系统接受，保持挂起态由守卫结束时统一注册。
+                    let _probe = (inner.register)(desired)?;
+                } else {
+                    let previous = inner.active_bindings;
+                    inner.registered = None;
+                    if let Err(error) = inner.register_bindings(desired) {
+                        let failed = previous.and_then(|previous| {
+                            inner.register_bindings(&previous).err().map(|rollback_error| {
+                                inner.paused = true;
+                                (inner.sink.clone(), rollback_error)
+                            })
+                        });
+                        drop(inner);
+                        if let Some((sink, rollback_error)) = failed {
+                            sink(HotkeyEvent::Failed {
+                                error: rollback_error,
+                            });
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
                 }
             }
             if let Ok(mut guard) = inner.action_map.write() {
                 *guard = HotkeyActionMap::from_bindings(desired);
             }
-            inner.active_bindings = Some(desired.clone());
-            (inner.sink.clone(), desired.clone())
+            inner.active_bindings = Some(*desired);
+            (inner.sink.clone(), *desired)
         };
         sink(HotkeyEvent::Applied { effective });
         Ok(())
@@ -243,7 +262,7 @@ impl HotkeyService for ManagedHotkeyService {
             return Ok(());
         }
         if !inner.capture_active.load(Ordering::SeqCst)
-            && let Some(bindings) = inner.active_bindings.clone()
+            && let Some(bindings) = inner.active_bindings
         {
             inner.register_bindings(&bindings)?;
         }
@@ -260,13 +279,17 @@ impl HotkeyService for ManagedHotkeyService {
         _action: HotkeyAction,
         on_key: Box<dyn Fn(CapturedHotkey) + Send + 'static>,
     ) -> Result<HotkeyCaptureGuard, HotkeyError> {
-        {
+        let session_id = {
             let mut inner = self.inner.borrow_mut();
+            inner.capture_session_id = inner.capture_session_id.wrapping_add(1).max(1);
+            // 先释放旧的本地监听器，避免 macOS 同时存在两个 NSEvent 监听。
+            inner.native_capture = None;
             inner.capture_active.store(true, Ordering::SeqCst);
             if !inner.paused {
                 inner.registered = None;
             }
-        }
+            inner.capture_session_id
+        };
         let native_session = crate::platform::hotkey_capture::start(move |key| {
             on_key(CapturedHotkey {
                 token: key.token,
@@ -276,11 +299,19 @@ impl HotkeyService for ManagedHotkeyService {
                 meta: key.meta,
             });
         });
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.capture_session_id == session_id {
+                inner.native_capture = native_session;
+            }
+        }
         let weak = Rc::downgrade(&self.inner);
         Ok(HotkeyCaptureGuard::new(move || {
-            drop(native_session);
-            if let Some(inner) = weak.upgrade() {
-                inner.borrow_mut().restore_after_capture();
+            let failed = weak
+                .upgrade()
+                .and_then(|inner| inner.borrow_mut().restore_after_capture(session_id));
+            if let Some((sink, error)) = failed {
+                sink(HotkeyEvent::Failed { error });
             }
         }))
     }
@@ -532,7 +563,7 @@ mod tests {
         assert!(service.inner.borrow().registered.is_some());
         assert_eq!(
             service.inner.borrow().active_bindings,
-            Some(default_bindings.clone())
+            Some(default_bindings)
         );
 
         // 暂停与恢复。
@@ -540,5 +571,104 @@ mod tests {
         assert!(service.inner.borrow().registered.is_none());
         service.set_paused(false).unwrap();
         assert!(service.inner.borrow().registered.is_some());
+    }
+
+    #[test]
+    fn switching_capture_guard_does_not_restore_hotkeys_early() {
+        let default_bindings = crate::hotkey::parse_bindings(&Default::default()).unwrap();
+        let register_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count_for_reg = register_count.clone();
+        let mut service = ManagedHotkeyService::with_registrar(
+            Arc::new(|_| {}),
+            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&default_bindings))),
+            Arc::new(AtomicBool::new(false)),
+            Box::new(move |_| {
+                count_for_reg.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(DummyHandle) as Box<dyn RegistrationHandle>)
+            }),
+        );
+        service.request_bindings(&default_bindings).unwrap();
+        assert_eq!(register_count.load(Ordering::SeqCst), 1);
+
+        let guard_a = service
+            .begin_capture(HotkeyAction::OcrToClipboard, Box::new(|_| {}))
+            .unwrap();
+        let guard_b = service
+            .begin_capture(HotkeyAction::OcrToTranslate, Box::new(|_| {}))
+            .unwrap();
+        // 旧守卫在新守卫之后释放，不得关闭新会话的录制保护或重新注册热键。
+        drop(guard_a);
+        assert!(service.inner.borrow().capture_active.load(Ordering::SeqCst));
+        assert!(service.inner.borrow().registered.is_none());
+        assert_eq!(register_count.load(Ordering::SeqCst), 1);
+
+        drop(guard_b);
+        assert!(!service.inner.borrow().capture_active.load(Ordering::SeqCst));
+        assert!(service.inner.borrow().registered.is_some());
+        assert_eq!(register_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn request_bindings_during_capture_keeps_hotkeys_suspended_until_guard_drops() {
+        use std::sync::Mutex;
+
+        let default_bindings = crate::hotkey::parse_bindings(&Default::default()).unwrap();
+        let alt_bindings = crate::hotkey::parse_bindings(&crate::config::HotkeysConfig {
+            ocr_to_clipboard: "<C-M-1>".into(),
+            ocr_to_translate: "<C-M-2>".into(),
+        })
+        .unwrap();
+
+        let fail_all = Arc::new(AtomicBool::new(false));
+        let fail_for_reg = fail_all.clone();
+        let events: Arc<Mutex<Vec<HotkeyEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_sink = events.clone();
+
+        let mut service = ManagedHotkeyService::with_registrar(
+            Arc::new(move |event| events_sink.lock().unwrap().push(event)),
+            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&default_bindings))),
+            Arc::new(AtomicBool::new(false)),
+            Box::new(move |_| {
+                if fail_for_reg.load(Ordering::SeqCst) {
+                    return Err(HotkeyError::failed("in use"));
+                }
+                Ok(Box::new(DummyHandle) as Box<dyn RegistrationHandle>)
+            }),
+        );
+        service.request_bindings(&default_bindings).unwrap();
+
+        {
+            let _guard = service
+                .begin_capture(HotkeyAction::OcrToClipboard, Box::new(|_| {}))
+                .unwrap();
+
+            // 录键期新键位失败时，不得提前把旧热键注册回系统。
+            fail_all.store(true, Ordering::SeqCst);
+            assert!(service.request_bindings(&alt_bindings).is_err());
+            assert!(service.inner.borrow().registered.is_none());
+            assert!(!service.inner.borrow().paused);
+            assert_eq!(
+                service.inner.borrow().active_bindings,
+                Some(default_bindings)
+            );
+
+            // 录键期新键位通过探测后仍保持挂起，等守卫释放时再正式注册。
+            fail_all.store(false, Ordering::SeqCst);
+            service.request_bindings(&alt_bindings).unwrap();
+            assert!(service.inner.borrow().registered.is_none());
+            assert_eq!(service.inner.borrow().active_bindings, Some(alt_bindings));
+        }
+
+        assert!(service.inner.borrow().registered.is_some());
+        assert_eq!(service.inner.borrow().active_bindings, Some(alt_bindings));
+
+        // 非录键期若新键位和回滚原键位均失败，必须置为 paused 并发射 Failed 事件。
+        fail_all.store(true, Ordering::SeqCst);
+        assert!(service.request_bindings(&default_bindings).is_err());
+        assert!(service.inner.borrow().paused);
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(HotkeyEvent::Failed { .. })
+        ));
     }
 }

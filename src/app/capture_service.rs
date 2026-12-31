@@ -1,7 +1,7 @@
 //! 采集服务线程：独占采集后端，按覆盖层宿主声明的格式准备显示缓冲并异步刷新显示器快照。
 
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,9 +20,16 @@ enum Command {
     RefreshDisplays,
 }
 
+#[derive(Default)]
+struct InitialDisplayState {
+    completed: bool,
+    snapshot: Option<DisplaySnapshot>,
+}
+
 pub struct CaptureService {
     capabilities: CaptureCapabilities,
     commands: Sender<Command>,
+    initial_displays: Arc<(Mutex<InitialDisplayState>, Condvar)>,
 }
 
 impl CaptureService {
@@ -34,9 +41,11 @@ impl CaptureService {
         let worker = CaptureWorker::spawn(backend)?;
         let capabilities = worker.capabilities();
         let (commands, command_rx) = mpsc::channel();
+        let initial_displays = Arc::new((Mutex::new(InitialDisplayState::default()), Condvar::new()));
+        let initial_for_thread = initial_displays.clone();
         thread::Builder::new()
             .name("snapflow-capture".into())
-            .spawn(move || service_loop(worker, pixel_format, command_rx, sink))
+            .spawn(move || service_loop(worker, pixel_format, command_rx, sink, initial_for_thread))
             .map_err(|error| {
                 CaptureError::Unavailable(format!(
                     "failed to start capture service thread: {error}"
@@ -45,6 +54,7 @@ impl CaptureService {
         let service = Self {
             capabilities,
             commands,
+            initial_displays,
         };
         service.refresh_displays();
         Ok(service)
@@ -64,6 +74,29 @@ impl CaptureService {
     pub fn refresh_displays(&self) {
         let _ = self.commands.send(Command::RefreshDisplays);
     }
+
+    /// 在冷启动尚未收到首份 `DisplaySnapshot` 事件时，短暂等待初始快照查询完成。
+    ///
+    /// 初始查询与启动阶段其他工作线程并行执行；完成后无论成功或失败均立刻返回。
+    pub fn wait_initial_displays(&self, timeout: Duration) -> Option<DisplaySnapshot> {
+        let (lock, condvar) = &*self.initial_displays;
+        let deadline = Instant::now() + timeout;
+        let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
+        while !state.completed {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (guard, wait_result) = condvar
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|error| error.into_inner());
+            state = guard;
+            if wait_result.timed_out() {
+                break;
+            }
+        }
+        state.snapshot.clone()
+    }
 }
 
 fn service_loop(
@@ -71,6 +104,7 @@ fn service_loop(
     pixel_format: OverlayPixelFormat,
     commands: Receiver<Command>,
     sink: Arc<EventSink>,
+    initial_displays: Arc<(Mutex<InitialDisplayState>, Condvar)>,
 ) {
     while let Ok(command) = commands.recv() {
         match command {
@@ -82,8 +116,23 @@ fn service_loop(
                 });
             }
             Command::RefreshDisplays => {
-                if let Ok(displays) = worker.displays(DISPLAY_QUERY_WAIT) {
-                    sink.emit(AppEvent::DisplaySnapshot(DisplaySnapshot::new(displays)));
+                let snapshot = worker
+                    .displays(DISPLAY_QUERY_WAIT)
+                    .ok()
+                    .map(DisplaySnapshot::new);
+                {
+                    let (lock, condvar) = &*initial_displays;
+                    let mut state = lock.lock().unwrap_or_else(|error| error.into_inner());
+                    if let Some(ref snapshot) = snapshot {
+                        state.snapshot = Some(snapshot.clone());
+                    }
+                    if !state.completed {
+                        state.completed = true;
+                        condvar.notify_all();
+                    }
+                }
+                if let Some(snapshot) = snapshot {
+                    sink.emit(AppEvent::DisplaySnapshot(snapshot));
                 }
             }
         }

@@ -1094,28 +1094,7 @@ impl App {
     }
 
     fn start_capture(&mut self) {
-        match self.refresh_capture_readiness() {
-            Readiness::Ready => {}
-            Readiness::NeedsSetup(SetupRequirement::ScreenRecordingPermission) => {
-                self.show_permission(PermissionStage::Explain, None);
-                return;
-            }
-            Readiness::NeedsSetup(requirement) => {
-                let message = describe_requirement(&requirement);
-                self.show_status(HudKind::Error, &message, 1, ERROR_HUD_HOLD, None);
-                return;
-            }
-            Readiness::Unavailable(reason) => {
-                self.show_status(
-                    HudKind::Error,
-                    &format!("当前平台暂不支持截屏：{reason}"),
-                    1,
-                    ERROR_HUD_HOLD,
-                    None,
-                );
-                return;
-            }
-        }
+        // 所有调用入口（`start_capture_if_ready` 与权限对话框）均已校验采集就绪态。
         self.hide_overlay_without_restore();
         self.hide_translate_without_restore();
         self.hide_console_without_restore();
@@ -1581,7 +1560,12 @@ impl App {
         self.sync_console();
     }
 
-    fn cached_display_geometry(&self) -> WindowGeometry {
+    fn cached_display_geometry(&mut self) -> WindowGeometry {
+        if self.display_snapshot.is_none() {
+            self.display_snapshot = self
+                .capture_service
+                .wait_initial_displays(Duration::from_millis(150));
+        }
         if let Some(display) = self
             .display_snapshot
             .as_ref()
@@ -2129,6 +2113,9 @@ impl App {
         if !self.mode.is_resident() {
             return;
         }
+        // 打开控制台前主动结束当前覆盖层/采集等待，避免焦点切走触发 FocusLost 抢回之前应用焦点。
+        self.awaiting_capture = None;
+        self.hide_overlay_without_restore();
         if !self.onboarding_offered {
             self.onboarding_offered = true;
             if !self.config.general.onboarding_completed {
@@ -3087,14 +3074,17 @@ impl App {
         }
     }
 
-    fn console_permission_request(&mut self) {
-        self.permission_requested = true;
-        let requirement = self
-            .readiness
+    fn primary_setup_requirement(&mut self) -> SetupRequirement {
+        self.readiness
             .requirements()
             .into_iter()
             .next()
-            .unwrap_or(SetupRequirement::ScreenRecordingPermission);
+            .unwrap_or(SetupRequirement::ScreenRecordingPermission)
+    }
+
+    fn console_permission_request(&mut self) {
+        self.permission_requested = true;
+        let requirement = self.primary_setup_requirement();
         if let Err(error) = self.readiness.begin_setup(requirement) {
             let message = format!("无法执行设置流程：{error}");
             self.last_error = Some(message.clone());
@@ -3112,10 +3102,8 @@ impl App {
 
     fn console_permission_settings(&mut self) {
         self.permission_requested = true;
-        match self
-            .readiness
-            .open_settings(SetupRequirement::ScreenRecordingPermission)
-        {
+        let requirement = self.primary_setup_requirement();
+        match self.readiness.open_settings(requirement) {
             Ok(()) => self.set_toast("已打开系统设置；允许后请回到这里点击重新检查"),
             Err(error) => {
                 let message = format!("无法打开系统设置：{error}");
@@ -3285,6 +3273,8 @@ impl App {
             self.console_window.invoke_grab_focus();
             return;
         };
+        // 先释放旧录键守卫，避免旧守卫晚于新会话析构。
+        self.clear_hotkey_capture();
         let capture_guard = if let Some(service) = self.hotkey_service.as_mut() {
             if service.mode() == HotkeyMode::External || !service.capture_supported() {
                 self.hotkey_message = Some("当前桌面环境的快捷键由系统配置管理".into());
@@ -3387,15 +3377,30 @@ impl App {
             return;
         }
         if let Err(error) = config::save_to(&self.config_path, &proposed) {
+            let mut rollback_failed = None;
             if let (Some(service), Some(previous)) =
                 (self.hotkey_service.as_mut(), previous_bindings.as_ref())
+                && let Err(rollback_error) = service.request_bindings(previous)
             {
+                // 回滚失败时主动暂停并把服务内绑定恢复为原值，避免与未保存配置分叉。
+                let _ = service.set_paused(true);
                 let _ = service.request_bindings(previous);
+                self.hotkeys_paused = true;
+                rollback_failed = Some(rollback_error);
             }
             self.clear_hotkey_capture();
-            let message = format!("保存配置失败：{error}");
-            self.last_error = Some(message);
-            self.set_toast(format!("快捷键未更新：保存配置失败：{error}"));
+            let message = if let Some(ref rollback_error) = rollback_failed {
+                format!(
+                    "保存配置失败（{error}），且恢复原快捷键失败（{rollback_error}），已暂停全局快捷键"
+                )
+            } else {
+                format!("保存配置失败：{error}")
+            };
+            self.last_error = Some(message.clone());
+            if rollback_failed.is_some() {
+                self.update_tray();
+            }
+            self.set_toast(format!("快捷键未更新：{message}"));
             return;
         }
         self.config = proposed;
