@@ -111,7 +111,23 @@ pub fn create_hotkey_service(
 }
 
 pub fn create_clipboard_service() -> Box<dyn ClipboardService> {
-    Box::new(clipboard::SystemClipboardService::new())
+    create_clipboard_service_for_mode(true)
+}
+
+pub fn create_clipboard_service_for_mode(resident: bool) -> Box<dyn ClipboardService> {
+    #[cfg(target_os = "linux")]
+    {
+        if resident {
+            Box::new(linux::clipboard::LinuxClipboardService::new_resident())
+        } else {
+            Box::new(linux::clipboard::LinuxClipboardService::new_oneshot())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = resident;
+        Box::new(clipboard::SystemClipboardService::new())
+    }
 }
 
 pub fn create_tray_service(

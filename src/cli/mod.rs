@@ -42,6 +42,8 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
             capture_frame::cmd_capture_frame(capture_frame::parse_capture_frame_options(rest)?)
         }
         "models" => models::cmd_models(rest),
+        #[cfg(target_os = "linux")]
+        "clipboard-owner" => launch::cmd_clipboard_owner(rest),
         other => Err(format!("Unknown command: {other}; run --help for usage").into()),
     }
 }

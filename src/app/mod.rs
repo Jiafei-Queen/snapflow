@@ -227,7 +227,7 @@ fn run(
     let window_host = platform::create_app_window_host();
     let hud_host = platform::create_hud_host()?;
     let readiness = platform::create_readiness_service();
-    let clipboard = platform::create_clipboard_service();
+    let clipboard = platform::create_clipboard_service_for_mode(mode.is_resident());
     let overlay_host = platform::create_overlay_host({
         let overlay_sink = sink.clone();
         Arc::new(move |event| overlay_sink.emit(AppEvent::Overlay(event)))

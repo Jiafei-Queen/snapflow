@@ -10,7 +10,6 @@ pub mod hotkey;
 pub mod image;
 pub mod model;
 pub mod ocr;
-pub mod output;
 pub mod overlay;
 pub mod pipeline;
 pub mod platform;

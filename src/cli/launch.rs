@@ -137,6 +137,17 @@ pub(super) fn cmd_run(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn cmd_clipboard_owner(
+    args: impl Iterator<Item = String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let options = snapflow::platform::linux::clipboard::parse_owner_options(args)
+        .map_err(std::io::Error::other)?;
+    snapflow::platform::linux::clipboard::run_clipboard_owner(options)
+        .map_err(std::io::Error::other)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
