@@ -49,7 +49,8 @@ use crate::ui::{
 };
 
 use capture_service::CaptureService;
-use events::{AppEvent, EventSink, PreparedCapture};
+use events::{AppEvent, EventSink, PreparedCapture, WakeHandle};
+use crate::platform::contract::APP_ID;
 use permission::{
     PENDING_NOTE, PermissionAction, PermissionStage, PermissionView, RECHECK_FAILED_NOTE,
     RESTART_REQUIRED_NOTE, SETTINGS_OPENED_NOTE,
@@ -176,6 +177,7 @@ fn run(
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     select_backend()?;
+    slint::set_xdg_app_id(APP_ID).map_err(slint_error)?;
     platform::window::prepare_app()?;
     let overlay = Overlay::new().map_err(slint_error)?;
     let permission_dialog = PermissionDialog::new().map_err(slint_error)?;
@@ -184,18 +186,8 @@ fn run(
     let console_window = ConsoleWindow::new().map_err(slint_error)?;
 
     let (event_tx, event_rx) = mpsc::channel();
-    let wake_weak = Arc::new(Mutex::new(overlay.as_weak()));
-    let sink = EventSink::new(event_tx, move || {
-        let weak = wake_weak
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone());
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = weak.upgrade() {
-                ui.invoke_pump();
-            }
-        });
-    });
+    let wake = WakeHandle::slint_event_loop();
+    let sink = EventSink::new(event_tx, wake.clone());
 
     let (config, config_path, launch, bindings) = match resident {
         Some(options) => (
@@ -284,6 +276,14 @@ fn run(
         registered,
     )));
     wire_ui(&app);
+    let _wake_guard = wake.register_main_handler({
+        let weak = Rc::downgrade(&app);
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().drain_events();
+            }
+        }
+    });
 
     if mode.is_resident() {
         let tray_sink = sink.clone();
@@ -332,14 +332,6 @@ fn slint_error(error: slint::PlatformError) -> Box<dyn std::error::Error> {
 fn wire_ui(app: &Rc<RefCell<App>>) {
     let weak = Rc::downgrade(app);
 
-    app.borrow().overlay.on_pump({
-        let weak = weak.clone();
-        move || {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().drain_events();
-            }
-        }
-    });
     app.borrow().overlay.on_pointer_down({
         let weak = weak.clone();
         move |x, y| {

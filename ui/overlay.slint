@@ -40,13 +40,12 @@ export component Overlay inherits Window {
     callback pointer-cancel();
     callback pointer-hover(x: length, y: length);
     callback key-input(key: InputKey, shift: bool);
-    callback pump();
 
     public function grab-focus() {
         key-focus.focus();
     }
 
-    title: "SnapFlow";
+    title: "SnapFlow Overlay";
     no-frame: true;
     background: Theme.text;
     forward-focus: key-focus;
