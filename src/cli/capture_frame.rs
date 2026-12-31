@@ -11,7 +11,7 @@ use snapflow::platform;
 use snapflow::platform::contract::{Readiness, SetupRequirement, readiness::describe_requirement};
 
 pub(super) struct CaptureFrameOptions {
-    display: Option<DisplayId>,
+    display: Option<CaptureTarget>,
     output: Option<PathBuf>,
     json: bool,
     request_permission: bool,
@@ -36,8 +36,12 @@ pub(super) fn parse_capture_frame_options(
             "--request-permission" => options.request_permission = true,
             "--list" => options.list = true,
             "--display" => {
-                let value = args.next().ok_or("--display requires a display ID")?;
-                options.display = Some(DisplayId(value.parse()?));
+                let value = args.next().ok_or("--display requires a display ID or name")?;
+                let target = match value.parse::<u64>() {
+                    Ok(id) => CaptureTarget::Display(DisplayId(id)),
+                    Err(_) => CaptureTarget::Named(value),
+                };
+                options.display = Some(target);
             }
             "--output" => {
                 let value = args.next().ok_or("--output requires a file path")?;
@@ -87,10 +91,7 @@ pub(super) fn cmd_capture_frame(
 
     let backend = platform::create_capture_backend()?;
     let mut worker = CaptureWorker::spawn(backend)?;
-    let target = match options.display {
-        Some(display) => CaptureTarget::Display(display),
-        None => CaptureTarget::Auto,
-    };
+    let target = options.display.unwrap_or(CaptureTarget::Auto);
 
     let started = Instant::now();
     let generation = worker.submit(target)?;
@@ -145,9 +146,15 @@ fn format_display_list(
                 bounds.width, bounds.height, display.scale
             ),
         };
+        let name_suffix = display
+            .name
+            .as_deref()
+            .map(|name| format!(" [{name}]"))
+            .unwrap_or_default();
         lines.push(format!(
-            "Display {}{}: logical ({:.1}, {:.1}) {:.1}×{:.1}, physical {physical}, scale {:.3}",
+            "Display {}{}{}: logical ({:.1}, {:.1}) {:.1}×{:.1}, physical {physical}, scale {:.3}",
             display.id.0,
+            name_suffix,
             if display.primary { " (primary)" } else { "" },
             bounds.x,
             bounds.y,
@@ -231,6 +238,7 @@ fn build_capture_json(
     serde_json::json!({
         "display": {
             "id": display.id.0,
+            "name": display.name,
             "logical_bounds": {
                 "x": bounds.x,
                 "y": bounds.y,
@@ -278,6 +286,7 @@ mod tests {
         let displays = vec![
             DisplayInfo {
                 id: DisplayId(1),
+                name: Some("DP-1".into()),
                 logical_bounds: LogicalRect::new(0.0, 0.0, 1920.0, 1080.0),
                 pixel_size: Some((3840, 2160)),
                 scale: 2.0,
@@ -285,6 +294,7 @@ mod tests {
             },
             DisplayInfo {
                 id: DisplayId(2),
+                name: None,
                 logical_bounds: LogicalRect::new(1920.0, 0.0, 1280.0, 720.0),
                 pixel_size: None,
                 scale: 1.5,
@@ -329,6 +339,7 @@ mod tests {
         let captured_known = CapturedFrame {
             display: DisplayInfo {
                 id: DisplayId(1),
+                name: Some("DP-1".into()),
                 logical_bounds: LogicalRect::new(0.0, 0.0, 100.0, 50.0),
                 pixel_size: Some((100, 50)),
                 scale: 1.0,

@@ -18,7 +18,7 @@ use objc2_screen_capture_kit::{
 use super::pixels::extract_frame;
 use crate::capture::{
     CaptureBackend, CaptureCapabilities, CaptureError, CaptureTarget, DisplayId, DisplayInfo,
-    Frame, LogicalPoint, LogicalRect, display_at,
+    Frame, LogicalPoint, LogicalRect, display_at, display_by_name,
 };
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -46,6 +46,9 @@ impl CaptureBackend for MacosCapture {
                 .into_iter()
                 .find(|display| display.id == id)
                 .ok_or(CaptureError::DisplayNotFound(id)),
+            CaptureTarget::Named(name) => display_by_name(&displays, &name)
+                .cloned()
+                .ok_or(CaptureError::DisplayNameNotFound(name)),
             CaptureTarget::Auto => {
                 let point = cursor_position()?;
                 display_at(&displays, point)
@@ -111,6 +114,7 @@ fn enumerate_displays() -> Result<Vec<DisplayInfo>, CaptureError> {
         let (pixel_width, pixel_height) = display_pixel_size(id)?;
         displays.push(DisplayInfo {
             id: display_id,
+            name: None,
             logical_bounds: LogicalRect::new(
                 bounds.origin.x,
                 bounds.origin.y,

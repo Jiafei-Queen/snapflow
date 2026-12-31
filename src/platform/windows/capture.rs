@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRI
 use super::coords::{self, MonitorGeometry, ensure_per_monitor_dpi_awareness};
 use crate::capture::{
     CaptureBackend, CaptureCapabilities, CaptureError, CaptureTarget, DisplayId, DisplayInfo,
-    Frame, LogicalPoint, PixelFormat,
+    Frame, LogicalPoint, PixelFormat, display_by_name,
 };
 
 pub struct WindowsCapture;
@@ -49,6 +49,13 @@ impl CaptureBackend for WindowsCapture {
                 .find(|record| record.id == id)
                 .map(monitor_to_display_info)
                 .ok_or(CaptureError::DisplayNotFound(id)),
+            CaptureTarget::Named(name) => {
+                let displays: Vec<DisplayInfo> =
+                    records.iter().map(monitor_to_display_info).collect();
+                display_by_name(&displays, &name)
+                    .cloned()
+                    .ok_or(CaptureError::DisplayNameNotFound(name))
+            }
             CaptureTarget::Auto => {
                 // 混合 DPI 下各屏逻辑矩形不在同一坐标系且可能重叠，必须直接用物理像素矩形命中。
                 let point = cursor_physical_position()?;
@@ -98,6 +105,7 @@ impl CaptureBackend for WindowsCapture {
 fn monitor_to_display_info(record: &MonitorRecord) -> DisplayInfo {
     DisplayInfo {
         id: record.id,
+        name: None,
         logical_bounds: record.geometry.logical_bounds(),
         pixel_size: Some((record.geometry.width as u32, record.geometry.height as u32)),
         scale: record.geometry.scale,

@@ -14,7 +14,8 @@ Usage:
   snapflow console [--force-gpu]
                                Open the console; starts the app if not running
   snapflow run [--force-gpu]   Run headless and listen for global hotkeys
-  snapflow capture [--force-gpu]
+  snapflow capture [--action clipboard|translate] [--display <name-or-id>] [--force-gpu]
+                               Trigger capture via running instance or run one-shot capture
   snapflow ocr <image>... [--model <dir>] [--json] [--no-verify] [--threads N] [--force-gpu]
   snapflow bench-ocr <image>... [--model <dir>] [--rounds N] [--no-verify] [--threads N] [--force-gpu]
   snapflow capture-frame [--display <id>] [--output <png>] [--json] [--request-permission]

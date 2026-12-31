@@ -18,7 +18,8 @@ use slint::{
 };
 
 use crate::capture::{
-    CaptureError, CaptureTimings, DisplayInfo, Frame, LogicalPoint, LogicalRect, PixelRect,
+    CaptureError, CaptureTarget, CaptureTimings, DisplayInfo, Frame, LogicalPoint, LogicalRect,
+    PixelRect,
 };
 use crate::config::{self, Config};
 use crate::console::{
@@ -91,12 +92,50 @@ struct ResidentOptions {
     launch: DesktopLaunch,
 }
 
+struct OneShotOptions {
+    action: HotkeyAction,
+    target: CaptureTarget,
+}
+
 pub fn run_capture(
     process_started: Instant,
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
+    run_capture_with(process_started, HotkeyAction::OcrToClipboard, None, force_gpu)
+}
+
+pub fn run_capture_with(
+    process_started: Instant,
+    action: HotkeyAction,
+    display: Option<String>,
+    force_gpu: bool,
+) -> Result<i32, Box<dyn std::error::Error>> {
+    match instance::send(InstanceCommand::capture(action, display.clone())) {
+        Ok(()) => return Ok(0),
+        Err(instance::InstanceError::Unsupported) => {}
+        Err(instance::InstanceError::Connect { source, .. })
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) => {}
+        Err(error) => return Err(error.into()),
+    }
     platform::window::detach_owned_console();
-    run(process_started, RunMode::OneShot, None, force_gpu)
+    let target = capture_target_from_display(display);
+    run(
+        process_started,
+        RunMode::OneShot,
+        None,
+        Some(OneShotOptions { action, target }),
+        force_gpu,
+    )
+}
+
+fn capture_target_from_display(display: Option<String>) -> CaptureTarget {
+    match display {
+        Some(name) => CaptureTarget::Named(name),
+        None => CaptureTarget::Auto,
+    }
 }
 
 pub fn run_resident(
@@ -163,6 +202,7 @@ fn launch_desktop(
             bindings,
             launch,
         }),
+        None,
         force_gpu,
     )
 }
@@ -171,6 +211,7 @@ fn run(
     process_started: Instant,
     mode: RunMode,
     resident: Option<ResidentOptions>,
+    oneshot: Option<OneShotOptions>,
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     select_backend()?;
@@ -297,6 +338,11 @@ fn run(
         }
         app.borrow_mut().initialize_desktop(launch);
     } else {
+        if let Some(oneshot) = oneshot {
+            let mut app_ref = app.borrow_mut();
+            app_ref.active_action = oneshot.action;
+            app_ref.pending_target = oneshot.target;
+        }
         let begin_app = app.clone();
         Timer::single_shot(Duration::ZERO, move || {
             begin_app.borrow_mut().begin();
@@ -793,6 +839,7 @@ struct App {
     process_started: Instant,
     mode: RunMode,
     active_action: HotkeyAction,
+    pending_target: CaptureTarget,
     translate_visible: bool,
     translate_session: Option<TranslateSession>,
     diag_enabled: bool,
@@ -887,6 +934,7 @@ impl App {
             process_started,
             mode,
             active_action: HotkeyAction::OcrToClipboard,
+            pending_target: CaptureTarget::Auto,
             translate_visible: false,
             translate_session: None,
             diag_enabled: std::env::var_os("SNAPFLOW_DIAG").is_some(),
@@ -1071,6 +1119,10 @@ impl App {
     }
 
     fn trigger_hotkey(&mut self, action: HotkeyAction) {
+        self.trigger_capture(action, CaptureTarget::Auto);
+    }
+
+    fn trigger_capture(&mut self, action: HotkeyAction, target: CaptureTarget) {
         if !self.mode.is_resident()
             || self.hotkey_capture.is_some()
             || self.overlay_session.is_some()
@@ -1089,6 +1141,7 @@ impl App {
             self.status_token = self.status_token.wrapping_add(1);
         }
         self.active_action = action;
+        self.pending_target = target;
         self.exit_code = 0;
         self.start_capture_if_ready();
     }
@@ -1114,8 +1167,9 @@ impl App {
             triggered_at: Some(now),
             ..SessionDiag::default()
         };
+        let target = std::mem::replace(&mut self.pending_target, CaptureTarget::Auto);
         self.awaiting_capture = Some(CaptureWait { generation });
-        if let Err(error) = self.capture_service.trigger(generation) {
+        if let Err(error) = self.capture_service.trigger(generation, target) {
             self.awaiting_capture = None;
             self.show_status(
                 HudKind::Error,
@@ -2089,8 +2143,14 @@ impl App {
     fn handle_instance_command(&mut self, command: InstanceCommand) {
         match command {
             InstanceCommand::ShowConsole => self.show_console(),
-            InstanceCommand::CaptureClipboard => self.trigger_hotkey(HotkeyAction::OcrToClipboard),
-            InstanceCommand::CaptureTranslate => self.trigger_hotkey(HotkeyAction::OcrToTranslate),
+            InstanceCommand::CaptureClipboard { display } => self.trigger_capture(
+                HotkeyAction::OcrToClipboard,
+                capture_target_from_display(display),
+            ),
+            InstanceCommand::CaptureTranslate { display } => self.trigger_capture(
+                HotkeyAction::OcrToTranslate,
+                capture_target_from_display(display),
+            ),
         }
     }
 

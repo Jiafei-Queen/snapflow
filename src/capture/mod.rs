@@ -85,11 +85,13 @@ pub enum PixelFormat {
 }
 
 /// 采集目标。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureTarget {
     /// 后端按默认策略选择：优先光标所在显示器，做不到时使用焦点输出。
     Auto,
     Display(DisplayId),
+    /// 按输出名称（如 `DP-1`）或数字显示器 ID 解析。
+    Named(String),
 }
 
 /// 采集后端能力声明。
@@ -108,6 +110,8 @@ pub struct CaptureCapabilities {
 #[derive(Clone, Debug)]
 pub struct DisplayInfo {
     pub id: DisplayId,
+    /// 可选的输出名称（如 Linux `DP-1` / `HDMI-A-1`）。
+    pub name: Option<String>,
     pub logical_bounds: LogicalRect,
     /// 枚举阶段已知的物理像素尺寸；未知时为 `None`。
     pub pixel_size: Option<(u32, u32)>,
@@ -231,6 +235,20 @@ pub fn display_at(displays: &[DisplayInfo], point: LogicalPoint) -> Option<&Disp
         .find(|display| display.logical_bounds.contains(point))
 }
 
+/// 按输出名称精确匹配显示器；若未命中且 `query` 可解析为数字 ID，则按 `DisplayId` 匹配。
+pub fn display_by_name<'a>(displays: &'a [DisplayInfo], query: &str) -> Option<&'a DisplayInfo> {
+    if let Some(display) = displays
+        .iter()
+        .find(|display| display.name.as_deref() == Some(query))
+    {
+        return Some(display);
+    }
+    let numeric: u64 = query.parse().ok()?;
+    displays
+        .iter()
+        .find(|display| display.id == DisplayId(numeric))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum CaptureError {
     #[error(
@@ -245,6 +263,9 @@ pub enum CaptureError {
 
     #[error("display not found: {0:?}")]
     DisplayNotFound(DisplayId),
+
+    #[error("display not found: {0}")]
+    DisplayNameNotFound(String),
 
     #[error("cursor is not on any display: ({x:.1}, {y:.1})")]
     CursorOutsideDisplays { x: f64, y: f64 },
@@ -288,6 +309,7 @@ mod tests {
     fn display(id: u64, x: f64, y: f64, width: f64, height: f64) -> DisplayInfo {
         DisplayInfo {
             id: DisplayId(id),
+            name: Some(format!("DP-{id}")),
             logical_bounds: LogicalRect::new(x, y, width, height),
             pixel_size: Some(((width * 2.0) as u32, (height * 2.0) as u32)),
             scale: 2.0,

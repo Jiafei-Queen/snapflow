@@ -6,36 +6,71 @@
 use std::fmt;
 use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use crate::hotkey::HotkeyAction;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstanceCommand {
     ShowConsole,
-    CaptureClipboard,
-    CaptureTranslate,
+    CaptureClipboard { display: Option<String> },
+    CaptureTranslate { display: Option<String> },
 }
 
 impl InstanceCommand {
-    fn as_wire(self) -> &'static str {
+    pub fn capture(action: HotkeyAction, display: Option<String>) -> Self {
+        let display = display.and_then(sanitize_display_target);
+        match action {
+            HotkeyAction::OcrToClipboard => Self::CaptureClipboard { display },
+            HotkeyAction::OcrToTranslate => Self::CaptureTranslate { display },
+        }
+    }
+
+    fn write_wire(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ShowConsole => "show-console",
-            Self::CaptureClipboard => "capture-clipboard",
-            Self::CaptureTranslate => "capture-translate",
+            Self::ShowConsole => f.write_str("show-console"),
+            Self::CaptureClipboard { display: None } => f.write_str("capture-clipboard"),
+            Self::CaptureClipboard {
+                display: Some(display),
+            } => write!(f, "capture-clipboard\t{display}"),
+            Self::CaptureTranslate { display: None } => f.write_str("capture-translate"),
+            Self::CaptureTranslate {
+                display: Some(display),
+            } => write!(f, "capture-translate\t{display}"),
         }
     }
 
     #[cfg(unix)]
     fn parse(value: &str) -> Option<Self> {
-        match value {
-            "show-console" => Some(Self::ShowConsole),
-            "capture-clipboard" => Some(Self::CaptureClipboard),
-            "capture-translate" => Some(Self::CaptureTranslate),
+        let trimmed = value.trim_matches(['\r', '\n']);
+        let (verb, target) = match trimmed.split_once('\t') {
+            Some((verb, rest)) => (verb.trim(), Some(sanitize_display_target(rest.to_string())?)),
+            None => (trimmed.trim(), None),
+        };
+        match (verb, target) {
+            ("show-console", None) => Some(Self::ShowConsole),
+            ("capture-clipboard", display) => Some(Self::CaptureClipboard { display }),
+            ("capture-translate", display) => Some(Self::CaptureTranslate { display }),
             _ => None,
         }
     }
 }
 
+fn sanitize_display_target(value: String) -> Option<String> {
+    if value
+        .chars()
+        .any(|ch| matches!(ch, '\n' | '\r' | '\t' | '\0'))
+    {
+        return None;
+    }
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 impl fmt::Display for InstanceCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_wire())
+        self.write_wire(f)
     }
 }
 
@@ -627,11 +662,46 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             InstanceCommand::ShowConsole
         );
-        send_to(&path, InstanceCommand::CaptureTranslate).unwrap();
+        send_to(
+            &path,
+            InstanceCommand::CaptureTranslate { display: None },
+        )
+        .unwrap();
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            InstanceCommand::CaptureTranslate
+            InstanceCommand::CaptureTranslate { display: None }
         );
+        send_to(
+            &path,
+            InstanceCommand::CaptureClipboard {
+                display: Some("DP-1".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstanceCommand::CaptureClipboard {
+                display: Some("DP-1".into()),
+            }
+        );
+
+        // 旧协议字符串继续兼容。
+        assert_eq!(
+            InstanceCommand::parse("capture-clipboard\n"),
+            Some(InstanceCommand::CaptureClipboard { display: None })
+        );
+        assert_eq!(
+            InstanceCommand::parse("capture-translate\n"),
+            Some(InstanceCommand::CaptureTranslate { display: None })
+        );
+        assert_eq!(
+            InstanceCommand::parse("capture-clipboard\tDP-1\n"),
+            Some(InstanceCommand::CaptureClipboard {
+                display: Some("DP-1".into())
+            })
+        );
+        assert_eq!(InstanceCommand::parse("capture-clipboard\t\n"), None);
+        assert_eq!(InstanceCommand::parse("show-console\tDP-1\n"), None);
 
         drop(guard);
         assert!(!path.exists());

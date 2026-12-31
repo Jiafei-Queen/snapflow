@@ -249,6 +249,7 @@ mod tests {
     fn display(id: u64, x: f64, width: f64) -> DisplayInfo {
         DisplayInfo {
             id: DisplayId(id),
+            name: Some(format!("DP-{id}")),
             logical_bounds: LogicalRect::new(x, 0.0, width, 100.0),
             pixel_size: Some((20, 10)),
             scale: 2.0,
@@ -368,6 +369,37 @@ mod tests {
         assert!(matches!(
             error,
             CaptureError::DisplayNotFound(DisplayId(99))
+        ));
+
+        let generation = worker
+            .submit(CaptureTarget::Named("DP-2".into()))
+            .unwrap();
+        let captured = worker
+            .wait_for(generation, Duration::from_secs(1))
+            .unwrap()
+            .outcome
+            .unwrap();
+        assert_eq!(captured.display.id, DisplayId(2));
+
+        let generation = worker.submit(CaptureTarget::Named("1".into())).unwrap();
+        let captured = worker
+            .wait_for(generation, Duration::from_secs(1))
+            .unwrap()
+            .outcome
+            .unwrap();
+        assert_eq!(captured.display.id, DisplayId(1));
+
+        let generation = worker
+            .submit(CaptureTarget::Named("HDMI-9".into()))
+            .unwrap();
+        let error = worker
+            .wait_for(generation, Duration::from_secs(1))
+            .unwrap()
+            .outcome
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            CaptureError::DisplayNameNotFound(name) if name == "HDMI-9"
         ));
     }
 

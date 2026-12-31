@@ -32,7 +32,7 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
         "ocr" => ocr::cmd_ocr(ocr::parse_options(rest)?),
         "bench-ocr" => ocr::cmd_bench(ocr::parse_options(rest)?),
         "capture" => {
-            launch::cmd_capture(process_started, launch::parse_force_gpu(rest, "capture")?)
+            launch::cmd_capture(process_started, launch::parse_capture_options(rest)?)
         }
         "run" => launch::cmd_run(process_started, launch::parse_force_gpu(rest, "run")?),
         "console" => {

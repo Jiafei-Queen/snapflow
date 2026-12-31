@@ -6,7 +6,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::events::{AppEvent, EventSink, PreparedCapture};
-use crate::capture::{CaptureCapabilities, CaptureError, CaptureWorker, CapturedFrame};
+use crate::capture::{
+    CaptureCapabilities, CaptureError, CaptureTarget, CaptureWorker, CapturedFrame,
+};
 use crate::platform;
 use crate::platform::contract::{
     DisplaySnapshot, OverlayPixelFormat, OverlayPixels, RgbaDisplayFrame,
@@ -16,7 +18,10 @@ const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 const DISPLAY_QUERY_WAIT: Duration = Duration::from_secs(3);
 
 enum Command {
-    Capture(u64),
+    Capture {
+        generation: u64,
+        target: CaptureTarget,
+    },
     RefreshDisplays,
 }
 
@@ -64,9 +69,9 @@ impl CaptureService {
         self.capabilities
     }
 
-    pub fn trigger(&self, generation: u64) -> Result<(), CaptureError> {
+    pub fn trigger(&self, generation: u64, target: CaptureTarget) -> Result<(), CaptureError> {
         self.commands
-            .send(Command::Capture(generation))
+            .send(Command::Capture { generation, target })
             .map_err(|_| CaptureError::Unavailable("capture service thread exited".into()))
     }
 
@@ -108,8 +113,8 @@ fn service_loop(
 ) {
     while let Ok(command) = commands.recv() {
         match command {
-            Command::Capture(generation) => {
-                let outcome = capture_once(&mut worker, pixel_format);
+            Command::Capture { generation, target } => {
+                let outcome = capture_once(&mut worker, target, pixel_format);
                 sink.emit(AppEvent::CaptureReady {
                     generation,
                     outcome,
@@ -141,9 +146,10 @@ fn service_loop(
 
 fn capture_once(
     worker: &mut CaptureWorker,
+    target: CaptureTarget,
     pixel_format: OverlayPixelFormat,
 ) -> Result<PreparedCapture, CaptureError> {
-    let worker_generation = worker.submit_auto()?;
+    let worker_generation = worker.submit(target)?;
     let result = worker.wait_for(worker_generation, CAPTURE_WAIT)?;
     let captured = result.outcome?;
     prepare_capture(captured, pixel_format)

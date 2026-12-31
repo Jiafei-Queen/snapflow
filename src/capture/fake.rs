@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     CaptureBackend, CaptureCapabilities, CaptureError, CaptureTarget, DisplayId, DisplayInfo,
-    Frame, LogicalPoint, PixelFormat, display_at,
+    Frame, LogicalPoint, PixelFormat, display_at, display_by_name,
 };
 
 pub struct FakeCapture {
@@ -75,6 +75,9 @@ impl CaptureBackend for FakeCapture {
                 .into_iter()
                 .find(|display| display.id == id)
                 .ok_or(CaptureError::DisplayNotFound(id)),
+            CaptureTarget::Named(name) => display_by_name(&displays, &name)
+                .cloned()
+                .ok_or(CaptureError::DisplayNameNotFound(name)),
             CaptureTarget::Auto => {
                 if self.capabilities.cursor_target {
                     let point = self.cursor.ok_or_else(|| {
