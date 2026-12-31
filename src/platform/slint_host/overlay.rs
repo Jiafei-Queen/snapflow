@@ -1,9 +1,8 @@
 //! 跨平台的 Slint 覆盖层宿主（`SlintOverlayHost`）及其平台适配接口。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use slint::{ComponentHandle, Image, RenderingState};
 
@@ -152,15 +151,32 @@ struct SharedOverlayState {
     active_generation: Option<u64>,
     gate: Option<PresentationGate>,
     focus_guard: Option<FocusGuard>,
+    platform_present_pending: Option<Rc<Cell<bool>>>,
     platform: Box<dyn SlintOverlayPlatform>,
     sink: OverlayEventSink,
+}
+
+impl SharedOverlayState {
+    fn has_pending_platform_presentation(&self) -> bool {
+        self.platform_present_pending
+            .as_ref()
+            .is_some_and(|pending| pending.get())
+    }
+
+    fn cancel_own_presentation(&mut self) {
+        if let Some(pending) = self.platform_present_pending.take()
+            && pending.replace(false)
+        {
+            self.platform.cancel_presentation();
+        }
+    }
 }
 
 pub struct SlintOverlayHost {
     overlay: Overlay,
     state: Rc<RefCell<SharedOverlayState>>,
     target_id: u64,
-    pending_render_generation: Arc<AtomicU64>,
+    pending_render_generation: Arc<Mutex<Option<u64>>>,
     render_probe_installed: bool,
 }
 
@@ -179,11 +195,12 @@ impl SlintOverlayHost {
             active_generation: None,
             gate: None,
             focus_guard: None,
+            platform_present_pending: None,
             platform,
             sink,
         }));
         let target_id = register_render_target(Rc::downgrade(&state));
-        let pending_render_generation = Arc::new(AtomicU64::new(0));
+        let pending_render_generation = Arc::new(Mutex::new(None));
         let mut host = Self {
             overlay,
             state,
@@ -277,16 +294,25 @@ impl SlintOverlayHost {
             .overlay
             .window()
             .set_rendering_notifier(move |render_state, _| {
-                if matches!(render_state, RenderingState::AfterRendering) {
-                    let generation = pending_for_callback.swap(0, Ordering::SeqCst);
-                    if generation != 0 {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            notify_first_frame_rendered(target_id, generation);
-                        });
-                    }
+                if matches!(render_state, RenderingState::AfterRendering)
+                    && let Some(generation) = pending_for_callback
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .take()
+                {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        notify_first_frame_rendered(target_id, generation);
+                    });
                 }
             });
         self.render_probe_installed = result.is_ok();
+    }
+
+    fn set_pending_render_generation(&self, generation: Option<u64>) {
+        *self
+            .pending_render_generation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = generation;
     }
 
     fn apply_visual(&self, visual: &OverlayVisual) {
@@ -321,13 +347,13 @@ impl SlintOverlayHost {
     }
 
     fn teardown_active(&mut self, focus: DismissFocus) {
-        self.pending_render_generation.store(0, Ordering::SeqCst);
+        self.set_pending_render_generation(None);
         {
             let mut state = self.state.borrow_mut();
             state.active_generation = None;
             state.gate = None;
             state.focus_guard = None;
-            state.platform.cancel_presentation();
+            state.cancel_own_presentation();
         }
         let _ = self.overlay.hide();
         self.overlay.set_frame(Image::default());
@@ -337,7 +363,13 @@ impl SlintOverlayHost {
 
 impl Drop for SlintOverlayHost {
     fn drop(&mut self) {
-        self.teardown_active(DismissFocus::KeepCurrent);
+        let should_teardown = {
+            let state = self.state.borrow();
+            state.active_generation.is_some() || state.has_pending_platform_presentation()
+        };
+        if should_teardown {
+            self.teardown_active(DismissFocus::KeepCurrent);
+        }
         unregister_render_target(self.target_id);
     }
 }
@@ -355,12 +387,18 @@ impl OverlayHost for SlintOverlayHost {
             initial_visual,
         } = request;
 
-        // 新请求覆盖旧代次：先清理旧观察者、取消挂起呈现，不归还之前的应用焦点。
-        self.pending_render_generation.store(0, Ordering::SeqCst);
-        {
+        // 新请求覆盖旧代次：先清理旧观察者、仅取消覆盖层自身的挂起呈现，并在已显示时
+        // 先隐藏窗口，确保后续 `show()` 会重新触发 macOS/winit 呈现钩子。
+        self.set_pending_render_generation(None);
+        let was_active = {
             let mut state = self.state.borrow_mut();
             state.focus_guard = None;
-            state.platform.cancel_presentation();
+            state.gate = None;
+            state.cancel_own_presentation();
+            state.active_generation.take().is_some()
+        };
+        if was_active {
+            let _ = self.overlay.hide();
         }
 
         let image = match pixels {
@@ -399,16 +437,19 @@ impl OverlayHost for SlintOverlayHost {
         }
 
         if self.render_probe_installed {
-            self.pending_render_generation
-                .store(generation, Ordering::SeqCst);
+            self.set_pending_render_generation(Some(generation));
         }
 
         let weak_overlay = self.overlay.as_weak();
         let target_id = self.target_id;
+        let present_pending = Rc::new(Cell::new(true));
+        let pending_for_callback = present_pending.clone();
         let prepare_result = self.state.borrow_mut().platform.prepare_present(
             self.overlay.window(),
             &display,
             Box::new(move |outcome| {
+                // 平台已消费本次待呈现槽位，后续覆盖层销毁不得误取消其他窗口的待呈现任务。
+                pending_for_callback.set(false);
                 // 延迟到下一轮事件循环执行激活与焦点监听，避免在 macOS
                 // `makeKeyAndOrderFront:` 钩子内部重入窗口操作或状态借用。
                 let _ = slint::invoke_from_event_loop(move || {
@@ -417,9 +458,11 @@ impl OverlayHost for SlintOverlayHost {
             }),
         );
         if let Err(error) = prepare_result {
+            present_pending.set(false);
             self.teardown_active(DismissFocus::KeepCurrent);
             return Err(error);
         }
+        self.state.borrow_mut().platform_present_pending = Some(present_pending);
 
         if let Err(error) = self.overlay.show() {
             self.teardown_active(DismissFocus::KeepCurrent);
@@ -534,7 +577,7 @@ fn fail_presentation(
         state.active_generation = None;
         state.gate = None;
         state.focus_guard = None;
-        state.platform.cancel_presentation();
+        state.cancel_own_presentation();
         state.sink.clone()
     };
     let _ = overlay.hide();
@@ -652,6 +695,79 @@ mod tests {
         let mut gate = PresentationGate::new(3, false);
         assert!(gate.mark_activated());
         assert!(!gate.mark_activated());
+    }
+
+    #[test]
+    fn presentation_gate_accepts_generation_zero() {
+        let mut gate = PresentationGate::new(0, true);
+        assert!(!gate.mark_activated());
+        assert!(gate.mark_rendered());
+        assert!(!gate.mark_rendered());
+    }
+
+    #[test]
+    fn cancel_own_presentation_skips_when_slot_already_consumed_or_idle() {
+        struct CountingPlatform {
+            cancels: Rc<Cell<usize>>,
+        }
+
+        impl SlintOverlayPlatform for CountingPlatform {
+            fn initial_cursor_position(&self, _display: &DisplayInfo) -> Option<(f32, f32)> {
+                None
+            }
+            fn configure_geometry(&mut self, _window: &slint::Window, _display: &DisplayInfo) {}
+            fn prepare_present(
+                &mut self,
+                _window: &slint::Window,
+                _display: &DisplayInfo,
+                _on_presented: Box<dyn FnOnce(Result<(), OverlayError>)>,
+            ) -> Result<(), OverlayError> {
+                Ok(())
+            }
+            fn cancel_presentation(&mut self) {
+                self.cancels.set(self.cancels.get() + 1);
+            }
+            fn activate_window(&mut self, _window: &slint::Window) -> Result<(), OverlayError> {
+                Ok(())
+            }
+            fn focus_lost_observer(
+                &mut self,
+                _window: &slint::Window,
+                _on_lost: Box<dyn Fn() + 'static>,
+            ) -> Result<FocusGuard, OverlayError> {
+                Ok(FocusGuard::noop())
+            }
+            fn finish_dismiss(&mut self, _focus: DismissFocus) {}
+        }
+
+        let cancels = Rc::new(Cell::new(0));
+        let mut state = SharedOverlayState {
+            active_generation: Some(1),
+            gate: None,
+            focus_guard: None,
+            platform_present_pending: None,
+            platform: Box::new(CountingPlatform {
+                cancels: cancels.clone(),
+            }),
+            sink: Arc::new(|_| {}),
+        };
+
+        // 未持有挂起呈现时不得误取消共享槽位。
+        state.cancel_own_presentation();
+        assert_eq!(cancels.get(), 0);
+
+        // 挂起呈现已被平台回调消费（flag == false）时不得误取消其他窗口的槽位。
+        let consumed = Rc::new(Cell::new(false));
+        state.platform_present_pending = Some(consumed);
+        state.cancel_own_presentation();
+        assert_eq!(cancels.get(), 0);
+
+        // 覆盖层自身仍有挂起呈现时仅取消一次。
+        let pending = Rc::new(Cell::new(true));
+        state.platform_present_pending = Some(pending);
+        state.cancel_own_presentation();
+        state.cancel_own_presentation();
+        assert_eq!(cancels.get(), 1);
     }
 
     #[test]

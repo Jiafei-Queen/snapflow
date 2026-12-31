@@ -57,6 +57,8 @@ impl Drop for FocusGuard {
 }
 
 struct RuntimeState {
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fallback_present_cancel: Option<Rc<std::cell::Cell<bool>>>,
     _private: (),
 }
 
@@ -69,6 +71,8 @@ impl Drop for RuntimeState {
 
 thread_local! {
     static THREAD_RUNTIME: Rc<RefCell<RuntimeState>> = Rc::new(RefCell::new(RuntimeState {
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        fallback_present_cancel: None,
         _private: (),
     }));
 }
@@ -229,23 +233,70 @@ impl SlintWindowRuntime {
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let _ = (window, on_presented);
+            drop(_guard);
+            let _ = window;
             match kind {
-                PresentationKind::Console => Ok(()),
+                PresentationKind::Console => {
+                    let cancelled = Rc::new(std::cell::Cell::new(false));
+                    {
+                        let mut state = self.state.borrow_mut();
+                        if let Some(previous) = state.fallback_present_cancel.replace(cancelled.clone())
+                        {
+                            previous.set(true);
+                        }
+                    }
+                    let mut callback = Some(on_presented);
+                    let state_rc = self.state.clone();
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                        if cancelled.get() {
+                            return;
+                        }
+                        {
+                            let mut state = state_rc.borrow_mut();
+                            if state
+                                .fallback_present_cancel
+                                .as_ref()
+                                .is_some_and(|current| Rc::ptr_eq(current, &cancelled))
+                            {
+                                state.fallback_present_cancel = None;
+                            }
+                        }
+                        if let Some(cb) = callback.take() {
+                            cb(Ok(()));
+                        }
+                    });
+                    Ok(())
+                }
                 PresentationKind::Dialog => {
+                    let _ = on_presented;
                     Err(WindowError::unsupported("queue_dialog_presentation"))
                 }
-                PresentationKind::Hud => Err(WindowError::unsupported("queue_hud_presentation")),
+                PresentationKind::Hud => {
+                    let _ = on_presented;
+                    Err(WindowError::unsupported("queue_hud_presentation"))
+                }
             }
         }
     }
 
     pub fn cancel_queued_presentation(&self) {
-        let _guard = self.state.borrow();
         #[cfg(target_os = "macos")]
-        crate::platform::macos::window::cancel_queued_presentation();
+        {
+            let _guard = self.state.borrow();
+            crate::platform::macos::window::cancel_queued_presentation();
+        }
         #[cfg(target_os = "windows")]
-        crate::platform::windows::window::cancel_queued_presentation();
+        {
+            let _guard = self.state.borrow();
+            crate::platform::windows::window::cancel_queued_presentation();
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(cancel) = state.fallback_present_cancel.take() {
+                cancel.set(true);
+            }
+        }
     }
 
     pub fn focus_window(&self, window: &slint::Window) -> Result<(), WindowError> {

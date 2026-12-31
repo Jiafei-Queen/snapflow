@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, MONITORINFOF_PRI
 use super::coords::{self, MonitorGeometry, ensure_per_monitor_dpi_awareness};
 use crate::capture::{
     CaptureBackend, CaptureCapabilities, CaptureError, CaptureTarget, DisplayId, DisplayInfo,
-    Frame, LogicalPoint, PixelFormat, display_at,
+    Frame, LogicalPoint, PixelFormat,
 };
 
 pub struct WindowsCapture;
@@ -43,19 +43,20 @@ impl CaptureBackend for WindowsCapture {
 
     fn resolve_target(&mut self, target: CaptureTarget) -> Result<DisplayInfo, CaptureError> {
         let records = enumerate_monitors()?;
-        let displays: Vec<DisplayInfo> = records.iter().map(monitor_to_display_info).collect();
         match target {
-            CaptureTarget::Display(id) => displays
-                .into_iter()
-                .find(|display| display.id == id)
+            CaptureTarget::Display(id) => records
+                .iter()
+                .find(|record| record.id == id)
+                .map(monitor_to_display_info)
                 .ok_or(CaptureError::DisplayNotFound(id)),
             CaptureTarget::Auto => {
-                let point = cursor_logical_from_records(&records)?;
-                display_at(&displays, point)
-                    .cloned()
+                // 混合 DPI 下各屏逻辑矩形不在同一坐标系且可能重叠，必须直接用物理像素矩形命中。
+                let point = cursor_physical_position()?;
+                resolve_monitor_at(&records, point.x, point.y)
+                    .map(monitor_to_display_info)
                     .ok_or(CaptureError::CursorOutsideDisplays {
-                        x: point.x,
-                        y: point.y,
+                        x: f64::from(point.x),
+                        y: f64::from(point.y),
                     })
             }
         }
@@ -104,7 +105,7 @@ fn monitor_to_display_info(record: &MonitorRecord) -> DisplayInfo {
     }
 }
 
-fn cursor_logical_from_records(records: &[MonitorRecord]) -> Result<LogicalPoint, CaptureError> {
+fn cursor_physical_position() -> Result<POINT, CaptureError> {
     let mut point = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut point) } == 0 {
         return Err(CaptureError::Unavailable(format!(
@@ -112,6 +113,15 @@ fn cursor_logical_from_records(records: &[MonitorRecord]) -> Result<LogicalPoint
             std::io::Error::last_os_error()
         )));
     }
+    Ok(point)
+}
+
+fn resolve_monitor_at(records: &[MonitorRecord], x: i32, y: i32) -> Option<&MonitorRecord> {
+    records.iter().find(|record| record.geometry.contains(x, y))
+}
+
+fn cursor_logical_from_records(records: &[MonitorRecord]) -> Result<LogicalPoint, CaptureError> {
+    let point = cursor_physical_position()?;
     let geometry: Vec<MonitorGeometry> = records.iter().map(|r| r.geometry).collect();
     coords::cursor_logical_point(&geometry, point.x, point.y).ok_or_else(|| {
         CaptureError::CursorOutsideDisplays {
@@ -357,5 +367,39 @@ mod tests {
     fn display_ids_are_nonzero_for_valid_handles() {
         let handle = 0x1234 as usize as HMONITOR;
         assert_eq!(handle_id(handle), DisplayId(0x1234));
+    }
+
+    #[test]
+    fn resolve_monitor_at_handles_overlapping_mixed_dpi_logical_bounds() {
+        let records = [
+            MonitorRecord {
+                id: DisplayId(1),
+                geometry: MonitorGeometry {
+                    left: 0,
+                    top: 0,
+                    width: 2560,
+                    height: 1440,
+                    scale: 1.0,
+                },
+                primary: true,
+            },
+            MonitorRecord {
+                id: DisplayId(2),
+                geometry: MonitorGeometry {
+                    left: 2560,
+                    top: 0,
+                    width: 1920,
+                    height: 1080,
+                    scale: 1.5,
+                },
+                primary: false,
+            },
+        ];
+        // 右屏物理 (2600, 100) 换算为 1.5x 逻辑坐标是 (1733.3, 66.7)，与主屏逻辑区间重叠，
+        // 物理坐标匹配应精确命中右屏。
+        let resolved = resolve_monitor_at(&records, 2600, 100).unwrap();
+        assert_eq!(resolved.id, DisplayId(2));
+        assert_eq!(resolve_monitor_at(&records, 100, 100).unwrap().id, DisplayId(1));
+        assert!(resolve_monitor_at(&records, 5000, 100).is_none());
     }
 }

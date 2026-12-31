@@ -46,8 +46,8 @@ impl MonitorGeometry {
 
 /// 把物理光标位置换算为包含它的显示器逻辑坐标。
 ///
-/// 混合 DPI 下不存在跨显示器的统一逻辑坐标系，所以先用物理坐标找到目标显示器，
-/// 再按该显示器的 scale 换算；`display_at` 依赖同一规则才能匹配。
+/// 混合 DPI 下不存在跨显示器的统一逻辑坐标系，先用物理坐标找到目标显示器再按该显示器
+/// 的 scale 换算；目标显示器解析本身直接按物理矩形匹配，不依赖换算后的逻辑坐标反查。
 pub(crate) fn cursor_logical_point(
     monitors: &[MonitorGeometry],
     x: i32,
