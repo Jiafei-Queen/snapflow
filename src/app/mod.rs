@@ -33,8 +33,8 @@ use crate::overlay::visual::{OverlayVisual, project_with_action};
 use crate::pipeline::{OcrJob, OcrReady, OcrTimings, OcrWorker, PipelineError, default_model_dir};
 use crate::platform::contract::{
     APP_ID, AppWindowHost, DismissFocus, DisplaySnapshot, HudHost, HudKind, HudRequest,
-    OverlayEvent, OverlayHost, OverlayRequest, PointerPhase, PresentationKind, WindowGeometry,
-    WindowRole,
+    OverlayEvent, OverlayHost, OverlayRequest, PointerPhase, PresentationKind, Readiness,
+    ReadinessService, SetupRequirement, WindowGeometry, WindowRole, readiness::describe_requirement,
 };
 use crate::platform::geometry::logical_to_pixel;
 use crate::platform::hotkey_capture::Session as HotkeyCaptureSession;
@@ -187,6 +187,7 @@ fn run(
     let sink = EventSink::new(event_tx, wake.clone());
     let window_host = platform::create_app_window_host();
     let hud_host = platform::create_hud_host()?;
+    let readiness = platform::create_readiness_service();
     let overlay_host = platform::create_overlay_host({
         let overlay_sink = sink.clone();
         Arc::new(move |event| overlay_sink.emit(AppEvent::Overlay(event)))
@@ -265,6 +266,7 @@ fn run(
         overlay_host,
         window_host,
         hud_host,
+        readiness,
         permission_dialog,
         translate_window,
         console_window,
@@ -775,6 +777,7 @@ struct App {
     overlay_host: Box<dyn OverlayHost>,
     window_host: Box<dyn AppWindowHost>,
     hud_host: Box<dyn HudHost>,
+    readiness: Box<dyn ReadinessService>,
     permission_dialog: PermissionDialog,
     translate_window: TranslateWindow,
     console_window: ConsoleWindow,
@@ -813,6 +816,7 @@ struct App {
     hotkey_map: Option<Arc<RwLock<HotkeyActionMap>>>,
     registered: Option<RegisteredHotkeys>,
     hotkeys_paused: bool,
+    capture_readiness: Readiness,
     permission_granted: bool,
     permission_requested: bool,
     model_status: ModelStatus,
@@ -844,6 +848,7 @@ impl App {
         overlay_host: Box<dyn OverlayHost>,
         window_host: Box<dyn AppWindowHost>,
         hud_host: Box<dyn HudHost>,
+        mut readiness: Box<dyn ReadinessService>,
         permission_dialog: PermissionDialog,
         translate_window: TranslateWindow,
         console_window: ConsoleWindow,
@@ -859,12 +864,14 @@ impl App {
         hotkey_map: Option<Arc<RwLock<HotkeyActionMap>>>,
         registered: Option<RegisteredHotkeys>,
     ) -> Self {
-        let permission_granted = platform::preflight_screen_capture().is_granted();
+        let capture_readiness = readiness.screen_capture();
+        let permission_granted = capture_readiness.is_ready();
         let translate_target = parse_translate_config(&config).unwrap_or(Language::Zh);
         let mut app = Self {
             overlay_host,
             window_host,
             hud_host,
+            readiness,
             permission_dialog,
             translate_window,
             console_window,
@@ -903,6 +910,7 @@ impl App {
             hotkey_map,
             registered,
             hotkeys_paused: false,
+            capture_readiness,
             permission_granted,
             permission_requested: false,
             model_status: ModelStatus::Missing("尚未检查".into()),
@@ -940,10 +948,35 @@ impl App {
             }
             return;
         }
-        if platform::preflight_screen_capture().is_granted() {
-            self.start_capture();
-        } else {
-            self.show_permission(PermissionStage::Explain, None);
+        self.start_capture_if_ready();
+    }
+
+    fn refresh_capture_readiness(&mut self) -> Readiness {
+        let readiness = self.readiness.screen_capture();
+        self.permission_granted = readiness.is_ready();
+        self.capture_readiness = readiness.clone();
+        readiness
+    }
+
+    fn start_capture_if_ready(&mut self) {
+        match self.refresh_capture_readiness() {
+            Readiness::Ready => self.start_capture(),
+            Readiness::NeedsSetup(SetupRequirement::ScreenRecordingPermission) => {
+                self.show_permission(PermissionStage::Explain, None);
+            }
+            Readiness::NeedsSetup(requirement) => {
+                let message = describe_requirement(&requirement);
+                self.show_status(HudKind::Error, &message, 1, ERROR_HUD_HOLD, None);
+            }
+            Readiness::Unavailable(reason) => {
+                self.show_status(
+                    HudKind::Error,
+                    &format!("当前平台暂不支持截屏：{reason}"),
+                    1,
+                    ERROR_HUD_HOLD,
+                    None,
+                );
+            }
         }
     }
 
@@ -1043,17 +1076,31 @@ impl App {
         }
         self.active_action = action;
         self.exit_code = 0;
-        if platform::preflight_screen_capture().is_granted() {
-            self.start_capture();
-        } else {
-            self.show_permission(PermissionStage::Explain, None);
-        }
+        self.start_capture_if_ready();
     }
 
     fn start_capture(&mut self) {
-        if !platform::preflight_screen_capture().is_granted() {
-            self.show_permission(PermissionStage::Explain, None);
-            return;
+        match self.refresh_capture_readiness() {
+            Readiness::Ready => {}
+            Readiness::NeedsSetup(SetupRequirement::ScreenRecordingPermission) => {
+                self.show_permission(PermissionStage::Explain, None);
+                return;
+            }
+            Readiness::NeedsSetup(requirement) => {
+                let message = describe_requirement(&requirement);
+                self.show_status(HudKind::Error, &message, 1, ERROR_HUD_HOLD, None);
+                return;
+            }
+            Readiness::Unavailable(reason) => {
+                self.show_status(
+                    HudKind::Error,
+                    &format!("当前平台暂不支持截屏：{reason}"),
+                    1,
+                    ERROR_HUD_HOLD,
+                    None,
+                );
+                return;
+            }
         }
         self.hide_overlay_without_restore();
         self.hide_translate_without_restore();
@@ -1679,8 +1726,10 @@ impl App {
 
         match action {
             PermissionAction::Request => {
-                let state = platform::request_screen_capture();
-                if state.is_granted() {
+                let _ = self
+                    .readiness
+                    .begin_setup(SetupRequirement::ScreenRecordingPermission);
+                if self.refresh_capture_readiness().is_ready() {
                     self.close_permission();
                     self.start_capture();
                 } else {
@@ -1688,7 +1737,10 @@ impl App {
                 }
             }
             PermissionAction::OpenSettings => {
-                if let Err(error) = platform::window::open_screen_recording_settings() {
+                if let Err(error) = self
+                    .readiness
+                    .open_settings(SetupRequirement::ScreenRecordingPermission)
+                {
                     self.show_permission(
                         PermissionStage::Pending,
                         Some(&format!("无法打开系统设置：{error}")),
@@ -1698,7 +1750,7 @@ impl App {
                 }
             }
             PermissionAction::Recheck => {
-                if platform::preflight_screen_capture().is_granted() {
+                if self.refresh_capture_readiness().is_ready() {
                     self.close_permission();
                     self.start_capture();
                 } else {
@@ -2190,12 +2242,17 @@ impl App {
         } else {
             slint::Color::from_rgb_u8(181, 67, 74)
         };
-        let permission_status = if self.permission_granted {
-            "已授权，可正常截取屏幕".to_string()
-        } else if self.permission_requested {
-            "尚未生效：请在系统设置中允许后点击「重新检查」".to_string()
-        } else {
-            "未授权：点击「申请权限」或到系统设置允许".to_string()
+        let permission_status = match &self.capture_readiness {
+            Readiness::Ready => "已授权，可正常截取屏幕".to_string(),
+            Readiness::NeedsSetup(SetupRequirement::ScreenRecordingPermission) => {
+                if self.permission_requested {
+                    "尚未生效：请在系统设置中允许后点击「重新检查」".to_string()
+                } else {
+                    "未授权：点击「申请权限」或到系统设置允许".to_string()
+                }
+            }
+            Readiness::NeedsSetup(requirement) => describe_requirement(requirement),
+            Readiness::Unavailable(reason) => format!("当前环境不可用：{reason}"),
         };
         let model_dot = if self.model_status.is_ready() {
             slint::Color::from_rgb_u8(61, 122, 94)
@@ -2319,7 +2376,7 @@ impl App {
     }
 
     fn refresh_checks(&mut self) {
-        self.permission_granted = platform::preflight_screen_capture().is_granted();
+        let _ = self.refresh_capture_readiness();
         self.refresh_models();
         if self.mode.is_resident() {
             self.config.general.launch_at_login = autostart::is_enabled();
@@ -2830,12 +2887,17 @@ impl App {
             "OCR 到剪贴板 {}；OCR 到翻译窗口 {}",
             self.config.hotkeys.ocr_to_clipboard, self.config.hotkeys.ocr_to_translate
         );
-        let permission = if self.permission_granted {
-            "已授权"
-        } else if self.permission_requested {
-            "尚未生效"
-        } else {
-            "未授权"
+        let permission = match &self.capture_readiness {
+            Readiness::Ready => "已授权".to_string(),
+            Readiness::NeedsSetup(SetupRequirement::ScreenRecordingPermission) => {
+                if self.permission_requested {
+                    "尚未生效".to_string()
+                } else {
+                    "未授权".to_string()
+                }
+            }
+            Readiness::NeedsSetup(requirement) => describe_requirement(requirement),
+            Readiness::Unavailable(reason) => format!("不可用（{reason}）"),
         };
         let config_path = self.config_path.display().to_string();
         let model_path = self.model_path.display().to_string();
@@ -2861,7 +2923,7 @@ impl App {
             os: &os,
             config_path: &config_path,
             config_note: "（已加载）",
-            permission,
+            permission: &permission,
             model_path: &model_path,
             model_status,
             translate_target: &translate_target,
@@ -3014,7 +3076,19 @@ impl App {
 
     fn console_permission_request(&mut self) {
         self.permission_requested = true;
-        let _state = platform::request_screen_capture();
+        let requirement = self
+            .readiness
+            .requirements()
+            .into_iter()
+            .next()
+            .unwrap_or(SetupRequirement::ScreenRecordingPermission);
+        if let Err(error) = self.readiness.begin_setup(requirement) {
+            let message = format!("无法执行设置流程：{error}");
+            self.last_error = Some(message.clone());
+            self.refresh_checks();
+            self.set_toast(message);
+            return;
+        }
         self.refresh_checks();
         if self.permission_granted {
             self.set_toast("已获得屏幕录制权限");
@@ -3025,7 +3099,10 @@ impl App {
 
     fn console_permission_settings(&mut self) {
         self.permission_requested = true;
-        match platform::window::open_screen_recording_settings() {
+        match self
+            .readiness
+            .open_settings(SetupRequirement::ScreenRecordingPermission)
+        {
             Ok(()) => self.set_toast("已打开系统设置；允许后请回到这里点击重新检查"),
             Err(error) => {
                 let message = format!("无法打开系统设置：{error}");

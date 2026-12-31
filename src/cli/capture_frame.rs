@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use snapflow::capture::{CaptureTarget, CaptureWorker, CapturedFrame, DisplayId, Frame};
 use snapflow::platform;
+use snapflow::platform::contract::{Readiness, SetupRequirement, readiness::describe_requirement};
 
 pub(super) struct CaptureFrameOptions {
     display: Option<DisplayId>,
@@ -52,16 +53,32 @@ pub(super) fn cmd_capture_frame(
         return list_displays();
     }
 
-    if options.request_permission && !platform::preflight_screen_capture().is_granted() {
-        eprintln!(
-            "SnapFlow needs Screen Recording permission to capture the screen and will request system authorization. Allow SnapFlow in the system prompt or in System Settings → Privacy & Security → Screen Recording."
-        );
-        let state = platform::request_screen_capture();
-        if !state.is_granted() {
-            eprintln!(
-                "Permission is not active yet. After granting it, rerun the command (you may need to restart the terminal or app)."
-            );
-            return Ok(());
+    if options.request_permission {
+        let mut readiness = platform::create_readiness_service();
+        match readiness.screen_capture() {
+            Readiness::Ready => {}
+            Readiness::NeedsSetup(SetupRequirement::ScreenRecordingPermission) => {
+                eprintln!(
+                    "SnapFlow needs Screen Recording permission to capture the screen and will request system authorization. Allow SnapFlow in the system prompt or in System Settings → Privacy & Security → Screen Recording."
+                );
+                let _ = readiness.begin_setup(SetupRequirement::ScreenRecordingPermission);
+                if !readiness.screen_capture().is_ready() {
+                    eprintln!(
+                        "Permission is not active yet. After granting it, rerun the command (you may need to restart the terminal or app)."
+                    );
+                    return Ok(());
+                }
+            }
+            Readiness::NeedsSetup(requirement) => {
+                eprintln!("{}", describe_requirement(&requirement));
+                readiness.begin_setup(requirement)?;
+                if !readiness.screen_capture().is_ready() {
+                    return Ok(());
+                }
+            }
+            Readiness::Unavailable(reason) => {
+                return Err(format!("Screen capture unavailable: {reason}").into());
+            }
         }
     }
 

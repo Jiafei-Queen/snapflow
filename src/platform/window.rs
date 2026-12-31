@@ -1,4 +1,4 @@
-//! 进程启动窗口策略与旧有系统设置跳转入口。
+//! 进程启动窗口策略入口。
 //!
 //! 覆盖层与普通窗口的呈现、焦点、拖动、光标和焦点归还均已迁至 `OverlayHost`、
 //! `AppWindowHost` 与 `HudHost`（共享每线程 `SlintWindowRuntime`）。
@@ -25,19 +25,4 @@ pub fn prepare_app() -> Result<(), WindowError> {
 pub fn detach_owned_console() {
     #[cfg(target_os = "windows")]
     super::windows::window::detach_owned_console();
-}
-
-#[cfg(target_os = "macos")]
-pub fn open_screen_recording_settings() -> Result<(), WindowError> {
-    super::macos::window::open_screen_recording_settings()
-}
-
-#[cfg(target_os = "windows")]
-pub fn open_screen_recording_settings() -> Result<(), WindowError> {
-    super::windows::window::open_screen_recording_settings()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn open_screen_recording_settings() -> Result<(), WindowError> {
-    Err(WindowError::Unsupported("open_screen_recording_settings"))
 }

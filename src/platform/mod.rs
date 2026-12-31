@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::capture::{CaptureBackend, CaptureError, PermissionState};
 use crate::platform::contract::{
     AppWindowHost, HudError, HudHost, OverlayError, OverlayEventSink, OverlayHost,
+    ReadinessService,
 };
 
 pub mod autostart;
@@ -15,6 +16,7 @@ pub mod geometry;
 pub mod hotkey_capture;
 pub mod hotkeys;
 pub mod instance;
+pub mod readiness;
 pub mod slint_host;
 pub mod tray;
 pub mod window;
@@ -82,6 +84,10 @@ pub fn create_app_window_host() -> Box<dyn AppWindowHost> {
 
 pub fn create_hud_host() -> Result<Box<dyn HudHost>, HudError> {
     Ok(Box::new(slint_host::SlintHudHost::new()?))
+}
+
+pub fn create_readiness_service() -> Box<dyn ReadinessService> {
+    readiness::create_readiness_service()
 }
 
 /// 在系统文件管理器中打开目录或文件。
