@@ -12,8 +12,8 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::hotkey::{HotkeyAction, HotkeyBindings, Key, KeyChord, Modifiers};
 use crate::platform::contract::{
-    CapturedHotkey, HotkeyCaptureGuard, HotkeyError, HotkeyEvent, HotkeyEventSink, HotkeyMode,
-    HotkeyService,
+    CapturedHotkey, HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyError, HotkeyEvent,
+    HotkeyEventSink, HotkeyMode, HotkeyService,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -168,11 +168,14 @@ impl ManagedHotkeyService {
         service.inner.borrow_mut().active_bindings = Some(*initial_bindings);
         let event_sink = sink.clone();
         spawn_event_listener(action_map, capture_active, move |action| {
-            event_sink(HotkeyEvent::Pressed(action));
+            event_sink(HotkeyEvent::Pressed {
+                action,
+                activation_token: None,
+            });
         })
         .map_err(|error| HotkeyError::failed(format!("failed to start hotkey thread: {error}")))?;
         sink(HotkeyEvent::Applied {
-            effective: *initial_bindings,
+            effective: HotkeyDisplayBindings::from_bindings(initial_bindings),
         });
         Ok(service)
     }
@@ -202,6 +205,18 @@ impl ManagedHotkeyService {
 impl HotkeyService for ManagedHotkeyService {
     fn mode(&self) -> HotkeyMode {
         HotkeyMode::Managed
+    }
+
+    fn effective_bindings(&self) -> Option<HotkeyDisplayBindings> {
+        self.inner
+            .borrow()
+            .active_bindings
+            .as_ref()
+            .map(HotkeyDisplayBindings::from_bindings)
+    }
+
+    fn backend_label(&self) -> &'static str {
+        "global-hotkey"
     }
 
     fn request_bindings(&mut self, desired: &HotkeyBindings) -> Result<(), HotkeyError> {
@@ -237,7 +252,9 @@ impl HotkeyService for ManagedHotkeyService {
             inner.active_bindings = Some(*desired);
             (inner.sink.clone(), *desired)
         };
-        sink(HotkeyEvent::Applied { effective });
+        sink(HotkeyEvent::Applied {
+            effective: HotkeyDisplayBindings::from_bindings(&effective),
+        });
         Ok(())
     }
 

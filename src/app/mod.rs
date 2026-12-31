@@ -32,11 +32,11 @@ use crate::overlay::state::{OverlayInput, OverlayKey, OverlayOutcome, OverlaySta
 use crate::overlay::visual::{OverlayVisual, project_with_action};
 use crate::pipeline::{OcrJob, OcrReady, OcrTimings, OcrWorker, PipelineError, default_model_dir};
 use crate::platform::contract::{
-    APP_ID, AppWindowHost, ClipboardService, DismissFocus, DisplaySnapshot, HotkeyCaptureGuard,
-    HotkeyEvent, HotkeyMode, HotkeyService, HudHost, HudKind, HudRequest, OverlayEvent,
-    OverlayHost, OverlayRequest, PointerPhase, PresentationKind, Readiness, ReadinessService,
-    SetupRequirement, TrayAction, TrayService, WindowGeometry, WindowRole,
-    readiness::describe_requirement,
+    APP_ID, AppWindowHost, ClipboardService, DismissFocus, DisplaySnapshot, ExternalHotkeyGuide,
+    HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyEvent, HotkeyMode, HotkeyService, HudHost,
+    HudKind, HudRequest, OverlayEvent, OverlayHost, OverlayRequest, PointerPhase, PresentationKind,
+    Readiness, ReadinessService, SetupRequirement, TrayAction, TrayService, WindowGeometry,
+    WindowRole, readiness::describe_requirement,
 };
 use crate::platform::geometry::logical_to_pixel;
 use crate::platform::instance::{self, InstanceCommand};
@@ -728,6 +728,22 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_configure_hotkeys({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().configure_system_hotkeys();
+            }
+        }
+    });
+    app.borrow().console_window.on_copy_hotkey_snippet({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().copy_hotkey_snippet();
+            }
+        }
+    });
     app.borrow().console_window.on_refresh_checks({
         let weak = weak.clone();
         move || {
@@ -861,6 +877,9 @@ struct App {
     hotkey_capture: Option<HotkeyAction>,
     hotkey_capture_guard: Option<HotkeyCaptureGuard>,
     hotkey_message: Option<String>,
+    effective_hotkeys: HotkeyDisplayBindings,
+    hotkey_external_guide: Option<ExternalHotkeyGuide>,
+    pending_activation_token: Option<String>,
     config: Config,
     config_path: PathBuf,
     hotkeys_paused: bool,
@@ -915,6 +934,16 @@ impl App {
         let capture_readiness = readiness.screen_capture();
         let permission_granted = capture_readiness.is_ready();
         let translate_target = parse_translate_config(&config).unwrap_or(Language::Zh);
+        let effective_hotkeys = hotkey_service
+            .as_ref()
+            .and_then(|service| service.effective_bindings())
+            .unwrap_or_else(|| HotkeyDisplayBindings {
+                ocr_to_clipboard: config.hotkeys.ocr_to_clipboard.clone(),
+                ocr_to_translate: config.hotkeys.ocr_to_translate.clone(),
+            });
+        let hotkey_external_guide = hotkey_service
+            .as_ref()
+            .and_then(|service| service.external_guide());
         let mut app = Self {
             overlay_host,
             window_host,
@@ -956,6 +985,9 @@ impl App {
             hotkey_capture: None,
             hotkey_capture_guard: None,
             hotkey_message: None,
+            effective_hotkeys,
+            hotkey_external_guide,
+            pending_activation_token: None,
             config,
             config_path,
             hotkeys_paused: false,
@@ -1103,13 +1135,23 @@ impl App {
 
     fn handle_hotkey_event(&mut self, event: HotkeyEvent) {
         match event {
-            HotkeyEvent::Pressed(action) => {
+            HotkeyEvent::Pressed {
+                action,
+                activation_token,
+            } => {
                 if self.hotkey_capture.is_none() {
+                    self.pending_activation_token = activation_token;
                     self.trigger_hotkey(action);
                 }
             }
-            HotkeyEvent::Applied { .. } => {}
+            HotkeyEvent::Applied { effective } => {
+                self.effective_hotkeys = effective;
+                self.sync_console();
+            }
             HotkeyEvent::Failed { error } => {
+                if error.is_cancelled() {
+                    return;
+                }
                 self.hotkeys_paused = true;
                 self.last_error = Some(format!("无法恢复热键监听（可能被其他应用占用）：{error}"));
                 self.update_tray();
@@ -2288,8 +2330,8 @@ impl App {
                     model_overridden: self.model_overridden,
                     model_download: self.model_download.as_ref().map(|state| &state.info),
                     model_download_error: self.model_download_error.as_deref(),
-                    clipboard_hotkey: &self.config.hotkeys.ocr_to_clipboard,
-                    translate_hotkey: &self.config.hotkeys.ocr_to_translate,
+                    clipboard_hotkey: &self.effective_hotkeys.ocr_to_clipboard,
+                    translate_hotkey: &self.effective_hotkeys.ocr_to_translate,
                     open_console_on_launch: self.config.general.open_console_on_launch,
                 };
                 onboarding_view(step, &context)
@@ -2425,8 +2467,35 @@ impl App {
                 .unwrap_or_else(|| "尚无记录".into())
                 .into(),
         );
-        console.set_hotkey_clipboard_text(self.config.hotkeys.ocr_to_clipboard.as_str().into());
-        console.set_hotkey_translate_text(self.config.hotkeys.ocr_to_translate.as_str().into());
+        console.set_hotkey_clipboard_text(self.effective_hotkeys.ocr_to_clipboard.as_str().into());
+        console.set_hotkey_translate_text(self.effective_hotkeys.ocr_to_translate.as_str().into());
+        let pause_supported = self
+            .hotkey_service
+            .as_ref()
+            .is_none_or(|service| service.pause_supported());
+        let capture_supported = self
+            .hotkey_service
+            .as_ref()
+            .is_none_or(|service| service.capture_supported());
+        let configure_supported = self
+            .hotkey_service
+            .as_ref()
+            .is_some_and(|service| service.configure_supported());
+        let external_mode = self
+            .hotkey_service
+            .as_ref()
+            .is_some_and(|service| service.mode() == HotkeyMode::External);
+        console.set_hotkey_pause_supported(pause_supported);
+        console.set_hotkey_capture_supported(capture_supported);
+        console.set_hotkey_configure_supported(configure_supported);
+        console.set_hotkey_external_mode(external_mode);
+        if let Some(guide) = &self.hotkey_external_guide {
+            console.set_hotkey_external_summary(guide.summary.as_str().into());
+            console.set_hotkey_external_snippet(guide.config_snippet.as_str().into());
+        } else {
+            console.set_hotkey_external_summary("".into());
+            console.set_hotkey_external_snippet("".into());
+        }
         console.set_hotkey_capturing(match self.hotkey_capture {
             Some(HotkeyAction::OcrToClipboard) => 1,
             Some(HotkeyAction::OcrToTranslate) => 2,
@@ -2949,10 +3018,18 @@ impl App {
     }
 
     fn diagnostics_content(&self) -> String {
-        let hotkeys = format!(
-            "OCR 到剪贴板 {}；OCR 到翻译窗口 {}",
-            self.config.hotkeys.ocr_to_clipboard, self.config.hotkeys.ocr_to_translate
-        );
+        let hotkeys = match self.hotkey_service.as_ref() {
+            Some(service) => format!(
+                "[{}] OCR 到剪贴板 {}；OCR 到翻译窗口 {}",
+                service.backend_label(),
+                self.effective_hotkeys.ocr_to_clipboard,
+                self.effective_hotkeys.ocr_to_translate
+            ),
+            None => format!(
+                "OCR 到剪贴板 {}；OCR 到翻译窗口 {}",
+                self.effective_hotkeys.ocr_to_clipboard, self.effective_hotkeys.ocr_to_translate
+            ),
+        };
         let permission = match &self.capture_readiness {
             Readiness::Ready => "已授权".to_string(),
             Readiness::NeedsSetup(SetupRequirement::ScreenRecordingPermission) => {
@@ -3474,6 +3551,39 @@ impl App {
         proposed.hotkeys.ocr_to_translate = config::DEFAULT_OCR_TO_TRANSLATE.into();
         self.clear_hotkey_capture();
         self.apply_hotkey_config(proposed, "已恢复默认键位");
+    }
+
+    fn configure_system_hotkeys(&mut self) {
+        let Some(service) = self.hotkey_service.as_mut() else {
+            return;
+        };
+        match service.configure() {
+            Ok(()) => self.set_toast("已请求系统快捷键配置界面"),
+            Err(error) if error.is_cancelled() => {}
+            Err(error) => {
+                let message = format!("无法打开系统快捷键配置：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
+    }
+
+    fn copy_hotkey_snippet(&mut self) {
+        let Some(snippet) = self
+            .hotkey_external_guide
+            .as_ref()
+            .map(|guide| guide.config_snippet.clone())
+        else {
+            return;
+        };
+        match self.clipboard.set_text(snippet) {
+            Ok(()) => self.set_toast("已复制快捷键配置片段"),
+            Err(error) => {
+                let message = format!("复制配置片段失败：{error}");
+                self.last_error = Some(message.clone());
+                self.set_toast(message);
+            }
+        }
     }
 
     fn log_diag(&self, outcome: &str) {

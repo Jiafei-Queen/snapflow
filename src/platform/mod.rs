@@ -100,7 +100,14 @@ pub fn create_hotkey_service(
     sink: HotkeyEventSink,
     bindings: &HotkeyBindings,
 ) -> Result<Box<dyn HotkeyService>, HotkeyError> {
-    Ok(Box::new(hotkeys::ManagedHotkeyService::new(sink, bindings)?))
+    #[cfg(target_os = "linux")]
+    {
+        linux::hotkeys::create_hotkey_service(sink, bindings)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Box::new(hotkeys::ManagedHotkeyService::new(sink, bindings)?))
+    }
 }
 
 pub fn create_clipboard_service() -> Box<dyn ClipboardService> {

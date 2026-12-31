@@ -17,7 +17,8 @@ pub use error::{
     WindowError,
 };
 pub use hotkey::{
-    CapturedHotkey, HotkeyCaptureGuard, HotkeyEvent, HotkeyEventSink, HotkeyMode, HotkeyService,
+    CapturedHotkey, ExternalHotkeyGuide, HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyEvent,
+    HotkeyEventSink, HotkeyMode, HotkeyService,
 };
 pub use hud::{HudHost, HudKind, HudRequest};
 pub use overlay::{

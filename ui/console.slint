@@ -280,6 +280,12 @@ export component ConsoleWindow inherits Window {
     in property <int> hotkey-capturing: 0;
     in property <string> hotkey-message;
     in property <bool> has-hotkey-message;
+    in property <bool> hotkey-pause-supported: true;
+    in property <bool> hotkey-capture-supported: true;
+    in property <bool> hotkey-configure-supported: false;
+    in property <bool> hotkey-external-mode: false;
+    in property <string> hotkey-external-summary;
+    in property <string> hotkey-external-snippet;
 
     in property <bool> open-console-on-launch;
     in property <bool> launch-at-login;
@@ -320,6 +326,8 @@ export component ConsoleWindow inherits Window {
     callback cancel-hotkey-edit();
     callback hotkey-key(token: string, alt: bool, ctrl: bool, shift: bool, meta: bool);
     callback reset-hotkeys();
+    callback configure-hotkeys();
+    callback copy-hotkey-snippet();
     callback refresh-checks();
     callback copy-diagnostics();
     callback open-config-folder();
@@ -752,6 +760,7 @@ export component ConsoleWindow inherits Window {
 
                             ActionButton {
                                 label: root.hotkeys-paused ? "恢复热键" : "暂停热键";
+                                enabled: root.hotkey-pause-supported;
                                 clicked => { root.toggle-pause(); }
                             }
                         }
@@ -1119,7 +1128,7 @@ export component ConsoleWindow inherits Window {
                         font-weight: 600;
                     }
 
-                    Rectangle {
+                    if !root.hotkey-external-mode : Rectangle {
                         height: 190px;
                         background: Theme.surface;
                         border-width: 1px;
@@ -1175,7 +1184,7 @@ export component ConsoleWindow inherits Window {
                                     }
                                 }
 
-                                ActionButton {
+                                if root.hotkey-capture-supported : ActionButton {
                                     label: root.hotkey-capturing == 1 ? "取消" : "修改";
                                     clicked => {
                                         if (root.hotkey-capturing == 1) {
@@ -1235,7 +1244,7 @@ export component ConsoleWindow inherits Window {
                                     }
                                 }
 
-                                ActionButton {
+                                if root.hotkey-capture-supported : ActionButton {
                                     label: root.hotkey-capturing == 2 ? "取消" : "修改";
                                     clicked => {
                                         if (root.hotkey-capturing == 2) {
@@ -1250,7 +1259,9 @@ export component ConsoleWindow inherits Window {
                             Text {
                                 text: root.has-hotkey-message
                                     ? root.hotkey-message
-                                    : "点击修改后按下新的快捷键，按 Esc 取消。仅支持字母、数字与功能键。";
+                                    : (root.hotkey-capture-supported
+                                        ? "点击修改后按下新的快捷键，按 Esc 取消。仅支持字母、数字与功能键。"
+                                        : "快捷键由系统桌面门户管理，上方显示系统当前生效的键位。");
                                 color: root.has-hotkey-message ? Theme.danger : Theme.primary;
                                 font-family: Theme.font-ui;
                                 font-size: 12px;
@@ -1260,11 +1271,68 @@ export component ConsoleWindow inherits Window {
                         }
                     }
 
+                    if root.hotkey-external-mode : Rectangle {
+                        height: 190px;
+                        background: Theme.surface;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+
+                        VerticalLayout {
+                            x: 16px;
+                            y: 12px;
+                            width: parent.width - 32px;
+                            height: parent.height - 24px;
+                            spacing: 8px;
+
+                            Text {
+                                text: root.hotkey-external-summary;
+                                color: Theme.text;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 400;
+                                wrap: word-wrap;
+                            }
+
+                            Rectangle {
+                                vertical-stretch: 1;
+                                background: Theme.bg;
+                                border-width: 1px;
+                                border-color: Theme.line;
+
+                                Text {
+                                    x: 10px;
+                                    y: 8px;
+                                    width: parent.width - 20px;
+                                    height: parent.height - 16px;
+                                    text: root.hotkey-external-snippet;
+                                    color: Theme.text;
+                                    font-family: Theme.font-readout;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                    overflow: clip;
+                                }
+                            }
+                        }
+                    }
+
                     HorizontalLayout {
                         height: 32px;
+                        spacing: 8px;
                         alignment: end;
 
-                        ActionButton {
+                        if root.hotkey-external-mode : ActionButton {
+                            label: "复制配置片段";
+                            primary: true;
+                            clicked => { root.copy-hotkey-snippet(); }
+                        }
+
+                        if !root.hotkey-external-mode && root.hotkey-configure-supported : ActionButton {
+                            label: "在系统设置中配置";
+                            primary: true;
+                            clicked => { root.configure-hotkeys(); }
+                        }
+
+                        if root.hotkey-capture-supported : ActionButton {
                             label: "恢复默认键位";
                             clicked => { root.reset-hotkeys(); }
                         }
