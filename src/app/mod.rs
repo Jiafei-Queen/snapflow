@@ -1700,7 +1700,13 @@ impl App {
             message: message.to_string(),
             display_bounds: Some(display_bounds),
         }) {
-            eprintln!("Failed to show status HUD: {error}");
+            if error.is_unavailable() {
+                // 通知服务器缺失或禁用时静默退回控制台和日志，不阻断 OCR/剪贴板。
+                eprintln!("Info: status HUD/notification unavailable ({error}); status: {message}");
+                self.sync_console();
+            } else {
+                eprintln!("Failed to show status HUD: {error}");
+            }
             self.quit_if_oneshot();
             return;
         }

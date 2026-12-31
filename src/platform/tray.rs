@@ -8,6 +8,8 @@ use crate::platform::contract::TrayError as ContractTrayError;
 pub enum TrayError {
     #[error("system tray is not implemented on this platform")]
     Unsupported,
+    #[error("system tray is unavailable: {0}")]
+    Unavailable(String),
     #[error("failed to create system tray item: {0}")]
     Native(String),
 }
@@ -18,6 +20,7 @@ impl From<TrayError> for ContractTrayError {
             TrayError::Unsupported => {
                 ContractTrayError::unsupported("system tray is not implemented on this platform")
             }
+            TrayError::Unavailable(message) => ContractTrayError::unavailable(message),
             TrayError::Native(message) => ContractTrayError::failed(message),
         }
     }
@@ -28,7 +31,9 @@ pub struct TrayIcon {
     inner: super::macos::tray::MacosTray,
     #[cfg(target_os = "windows")]
     inner: super::windows::tray::WindowsTray,
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    inner: super::linux::tray::LinuxSniTray,
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     _private: (),
 }
 
@@ -42,7 +47,11 @@ impl TrayIcon {
         {
             super::windows::tray::WindowsTray::install(on_action).map(|inner| Self { inner })
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            super::linux::tray::LinuxSniTray::install(on_action).map(|inner| Self { inner })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             let _ = on_action;
             Err(TrayError::Unsupported)
@@ -54,7 +63,9 @@ impl TrayIcon {
         self.inner.set_paused(paused);
         #[cfg(target_os = "windows")]
         self.inner.set_paused(paused);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        self.inner.set_paused(paused);
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let _ = paused;
     }
 
@@ -63,7 +74,9 @@ impl TrayIcon {
         self.inner.set_tooltip(text);
         #[cfg(target_os = "windows")]
         self.inner.set_tooltip(text);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        self.inner.set_tooltip(text);
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         let _ = text;
     }
 }

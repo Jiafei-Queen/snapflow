@@ -89,7 +89,14 @@ pub fn create_app_window_host() -> Box<dyn AppWindowHost> {
 }
 
 pub fn create_hud_host() -> Result<Box<dyn HudHost>, HudError> {
-    Ok(Box::new(slint_host::SlintHudHost::new()?))
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Box::new(linux::hud::LinuxNotificationHudHost::new()?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Box::new(slint_host::SlintHudHost::new()?))
+    }
 }
 
 pub fn create_readiness_service() -> Box<dyn ReadinessService> {
