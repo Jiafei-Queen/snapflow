@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::capture::{CaptureBackend, CaptureError, PermissionState};
 
 pub mod autostart;
+pub mod contract;
 pub mod geometry;
 pub mod hotkey_capture;
 pub mod hotkeys;
