@@ -7,12 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use slint::{Rgba8Pixel, SharedPixelBuffer};
-
 use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
 use crate::console::ModelDownloadInfo;
 use crate::hotkey::HotkeyAction;
 use crate::pipeline::OcrReady;
+use crate::platform::contract::{OverlayEvent, OverlayPixels};
 use crate::platform::hotkey_capture::CapturedKey;
 use crate::platform::instance::InstanceCommand;
 use crate::platform::tray::TrayAction;
@@ -21,7 +20,7 @@ use crate::translate::TranslateReady;
 pub struct PreparedCapture {
     pub display: DisplayInfo,
     pub frame: Arc<Frame>,
-    pub rgba: SharedPixelBuffer<Rgba8Pixel>,
+    pub pixels: OverlayPixels,
     pub capture: CaptureTimings,
     pub swizzle: Duration,
     pub prepared_at: Instant,
@@ -34,12 +33,7 @@ pub enum AppEvent {
     },
     OcrReady(OcrReady),
     TranslateReady(TranslateReady),
-    FocusLost {
-        generation: u64,
-    },
-    OverlayPresented {
-        generation: u64,
-    },
+    Overlay(OverlayEvent),
     DismissStatus {
         token: u64,
     },

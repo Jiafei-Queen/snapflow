@@ -10,12 +10,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::sync::{Arc, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use slint::{
-    Color, ComponentHandle, Image, ModelRc, RenderingState, Rgba8Pixel, SharedPixelBuffer, Timer,
-    VecModel,
+    Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel,
 };
 
 use crate::capture::{
@@ -31,8 +30,11 @@ use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
 use crate::model::store::{self as model_store, Inventory};
 use crate::output;
 use crate::overlay::state::{OverlayInput, OverlayKey, OverlayOutcome, OverlayState};
-use crate::overlay::visual::{OverlayVisual, VisualRect, project_with_action};
+use crate::overlay::visual::{OverlayVisual, project_with_action};
 use crate::pipeline::{OcrJob, OcrReady, OcrTimings, OcrWorker, PipelineError, default_model_dir};
+use crate::platform::contract::{
+    APP_ID, DismissFocus, OverlayEvent, OverlayHost, OverlayRequest, PointerPhase,
+};
 use crate::platform::geometry::logical_to_pixel;
 use crate::platform::hotkey_capture::Session as HotkeyCaptureSession;
 use crate::platform::hotkeys::{HotkeyActionMap, RegisteredHotkeys};
@@ -44,13 +46,12 @@ use crate::translate::{
     TranslateWorker, catalog as translate_catalog, store as translate_store, translate_geometry,
 };
 use crate::ui::{
-    ConsoleWindow, InputKey, ModelItem, Overlay, PermissionDialog, StatusHud, StatusKind,
-    TranslateItem, TranslateWindow, UiRect,
+    ConsoleWindow, ModelItem, PermissionDialog, StatusHud, StatusKind, TranslateItem,
+    TranslateWindow,
 };
 
 use capture_service::CaptureService;
 use events::{AppEvent, EventSink, PreparedCapture, WakeHandle};
-use crate::platform::contract::APP_ID;
 use permission::{
     PENDING_NOTE, PermissionAction, PermissionStage, PermissionView, RECHECK_FAILED_NOTE,
     RESTART_REQUIRED_NOTE, SETTINGS_OPENED_NOTE,
@@ -179,7 +180,6 @@ fn run(
     select_backend()?;
     slint::set_xdg_app_id(APP_ID).map_err(slint_error)?;
     platform::window::prepare_app()?;
-    let overlay = Overlay::new().map_err(slint_error)?;
     let permission_dialog = PermissionDialog::new().map_err(slint_error)?;
     let status_hud = StatusHud::new().map_err(slint_error)?;
     let translate_window = TranslateWindow::new().map_err(slint_error)?;
@@ -188,6 +188,11 @@ fn run(
     let (event_tx, event_rx) = mpsc::channel();
     let wake = WakeHandle::slint_event_loop();
     let sink = EventSink::new(event_tx, wake.clone());
+    let overlay_host = platform::create_overlay_host({
+        let overlay_sink = sink.clone();
+        Arc::new(move |event| overlay_sink.emit(AppEvent::Overlay(event)))
+    })?;
+    let preferred_pixels = overlay_host.preferred_pixels();
 
     let (config, config_path, launch, bindings) = match resident {
         Some(options) => (
@@ -236,7 +241,7 @@ fn run(
         (None, None)
     };
 
-    let capture_service = CaptureService::spawn(sink.clone())?;
+    let capture_service = CaptureService::spawn(sink.clone(), preferred_pixels)?;
     let ocr_sink = sink.clone();
     let ocr_worker = OcrWorker::spawn(default_model_dir()?, force_gpu, move |ready| {
         ocr_sink.emit(AppEvent::OcrReady(ready));
@@ -258,7 +263,7 @@ fn run(
         })?;
 
     let app = Rc::new(RefCell::new(App::new(
-        overlay,
+        overlay_host,
         permission_dialog,
         status_hud,
         translate_window,
@@ -331,55 +336,6 @@ fn slint_error(error: slint::PlatformError) -> Box<dyn std::error::Error> {
 
 fn wire_ui(app: &Rc<RefCell<App>>) {
     let weak = Rc::downgrade(app);
-
-    app.borrow().overlay.on_pointer_down({
-        let weak = weak.clone();
-        move |x, y| {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().overlay_pointer_down(x, y);
-            }
-        }
-    });
-    app.borrow().overlay.on_pointer_move({
-        let weak = weak.clone();
-        move |x, y| {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().overlay_pointer_move(x, y);
-            }
-        }
-    });
-    app.borrow().overlay.on_pointer_up({
-        let weak = weak.clone();
-        move |x, y| {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().overlay_pointer_up(x, y);
-            }
-        }
-    });
-    app.borrow().overlay.on_pointer_cancel({
-        let weak = weak.clone();
-        move || {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().overlay_pointer_cancel();
-            }
-        }
-    });
-    let weak_overlay = app.borrow().overlay.as_weak();
-    app.borrow().overlay.on_pointer_hover(move |x, y| {
-        if let Some(ui) = weak_overlay.upgrade() {
-            ui.set_cursor_x(x);
-            ui.set_cursor_y(y);
-            ui.set_has_cursor(true);
-        }
-    });
-    app.borrow().overlay.on_key_input({
-        let weak = weak.clone();
-        move |key, shift| {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().overlay_key_input(key, shift);
-            }
-        }
-    });
 
     app.borrow().permission_dialog.on_primary_clicked({
         let weak = weak.clone();
@@ -769,7 +725,6 @@ struct OverlaySession {
     frame: Arc<Frame>,
     state: OverlayState,
     action: HotkeyAction,
-    observer: Option<platform::window::FocusObserver>,
 }
 
 struct CaptureWait {
@@ -831,7 +786,7 @@ struct TranslateModelDownloadState {
 }
 
 struct App {
-    overlay: Overlay,
+    overlay_host: Box<dyn OverlayHost>,
     permission_dialog: PermissionDialog,
     status_hud: StatusHud,
     translate_window: TranslateWindow,
@@ -858,8 +813,6 @@ struct App {
     status_visible: bool,
     status_token: u64,
     diag: SessionDiag,
-    first_render_at: Arc<Mutex<Option<Instant>>>,
-    render_probe_installed: bool,
     console_visible: bool,
     console_page: ConsolePage,
     console_onboarding: Option<OnboardingStep>,
@@ -900,7 +853,7 @@ struct App {
 impl App {
     #[allow(clippy::too_many_arguments)]
     fn new(
-        overlay: Overlay,
+        overlay_host: Box<dyn OverlayHost>,
         permission_dialog: PermissionDialog,
         status_hud: StatusHud,
         translate_window: TranslateWindow,
@@ -917,11 +870,10 @@ impl App {
         hotkey_map: Option<Arc<RwLock<HotkeyActionMap>>>,
         registered: Option<RegisteredHotkeys>,
     ) -> Self {
-        let first_render_at = Arc::new(Mutex::new(None));
         let permission_granted = platform::preflight_screen_capture().is_granted();
         let translate_target = parse_translate_config(&config).unwrap_or(Language::Zh);
         let mut app = Self {
-            overlay,
+            overlay_host,
             permission_dialog,
             status_hud,
             translate_window,
@@ -948,8 +900,6 @@ impl App {
             status_visible: false,
             status_token: 0,
             diag: SessionDiag::default(),
-            first_render_at,
-            render_probe_installed: false,
             console_visible: false,
             console_page: ConsolePage::Overview,
             console_onboarding: None,
@@ -987,7 +937,6 @@ impl App {
             tray: None,
         };
         app.refresh_models();
-        app.install_render_probe();
         app
     }
 
@@ -1005,26 +954,6 @@ impl App {
         } else {
             self.show_permission(PermissionStage::Explain, None);
         }
-    }
-
-    fn install_render_probe(&mut self) {
-        let mark = self.first_render_at.clone();
-        let result = self
-            .overlay
-            .window()
-            .set_rendering_notifier(move |state, _| {
-                if matches!(state, RenderingState::AfterRendering)
-                    && let Ok(mut slot) = mark.lock()
-                    && slot.is_none()
-                {
-                    *slot = Some(Instant::now());
-                }
-            });
-        self.render_probe_installed = result.is_ok();
-    }
-
-    fn take_first_render(&self) -> Option<Instant> {
-        self.first_render_at.lock().ok().and_then(|slot| *slot)
     }
 
     fn drain_events(&mut self) {
@@ -1050,44 +979,7 @@ impl App {
             } => self.handle_capture_ready(generation, outcome),
             AppEvent::OcrReady(ready) => self.handle_ocr_ready(ready),
             AppEvent::TranslateReady(ready) => self.handle_translate_ready(ready),
-            AppEvent::FocusLost { generation } => {
-                if self
-                    .overlay_session
-                    .as_ref()
-                    .is_some_and(|session| session.generation == generation)
-                {
-                    self.cancel_overlay_session();
-                }
-            }
-            AppEvent::OverlayPresented { generation } => {
-                if self
-                    .overlay_session
-                    .as_ref()
-                    .map(|session| session.generation)
-                    != Some(generation)
-                {
-                    return;
-                }
-                self.diag.window_shown_at = Some(Instant::now());
-                if let Err(error) = platform::window::focus_window(self.overlay.window()) {
-                    self.fail_and_finish(&format!("无法激活覆盖窗口：{error}"));
-                    return;
-                }
-                self.overlay.invoke_grab_focus();
-                let sink = self.sink.clone();
-                match platform::window::observe_focus_loss(self.overlay.window(), move || {
-                    sink.emit(AppEvent::FocusLost { generation });
-                }) {
-                    Ok(observer) => {
-                        if let Some(session) = self.overlay_session.as_mut() {
-                            session.observer = Some(observer);
-                        }
-                    }
-                    Err(error) => {
-                        self.fail_and_finish(&format!("无法监听窗口焦点：{error}"));
-                    }
-                }
-            }
+            AppEvent::Overlay(event) => self.handle_overlay_event(event),
             AppEvent::DismissStatus { token } => {
                 if token == self.status_token && self.status_visible {
                     let _ = self.status_hud.hide();
@@ -1182,9 +1074,6 @@ impl App {
             triggered_at: Some(now),
             ..SessionDiag::default()
         };
-        if let Ok(mut slot) = self.first_render_at.lock() {
-            *slot = None;
-        }
         self.awaiting_capture = Some(CaptureWait { generation });
         if let Err(error) = self.capture_service.trigger(generation) {
             self.awaiting_capture = None;
@@ -1229,7 +1118,7 @@ impl App {
         let PreparedCapture {
             display,
             frame,
-            rgba,
+            pixels,
             capture,
             swizzle,
             prepared_at,
@@ -1238,53 +1127,73 @@ impl App {
         self.diag.swizzle = swizzle;
         self.diag.prepared_at = Some(prepared_at);
 
+        let generation = self.generation;
         let frame_size = (frame.width, frame.height);
         let bounds = display.logical_bounds;
-        let scale = display.scale;
         let state = OverlayState::new(frame_size.0, frame_size.1);
-        self.overlay.set_frame(Image::from_rgba8(rgba));
-        self.overlay.set_has_cursor(true);
-        let (cursor_x, cursor_y) = platform::window::initial_cursor_position(bounds, scale)
-            .unwrap_or((bounds.width as f32 / 2.0, bounds.height as f32 / 2.0));
-        self.overlay.set_cursor_x(cursor_x);
-        self.overlay.set_cursor_y(cursor_y);
-        platform::window::set_window_geometry(
-            self.overlay.window(),
-            bounds.x,
-            bounds.y,
-            bounds.width,
-            bounds.height,
-            scale,
+        let initial_visual: OverlayVisual = project_with_action(
+            &state,
+            frame_size,
+            (bounds.width, bounds.height),
+            self.active_action,
         );
         self.overlay_session = Some(OverlaySession {
-            generation: self.generation,
-            display,
+            generation,
+            display: display.clone(),
             frame,
             state,
             action: self.active_action,
-            observer: None,
         });
-        self.apply_overlay_visual();
-
-        if !self.render_probe_installed {
-            self.install_render_probe();
-        }
-        let sink = self.sink.clone();
-        let generation = self.generation;
-        if let Err(error) = platform::window::queue_overlay_presentation(
-            self.overlay.window(),
-            bounds,
-            scale,
-            move || {
-                sink.emit(AppEvent::OverlayPresented { generation });
-            },
-        ) {
-            self.fail_and_finish(&format!("无法准备覆盖窗口：{error}"));
-            return;
-        }
-        if let Err(error) = self.overlay.show() {
-            platform::window::cancel_queued_presentation();
+        self.diag.window_shown_at = Some(Instant::now());
+        if let Err(error) = self.overlay_host.present(OverlayRequest {
+            generation,
+            display,
+            pixels,
+            initial_visual,
+        }) {
             self.fail_and_finish(&format!("无法显示覆盖窗口：{error}"));
+        }
+    }
+
+    fn handle_overlay_event(&mut self, event: OverlayEvent) {
+        match event {
+            OverlayEvent::Presented { generation } => {
+                if self
+                    .overlay_session
+                    .as_ref()
+                    .is_some_and(|session| session.generation == generation)
+                {
+                    self.diag.first_render_at = Some(Instant::now());
+                }
+            }
+            OverlayEvent::Pointer {
+                generation,
+                phase,
+                position,
+            } => self.overlay_pointer_event(generation, phase, position),
+            OverlayEvent::Key {
+                generation,
+                key,
+                shift,
+            } => self.overlay_key_event(generation, key, shift),
+            OverlayEvent::FocusLost { generation } => {
+                if self
+                    .overlay_session
+                    .as_ref()
+                    .is_some_and(|session| session.generation == generation)
+                {
+                    self.cancel_overlay_session();
+                }
+            }
+            OverlayEvent::Failed { generation, error } => {
+                if self
+                    .overlay_session
+                    .as_ref()
+                    .is_some_and(|session| session.generation == generation)
+                {
+                    self.fail_and_finish(&format!("覆盖窗口失败：{error}"));
+                }
+            }
         }
     }
 
@@ -1294,123 +1203,85 @@ impl App {
         self.show_status(StatusKind::Error, message, 1, ERROR_HUD_HOLD, None);
     }
 
-    fn apply_overlay_visual(&self) {
-        let Some(session) = self.overlay_session.as_ref() else {
+    fn apply_overlay_visual(&mut self) {
+        let Some((generation, visual)) = self.overlay_session.as_ref().map(|session| {
+            let frame_size = (session.frame.width, session.frame.height);
+            let bounds = session.display.logical_bounds;
+            let visual = project_with_action(
+                &session.state,
+                frame_size,
+                (bounds.width, bounds.height),
+                session.action,
+            );
+            (session.generation, visual)
+        }) else {
             return;
         };
-        let frame_size = (session.frame.width, session.frame.height);
-        let bounds = session.display.logical_bounds;
-        let window_size = (bounds.width, bounds.height);
-        let visual: OverlayVisual =
-            project_with_action(&session.state, frame_size, window_size, session.action);
-        let overlay = &self.overlay;
-        overlay.set_has_selection(visual.has_selection);
-        overlay.set_mask_top(to_ui_rect(visual.mask_top));
-        overlay.set_mask_bottom(to_ui_rect(visual.mask_bottom));
-        overlay.set_mask_left(to_ui_rect(visual.mask_left));
-        overlay.set_mask_right(to_ui_rect(visual.mask_right));
-        overlay.set_border_inner(to_ui_rect(visual.border_inner));
-        overlay.set_border_outer(to_ui_rect(visual.border_outer));
-        if let Some(readout) = &visual.readout {
-            overlay.set_has_readout(true);
-            overlay.set_readout_rect(UiRect {
-                x: readout.x,
-                y: readout.y,
-                width: readout.width,
-                height: 22.0,
-            });
-            overlay.set_readout_text(readout.text.as_str().into());
-        } else {
-            overlay.set_has_readout(false);
-            overlay.set_readout_rect(UiRect {
-                x: 0.0,
-                y: 0.0,
-                width: 0.0,
-                height: 0.0,
-            });
-            overlay.set_readout_text("".into());
-        }
-        overlay.set_hint_text(visual.hint.as_str().into());
+        self.overlay_host.update(generation, &visual);
     }
 
     fn logical_to_pixel(
         &self,
-        x: f32,
-        y: f32,
-    ) -> Option<(u64, crate::platform::geometry::PixelPoint)> {
+        generation: u64,
+        position: LogicalPoint,
+    ) -> Option<crate::platform::geometry::PixelPoint> {
         let session = self.overlay_session.as_ref()?;
+        if session.generation != generation {
+            return None;
+        }
         let bounds = session.display.logical_bounds;
         let frame_size = (session.frame.width, session.frame.height);
-        let point = logical_to_pixel(
-            LogicalPoint::new(f64::from(x), f64::from(y)),
+        Some(logical_to_pixel(
+            position,
             (bounds.width, bounds.height),
             frame_size,
-        );
-        Some((session.generation, point))
+        ))
     }
 
-    fn overlay_pointer_down(&mut self, x: f32, y: f32) {
-        let Some((_, point)) = self.logical_to_pixel(x, y) else {
-            return;
+    fn overlay_pointer_event(
+        &mut self,
+        generation: u64,
+        phase: PointerPhase,
+        position: LogicalPoint,
+    ) {
+        let input = match phase {
+            PointerPhase::Cancel => {
+                if !self
+                    .overlay_session
+                    .as_ref()
+                    .is_some_and(|session| session.generation == generation)
+                {
+                    return;
+                }
+                OverlayInput::PointerCancel
+            }
+            PointerPhase::Down | PointerPhase::Move | PointerPhase::Up => {
+                let Some(point) = self.logical_to_pixel(generation, position) else {
+                    return;
+                };
+                match phase {
+                    PointerPhase::Down => OverlayInput::PointerDown(point),
+                    PointerPhase::Move => OverlayInput::PointerMove(point),
+                    PointerPhase::Up => OverlayInput::PointerUp(point),
+                    PointerPhase::Cancel => unreachable!(),
+                }
+            }
         };
         let outcome = self
             .overlay_session
             .as_mut()
-            .map(|session| session.state.handle(OverlayInput::PointerDown(point)));
+            .filter(|session| session.generation == generation)
+            .map(|session| session.state.handle(input));
         if let Some(outcome) = outcome {
             self.handle_overlay_outcome(outcome);
         }
     }
 
-    fn overlay_pointer_move(&mut self, x: f32, y: f32) {
-        let Some((_, point)) = self.logical_to_pixel(x, y) else {
-            return;
-        };
+    fn overlay_key_event(&mut self, generation: u64, key: OverlayKey, shift: bool) {
         let outcome = self
             .overlay_session
             .as_mut()
-            .map(|session| session.state.handle(OverlayInput::PointerMove(point)));
-        if let Some(outcome) = outcome {
-            self.handle_overlay_outcome(outcome);
-        }
-    }
-
-    fn overlay_pointer_up(&mut self, x: f32, y: f32) {
-        let Some((_, point)) = self.logical_to_pixel(x, y) else {
-            return;
-        };
-        let outcome = self
-            .overlay_session
-            .as_mut()
-            .map(|session| session.state.handle(OverlayInput::PointerUp(point)));
-        if let Some(outcome) = outcome {
-            self.handle_overlay_outcome(outcome);
-        }
-    }
-
-    fn overlay_pointer_cancel(&mut self) {
-        let outcome = self
-            .overlay_session
-            .as_mut()
-            .map(|session| session.state.handle(OverlayInput::PointerCancel));
-        if let Some(outcome) = outcome {
-            self.handle_overlay_outcome(outcome);
-        }
-    }
-
-    fn overlay_key_input(&mut self, key: InputKey, shift: bool) {
-        let key = match key {
-            InputKey::Left => OverlayKey::Left,
-            InputKey::Right => OverlayKey::Right,
-            InputKey::Up => OverlayKey::Up,
-            InputKey::Down => OverlayKey::Down,
-            InputKey::Enter => OverlayKey::Enter,
-            InputKey::Escape => OverlayKey::Escape,
-            _ => OverlayKey::Other,
-        };
-        let outcome = self
-            .overlay_session
-            .as_mut()
+            .filter(|session| session.generation == generation)
             .map(|session| session.state.handle(OverlayInput::Key { key, shift }));
         if let Some(outcome) = outcome {
             self.handle_overlay_outcome(outcome);
@@ -1430,17 +1301,15 @@ impl App {
             return;
         };
         let confirmed_at = Instant::now();
-        drop(session.observer);
         self.diag.confirmed_at = Some(confirmed_at);
-        self.diag.first_render_at = self.take_first_render();
 
-        let _ = self.overlay.hide();
-        self.overlay.set_frame(Image::default());
-        platform::window::restore_cursor();
         let action = session.action;
-        if action == HotkeyAction::OcrToClipboard {
-            platform::window::restore_previous_app();
-        }
+        let focus = if action == HotkeyAction::OcrToClipboard {
+            DismissFocus::RestorePrevious
+        } else {
+            DismissFocus::KeepCurrent
+        };
+        self.overlay_host.dismiss(session.generation, focus);
 
         let generation = session.generation;
         let frame = session.frame.clone();
@@ -1478,26 +1347,20 @@ impl App {
         let Some(session) = self.overlay_session.take() else {
             return;
         };
-        drop(session.observer);
-        self.diag.first_render_at = self.take_first_render();
-        let _ = self.overlay.hide();
-        self.overlay.set_frame(Image::default());
-        platform::window::restore_cursor();
+        self.overlay_host
+            .dismiss(session.generation, DismissFocus::RestorePrevious);
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
         self.log_diag("cancelled");
-        platform::window::restore_previous_app();
         self.exit_code = 0;
         self.quit_if_oneshot();
     }
 
     fn hide_overlay_without_restore(&mut self) {
         if let Some(session) = self.overlay_session.take() {
-            drop(session.observer);
-            let _ = self.overlay.hide();
-            self.overlay.set_frame(Image::default());
-            platform::window::restore_cursor();
+            self.overlay_host
+                .dismiss(session.generation, DismissFocus::KeepCurrent);
         }
     }
 
@@ -3546,15 +3409,6 @@ impl App {
                 );
             }
         }
-    }
-}
-
-fn to_ui_rect(rect: VisualRect) -> UiRect {
-    UiRect {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
     }
 }
 
