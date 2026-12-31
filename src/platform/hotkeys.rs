@@ -1,6 +1,9 @@
 //! 全局热键的平台注册与事件分发。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 
@@ -8,6 +11,10 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers as PlatformModifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::hotkey::{HotkeyAction, HotkeyBindings, Key, KeyChord, Modifiers};
+use crate::platform::contract::{
+    CapturedHotkey, HotkeyCaptureGuard, HotkeyError, HotkeyEvent, HotkeyEventSink, HotkeyMode,
+    HotkeyService,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HotkeyRegistrationError {
@@ -69,6 +76,7 @@ impl HotkeyActionMap {
 
 pub fn spawn_event_listener(
     map: Arc<RwLock<HotkeyActionMap>>,
+    capture_active: Arc<AtomicBool>,
     on_action: impl Fn(HotkeyAction) + Send + 'static,
 ) -> std::io::Result<()> {
     thread::Builder::new()
@@ -76,6 +84,9 @@ pub fn spawn_event_listener(
         .spawn(move || {
             let receiver = GlobalHotKeyEvent::receiver();
             while let Ok(event) = receiver.recv() {
+                if capture_active.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let action = map.read().ok().and_then(|map| map.action_for(event));
                 if let Some(action) = action {
                     on_action(action);
@@ -83,6 +94,196 @@ pub fn spawn_event_listener(
             }
         })
         .map(|_| ())
+}
+
+trait RegistrationHandle {}
+
+impl RegistrationHandle for RegisteredHotkeys {}
+
+type RegisterFn = Box<dyn Fn(&HotkeyBindings) -> Result<Box<dyn RegistrationHandle>, HotkeyError>>;
+
+struct ManagedHotkeyInner {
+    action_map: Arc<RwLock<HotkeyActionMap>>,
+    capture_active: Arc<AtomicBool>,
+    sink: HotkeyEventSink,
+    register: RegisterFn,
+    registered: Option<Box<dyn RegistrationHandle>>,
+    active_bindings: Option<HotkeyBindings>,
+    paused: bool,
+}
+
+impl ManagedHotkeyInner {
+    fn register_bindings(&mut self, bindings: &HotkeyBindings) -> Result<(), HotkeyError> {
+        let handle = (self.register)(bindings)?;
+        self.registered = Some(handle);
+        Ok(())
+    }
+
+    fn restore_after_capture(&mut self) {
+        self.capture_active.store(false, Ordering::SeqCst);
+        if self.paused || self.registered.is_some() {
+            return;
+        }
+        let Some(bindings) = self.active_bindings.clone() else {
+            return;
+        };
+        if let Err(error) = self.register_bindings(&bindings) {
+            self.paused = true;
+            let sink = self.sink.clone();
+            sink(HotkeyEvent::Failed { error });
+        }
+    }
+}
+
+/// 基于 `global-hotkey` 与本地录键监视器的 `Managed` 热键服务（macOS / Windows / X11）。
+pub struct ManagedHotkeyService {
+    inner: Rc<RefCell<ManagedHotkeyInner>>,
+}
+
+impl ManagedHotkeyService {
+    pub fn new(
+        sink: HotkeyEventSink,
+        initial_bindings: &HotkeyBindings,
+    ) -> Result<Self, HotkeyError> {
+        let action_map = Arc::new(RwLock::new(HotkeyActionMap::from_bindings(initial_bindings)));
+        let capture_active = Arc::new(AtomicBool::new(false));
+        let event_sink = sink.clone();
+        spawn_event_listener(action_map.clone(), capture_active.clone(), move |action| {
+            event_sink(HotkeyEvent::Pressed(action));
+        })
+        .map_err(|error| HotkeyError::failed(format!("failed to start hotkey thread: {error}")))?;
+
+        let service = Self::with_registrar(
+            sink,
+            action_map,
+            capture_active,
+            Box::new(|bindings| {
+                RegisteredHotkeys::register(bindings)
+                    .map(|registered| Box::new(registered) as Box<dyn RegistrationHandle>)
+                    .map_err(|error| HotkeyError::failed(error.to_string()))
+            }),
+        );
+        service.inner.borrow_mut().register_bindings(initial_bindings)?;
+        service.inner.borrow_mut().active_bindings = Some(initial_bindings.clone());
+        let sink = service.inner.borrow().sink.clone();
+        sink(HotkeyEvent::Applied {
+            effective: initial_bindings.clone(),
+        });
+        Ok(service)
+    }
+
+    fn with_registrar(
+        sink: HotkeyEventSink,
+        action_map: Arc<RwLock<HotkeyActionMap>>,
+        capture_active: Arc<AtomicBool>,
+        register: RegisterFn,
+    ) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(ManagedHotkeyInner {
+                action_map,
+                capture_active,
+                sink,
+                register,
+                registered: None,
+                active_bindings: None,
+                paused: false,
+            })),
+        }
+    }
+}
+
+impl HotkeyService for ManagedHotkeyService {
+    fn mode(&self) -> HotkeyMode {
+        HotkeyMode::Managed
+    }
+
+    fn request_bindings(&mut self, desired: &HotkeyBindings) -> Result<(), HotkeyError> {
+        let (sink, effective) = {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.paused {
+                let previous = inner.active_bindings.clone();
+                inner.registered = None;
+                if let Err(error) = inner.register_bindings(desired) {
+                    if let Some(previous) = previous
+                        && inner.register_bindings(&previous).is_err()
+                    {
+                        inner.paused = true;
+                    }
+                    return Err(error);
+                }
+            }
+            if let Ok(mut guard) = inner.action_map.write() {
+                *guard = HotkeyActionMap::from_bindings(desired);
+            }
+            inner.active_bindings = Some(desired.clone());
+            (inner.sink.clone(), desired.clone())
+        };
+        sink(HotkeyEvent::Applied { effective });
+        Ok(())
+    }
+
+    fn configure(&mut self) -> Result<(), HotkeyError> {
+        Err(HotkeyError::unsupported(
+            "system hotkey configuration UI is not used in Managed mode",
+        ))
+    }
+
+    fn pause_supported(&self) -> bool {
+        true
+    }
+
+    fn set_paused(&mut self, paused: bool) -> Result<(), HotkeyError> {
+        let mut inner = self.inner.borrow_mut();
+        if paused {
+            inner.registered = None;
+            inner.paused = true;
+            return Ok(());
+        }
+        if !inner.paused && inner.registered.is_some() {
+            return Ok(());
+        }
+        if !inner.capture_active.load(Ordering::SeqCst)
+            && let Some(bindings) = inner.active_bindings.clone()
+        {
+            inner.register_bindings(&bindings)?;
+        }
+        inner.paused = false;
+        Ok(())
+    }
+
+    fn capture_supported(&self) -> bool {
+        true
+    }
+
+    fn begin_capture(
+        &mut self,
+        _action: HotkeyAction,
+        on_key: Box<dyn Fn(CapturedHotkey) + Send + 'static>,
+    ) -> Result<HotkeyCaptureGuard, HotkeyError> {
+        {
+            let mut inner = self.inner.borrow_mut();
+            inner.capture_active.store(true, Ordering::SeqCst);
+            if !inner.paused {
+                inner.registered = None;
+            }
+        }
+        let native_session = crate::platform::hotkey_capture::start(move |key| {
+            on_key(CapturedHotkey {
+                token: key.token,
+                alt: key.alt,
+                ctrl: key.ctrl,
+                shift: key.shift,
+                meta: key.meta,
+            });
+        });
+        let weak = Rc::downgrade(&self.inner);
+        Ok(HotkeyCaptureGuard::new(move || {
+            drop(native_session);
+            if let Some(inner) = weak.upgrade() {
+                inner.borrow_mut().restore_after_capture();
+            }
+        }))
+    }
 }
 
 pub fn to_hotkey(chord: KeyChord) -> HotKey {
@@ -265,5 +466,79 @@ mod tests {
             code_for_key(parse_chord("<C-Left>").unwrap().key),
             Code::ArrowLeft
         );
+    }
+
+    struct DummyHandle;
+    impl RegistrationHandle for DummyHandle {}
+
+    #[test]
+    fn managed_hotkey_service_handles_pause_capture_and_rollback() {
+        use std::sync::Mutex;
+
+        let default_bindings = crate::hotkey::parse_bindings(&Default::default()).unwrap();
+        let alt_bindings = crate::hotkey::parse_bindings(&crate::config::HotkeysConfig {
+            ocr_to_clipboard: "<C-M-1>".into(),
+            ocr_to_translate: "<C-M-2>".into(),
+        })
+        .unwrap();
+
+        let events: Arc<Mutex<Vec<HotkeyEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let fail_next = Arc::new(AtomicBool::new(false));
+        let register_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let events_sink = events.clone();
+        let fail_for_reg = fail_next.clone();
+        let count_for_reg = register_count.clone();
+        let mut service = ManagedHotkeyService::with_registrar(
+            Arc::new(move |event| events_sink.lock().unwrap().push(event)),
+            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&default_bindings))),
+            Arc::new(AtomicBool::new(false)),
+            Box::new(move |_| {
+                if fail_for_reg.swap(false, Ordering::SeqCst) {
+                    return Err(HotkeyError::failed("already in use"));
+                }
+                count_for_reg.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(DummyHandle) as Box<dyn RegistrationHandle>)
+            }),
+        );
+
+        assert_eq!(service.mode(), HotkeyMode::Managed);
+        assert!(service.pause_supported());
+        assert!(service.capture_supported());
+
+        // 首次应用绑定成功并发出 Applied。
+        service.request_bindings(&default_bindings).unwrap();
+        assert_eq!(register_count.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            events.lock().unwrap().last(),
+            Some(HotkeyEvent::Applied { .. })
+        ));
+
+        // 录键期间挂起热键，守卫释放后自动恢复。
+        {
+            let _guard = service
+                .begin_capture(HotkeyAction::OcrToClipboard, Box::new(|_| {}))
+                .unwrap();
+            assert!(service.inner.borrow().registered.is_none());
+            assert!(service.inner.borrow().capture_active.load(Ordering::SeqCst));
+        }
+        assert!(service.inner.borrow().registered.is_some());
+        assert!(!service.inner.borrow().capture_active.load(Ordering::SeqCst));
+        assert_eq!(register_count.load(Ordering::SeqCst), 2);
+
+        // 注册新键位失败时回滚到原绑定。
+        fail_next.store(true, Ordering::SeqCst);
+        assert!(service.request_bindings(&alt_bindings).is_err());
+        assert!(service.inner.borrow().registered.is_some());
+        assert_eq!(
+            service.inner.borrow().active_bindings,
+            Some(default_bindings.clone())
+        );
+
+        // 暂停与恢复。
+        service.set_paused(true).unwrap();
+        assert!(service.inner.borrow().registered.is_none());
+        service.set_paused(false).unwrap();
+        assert!(service.inner.borrow().registered.is_some());
     }
 }

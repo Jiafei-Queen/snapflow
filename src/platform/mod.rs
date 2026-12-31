@@ -5,12 +5,15 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::capture::{CaptureBackend, CaptureError, PermissionState};
+use crate::hotkey::HotkeyBindings;
 use crate::platform::contract::{
-    AppWindowHost, HudError, HudHost, OverlayError, OverlayEventSink, OverlayHost,
-    ReadinessService,
+    AppWindowHost, ClipboardService, HotkeyError, HotkeyEventSink, HotkeyService, HudError,
+    HudHost, OverlayError, OverlayEventSink, OverlayHost, ReadinessService, TrayAction, TrayError,
+    TrayService,
 };
 
 pub mod autostart;
+pub mod clipboard;
 pub mod contract;
 pub mod geometry;
 pub mod hotkey_capture;
@@ -88,6 +91,25 @@ pub fn create_hud_host() -> Result<Box<dyn HudHost>, HudError> {
 
 pub fn create_readiness_service() -> Box<dyn ReadinessService> {
     readiness::create_readiness_service()
+}
+
+pub fn create_hotkey_service(
+    sink: HotkeyEventSink,
+    bindings: &HotkeyBindings,
+) -> Result<Box<dyn HotkeyService>, HotkeyError> {
+    Ok(Box::new(hotkeys::ManagedHotkeyService::new(sink, bindings)?))
+}
+
+pub fn create_clipboard_service() -> Box<dyn ClipboardService> {
+    Box::new(clipboard::SystemClipboardService::new())
+}
+
+pub fn create_tray_service(
+    on_action: impl Fn(TrayAction) + Send + 'static,
+) -> Result<Box<dyn TrayService>, TrayError> {
+    tray::TrayIcon::install(on_action)
+        .map(|icon| Box::new(icon) as Box<dyn TrayService>)
+        .map_err(Into::into)
 }
 
 /// 在系统文件管理器中打开目录或文件。

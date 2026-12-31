@@ -1,13 +1,8 @@
 //! 菜单栏/托盘图标：提供控制台入口、快捷动作、暂停热键与退出。
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayAction {
-    OpenConsole,
-    CaptureClipboard,
-    CaptureTranslate,
-    TogglePause,
-    Quit,
-}
+pub use crate::platform::contract::{TrayAction, TrayService};
+
+use crate::platform::contract::TrayError as ContractTrayError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TrayError {
@@ -15,6 +10,17 @@ pub enum TrayError {
     Unsupported,
     #[error("failed to create system tray item: {0}")]
     Native(String),
+}
+
+impl From<TrayError> for ContractTrayError {
+    fn from(error: TrayError) -> Self {
+        match error {
+            TrayError::Unsupported => {
+                ContractTrayError::unsupported("system tray is not implemented on this platform")
+            }
+            TrayError::Native(message) => ContractTrayError::failed(message),
+        }
+    }
 }
 
 pub struct TrayIcon {
@@ -59,5 +65,15 @@ impl TrayIcon {
         self.inner.set_tooltip(text);
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = text;
+    }
+}
+
+impl TrayService for TrayIcon {
+    fn set_paused(&mut self, paused: bool) {
+        TrayIcon::set_paused(self, paused);
+    }
+
+    fn set_tooltip(&mut self, text: &str) {
+        TrayIcon::set_tooltip(self, text);
     }
 }

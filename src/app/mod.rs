@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use slint::{
@@ -27,20 +27,18 @@ use crate::console::{
 };
 use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
 use crate::model::store::{self as model_store, Inventory};
-use crate::output;
 use crate::overlay::state::{OverlayInput, OverlayKey, OverlayOutcome, OverlayState};
 use crate::overlay::visual::{OverlayVisual, project_with_action};
 use crate::pipeline::{OcrJob, OcrReady, OcrTimings, OcrWorker, PipelineError, default_model_dir};
 use crate::platform::contract::{
-    APP_ID, AppWindowHost, DismissFocus, DisplaySnapshot, HudHost, HudKind, HudRequest,
-    OverlayEvent, OverlayHost, OverlayRequest, PointerPhase, PresentationKind, Readiness,
-    ReadinessService, SetupRequirement, WindowGeometry, WindowRole, readiness::describe_requirement,
+    APP_ID, AppWindowHost, ClipboardService, DismissFocus, DisplaySnapshot, HotkeyCaptureGuard,
+    HotkeyEvent, HotkeyMode, HotkeyService, HudHost, HudKind, HudRequest, OverlayEvent,
+    OverlayHost, OverlayRequest, PointerPhase, PresentationKind, Readiness, ReadinessService,
+    SetupRequirement, TrayAction, TrayService, WindowGeometry, WindowRole,
+    readiness::describe_requirement,
 };
 use crate::platform::geometry::logical_to_pixel;
-use crate::platform::hotkey_capture::Session as HotkeyCaptureSession;
-use crate::platform::hotkeys::{HotkeyActionMap, RegisteredHotkeys};
 use crate::platform::instance::{self, InstanceCommand};
-use crate::platform::tray::{TrayAction, TrayIcon};
 use crate::platform::{self, autostart};
 use crate::translate::{
     CropRgba, Language, OcrBlock, PreparedTranslation, TranslateJob, TranslateReady,
@@ -188,6 +186,7 @@ fn run(
     let window_host = platform::create_app_window_host();
     let hud_host = platform::create_hud_host()?;
     let readiness = platform::create_readiness_service();
+    let clipboard = platform::create_clipboard_service();
     let overlay_host = platform::create_overlay_host({
         let overlay_sink = sink.clone();
         Arc::new(move |event| overlay_sink.emit(AppEvent::Overlay(event)))
@@ -229,16 +228,14 @@ fn run(
         None
     };
 
-    let (hotkey_map, registered) = if let Some(bindings) = bindings {
-        let map = Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&bindings)));
+    let hotkey_service = if let Some(bindings) = bindings {
         let hotkey_sink = sink.clone();
-        platform::hotkeys::spawn_event_listener(map.clone(), move |action| {
-            hotkey_sink.emit(AppEvent::Hotkey { action });
-        })?;
-        let registered = RegisteredHotkeys::register(&bindings)?;
-        (Some(map), Some(registered))
+        Some(platform::create_hotkey_service(
+            Arc::new(move |event| hotkey_sink.emit(AppEvent::Hotkey(event))),
+            &bindings,
+        )?)
     } else {
-        (None, None)
+        None
     };
 
     let capture_service = CaptureService::spawn(sink.clone(), preferred_pixels)?;
@@ -267,6 +264,8 @@ fn run(
         window_host,
         hud_host,
         readiness,
+        clipboard,
+        hotkey_service,
         permission_dialog,
         translate_window,
         console_window,
@@ -279,8 +278,6 @@ fn run(
         mode,
         config,
         config_path,
-        hotkey_map,
-        registered,
     )));
     wire_ui(&app);
     let _wake_guard = wake.register_main_handler({
@@ -294,7 +291,7 @@ fn run(
 
     if mode.is_resident() {
         let tray_sink = sink.clone();
-        match TrayIcon::install(move |action| tray_sink.emit(AppEvent::Tray(action))) {
+        match platform::create_tray_service(move |action| tray_sink.emit(AppEvent::Tray(action))) {
             Ok(tray) => app.borrow_mut().tray = Some(tray),
             Err(error) => eprintln!("Warning: system tray unavailable: {error}"),
         }
@@ -778,6 +775,8 @@ struct App {
     window_host: Box<dyn AppWindowHost>,
     hud_host: Box<dyn HudHost>,
     readiness: Box<dyn ReadinessService>,
+    clipboard: Box<dyn ClipboardService>,
+    hotkey_service: Option<Box<dyn HotkeyService>>,
     permission_dialog: PermissionDialog,
     translate_window: TranslateWindow,
     console_window: ConsoleWindow,
@@ -809,12 +808,10 @@ struct App {
     console_onboarding: Option<OnboardingStep>,
     onboarding_offered: bool,
     hotkey_capture: Option<HotkeyAction>,
-    hotkey_capture_session: Option<HotkeyCaptureSession>,
+    hotkey_capture_guard: Option<HotkeyCaptureGuard>,
     hotkey_message: Option<String>,
     config: Config,
     config_path: PathBuf,
-    hotkey_map: Option<Arc<RwLock<HotkeyActionMap>>>,
-    registered: Option<RegisteredHotkeys>,
     hotkeys_paused: bool,
     capture_readiness: Readiness,
     permission_granted: bool,
@@ -839,7 +836,7 @@ struct App {
     last_error: Option<String>,
     toast: Option<String>,
     toast_token: u64,
-    tray: Option<TrayIcon>,
+    tray: Option<Box<dyn TrayService>>,
 }
 
 impl App {
@@ -849,6 +846,8 @@ impl App {
         window_host: Box<dyn AppWindowHost>,
         hud_host: Box<dyn HudHost>,
         mut readiness: Box<dyn ReadinessService>,
+        clipboard: Box<dyn ClipboardService>,
+        hotkey_service: Option<Box<dyn HotkeyService>>,
         permission_dialog: PermissionDialog,
         translate_window: TranslateWindow,
         console_window: ConsoleWindow,
@@ -861,8 +860,6 @@ impl App {
         mode: RunMode,
         config: Config,
         config_path: PathBuf,
-        hotkey_map: Option<Arc<RwLock<HotkeyActionMap>>>,
-        registered: Option<RegisteredHotkeys>,
     ) -> Self {
         let capture_readiness = readiness.screen_capture();
         let permission_granted = capture_readiness.is_ready();
@@ -872,6 +869,8 @@ impl App {
             window_host,
             hud_host,
             readiness,
+            clipboard,
+            hotkey_service,
             permission_dialog,
             translate_window,
             console_window,
@@ -903,12 +902,10 @@ impl App {
             console_onboarding: None,
             onboarding_offered: false,
             hotkey_capture: None,
-            hotkey_capture_session: None,
+            hotkey_capture_guard: None,
             hotkey_message: None,
             config,
             config_path,
-            hotkey_map,
-            registered,
             hotkeys_paused: false,
             capture_readiness,
             permission_granted,
@@ -1015,11 +1012,7 @@ impl App {
                     self.quit_if_oneshot();
                 }
             }
-            AppEvent::Hotkey { action } => {
-                if self.hotkey_capture.is_none() {
-                    self.trigger_hotkey(action);
-                }
-            }
+            AppEvent::Hotkey(event) => self.handle_hotkey_event(event),
             AppEvent::Instance(command) => self.handle_instance_command(command),
             AppEvent::Tray(action) => self.handle_tray_action(action),
             AppEvent::DismissToast { token } => {
@@ -1028,7 +1021,7 @@ impl App {
                     self.sync_console();
                 }
             }
-            AppEvent::CapturedKey(key) => {
+            AppEvent::CapturedHotkey(key) => {
                 if key.token == "Escape" {
                     self.cancel_hotkey_capture();
                 } else {
@@ -1053,6 +1046,23 @@ impl App {
     fn quit_if_oneshot(&self) {
         if !self.mode.is_resident() {
             let _ = slint::quit_event_loop();
+        }
+    }
+
+    fn handle_hotkey_event(&mut self, event: HotkeyEvent) {
+        match event {
+            HotkeyEvent::Pressed(action) => {
+                if self.hotkey_capture.is_none() {
+                    self.trigger_hotkey(action);
+                }
+            }
+            HotkeyEvent::Applied { .. } => {}
+            HotkeyEvent::Failed { error } => {
+                self.hotkeys_paused = true;
+                self.last_error = Some(format!("无法恢复热键监听（可能被其他应用占用）：{error}"));
+                self.update_tray();
+                self.sync_console();
+            }
         }
     }
 
@@ -1470,7 +1480,7 @@ impl App {
 
         match ready.outcome {
             Ok(Some(text)) => match action {
-                HotkeyAction::OcrToClipboard => match output::set_text(&text.text) {
+                HotkeyAction::OcrToClipboard => match self.clipboard.set_text(text.text.clone()) {
                     Ok(()) => {
                         self.diag.clipboard_at = Some(Instant::now());
                         let elapsed = self
@@ -2037,7 +2047,7 @@ impl App {
         if text.is_empty() {
             return;
         }
-        match output::set_text(&text) {
+        match self.clipboard.set_text(text) {
             Ok(()) => self.set_translate_status("已复制译文"),
             Err(error) => {
                 let message = format!("复制失败：{error}");
@@ -2058,7 +2068,7 @@ impl App {
         if text.is_empty() {
             return;
         }
-        match output::set_text(&text) {
+        match self.clipboard.set_text(text) {
             Ok(()) => self.set_translate_status("已复制原文"),
             Err(error) => {
                 let message = format!("复制失败：{error}");
@@ -2938,7 +2948,7 @@ impl App {
 
     fn copy_diagnostics(&mut self) {
         let text = self.diagnostics_content();
-        match output::set_text(&text) {
+        match self.clipboard.set_text(text) {
             Ok(()) => self.set_toast("已复制诊断信息"),
             Err(error) => {
                 let message = format!("复制诊断信息失败：{error}");
@@ -2983,41 +2993,35 @@ impl App {
     }
 
     fn toggle_pause(&mut self) {
-        if self.hotkeys_paused {
-            let bindings = match parse_bindings(&self.config.hotkeys) {
-                Ok(bindings) => bindings,
-                Err(error) => {
-                    let message = format!("无法恢复热键监听：{error}");
-                    self.last_error = Some(message.clone());
-                    self.set_toast(message);
-                    return;
-                }
-            };
-            match RegisteredHotkeys::register(&bindings) {
-                Ok(registered) => {
-                    self.registered = Some(registered);
-                    self.hotkeys_paused = false;
-                    self.update_tray();
+        let Some(service) = self.hotkey_service.as_mut() else {
+            return;
+        };
+        if !service.pause_supported() {
+            self.set_toast("当前桌面环境的快捷键由系统配置管理，不支持应用内暂停");
+            return;
+        }
+        let target_paused = !self.hotkeys_paused;
+        match service.set_paused(target_paused) {
+            Ok(()) => {
+                self.hotkeys_paused = target_paused;
+                self.update_tray();
+                if target_paused {
+                    self.set_toast("已暂停热键监听；控制台和托盘按钮仍可使用");
+                } else {
                     self.set_toast("已恢复热键监听");
                 }
-                Err(error) => {
-                    self.registered = None;
-                    let message = format!("无法恢复热键监听（可能被其他应用占用）：{error}");
-                    self.last_error = Some(message.clone());
-                    self.update_tray();
-                    self.set_toast(message);
-                }
             }
-        } else {
-            self.registered = None;
-            self.hotkeys_paused = true;
-            self.update_tray();
-            self.set_toast("已暂停热键监听；控制台和托盘按钮仍可使用");
+            Err(error) => {
+                let message = format!("无法恢复热键监听（可能被其他应用占用）：{error}");
+                self.last_error = Some(message.clone());
+                self.update_tray();
+                self.set_toast(message);
+            }
         }
     }
 
-    fn update_tray(&self) {
-        if let Some(tray) = &self.tray {
+    fn update_tray(&mut self) {
+        if let Some(tray) = self.tray.as_mut() {
             tray.set_paused(self.hotkeys_paused);
         }
     }
@@ -3255,54 +3259,8 @@ impl App {
 
     fn clear_hotkey_capture(&mut self) {
         self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
+        self.hotkey_capture_guard = None;
         self.hotkey_message = None;
-        self.restore_hotkeys_after_capture();
-    }
-
-    fn restore_hotkeys_after_capture(&mut self) {
-        if self.hotkey_capture.is_some()
-            || self.hotkeys_paused
-            || !self.mode.is_resident()
-            || self.registered.is_some()
-        {
-            return;
-        }
-        let bindings = match parse_bindings(&self.config.hotkeys) {
-            Ok(bindings) => bindings,
-            Err(error) => {
-                self.hotkeys_paused = true;
-                self.last_error = Some(format!("无法恢复热键监听：{error}"));
-                self.update_tray();
-                return;
-            }
-        };
-        match RegisteredHotkeys::register(&bindings) {
-            Ok(registered) => self.registered = Some(registered),
-            Err(error) => {
-                self.registered = None;
-                self.hotkeys_paused = true;
-                self.last_error = Some(format!("无法恢复热键监听（可能被其他应用占用）：{error}"));
-                self.update_tray();
-            }
-        }
-    }
-
-    fn restore_current_hotkeys(&mut self) {
-        self.registered = None;
-        if !self.mode.is_resident() || self.hotkeys_paused {
-            return;
-        }
-        match parse_bindings(&self.config.hotkeys)
-            .ok()
-            .and_then(|bindings| RegisteredHotkeys::register(&bindings).ok())
-        {
-            Some(registered) => self.registered = Some(registered),
-            None => {
-                self.hotkeys_paused = true;
-                self.update_tray();
-            }
-        }
     }
 
     fn begin_hotkey_capture(&mut self, action: i32) {
@@ -3311,22 +3269,38 @@ impl App {
             2 => Some(HotkeyAction::OcrToTranslate),
             _ => None,
         };
-        if action.is_none() {
+        let Some(action) = action else {
             self.clear_hotkey_capture();
             self.toast = None;
             self.sync_console();
             self.console_window.invoke_grab_focus();
             return;
-        }
-        if self.mode.is_resident() && !self.hotkeys_paused {
-            self.registered = None;
-        }
-        self.hotkey_capture = action;
-        self.hotkey_capture_session = None;
-        let sink = self.sink.clone();
-        self.hotkey_capture_session = platform::hotkey_capture::start(move |key| {
-            sink.emit(AppEvent::CapturedKey(key));
-        });
+        };
+        let capture_guard = if let Some(service) = self.hotkey_service.as_mut() {
+            if service.mode() == HotkeyMode::External || !service.capture_supported() {
+                self.hotkey_message = Some("当前桌面环境的快捷键由系统配置管理".into());
+                self.sync_console();
+                return;
+            }
+            let sink = self.sink.clone();
+            match service.begin_capture(
+                action,
+                Box::new(move |key| sink.emit(AppEvent::CapturedHotkey(key))),
+            ) {
+                Ok(guard) => Some(guard),
+                Err(error) => {
+                    let message = format!("无法开始录制快捷键：{error}");
+                    self.hotkey_message = Some(message.clone());
+                    self.last_error = Some(message);
+                    self.sync_console();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        self.hotkey_capture = Some(action);
+        self.hotkey_capture_guard = capture_guard;
         self.hotkey_message = None;
         self.toast = None;
         self.sync_console();
@@ -3393,48 +3367,30 @@ impl App {
                 return;
             }
         };
-        let active_registration = self.mode.is_resident() && !self.hotkeys_paused;
-        let pending_registered = if active_registration {
-            self.registered = None;
-            match RegisteredHotkeys::register(&bindings) {
-                Ok(registered) => Some(registered),
-                Err(error) => {
-                    self.restore_current_hotkeys();
-                    let message = format!("无法注册快捷键（可能已被占用）：{error}");
-                    self.hotkey_message = Some("该快捷键无法使用，已保留原键位".into());
-                    self.last_error = Some(message);
-                    self.set_toast("快捷键已被占用或无法注册，已保留原键位");
-                    return;
-                }
-            }
-        } else {
-            None
-        };
+        let previous_bindings = parse_bindings(&self.config.hotkeys).ok();
+        if let Some(service) = self.hotkey_service.as_mut()
+            && let Err(error) = service.request_bindings(&bindings)
+        {
+            let message = format!("无法注册快捷键（可能已被占用）：{error}");
+            self.hotkey_message = Some("该快捷键无法使用，已保留原键位".into());
+            self.last_error = Some(message);
+            self.set_toast("快捷键已被占用或无法注册，已保留原键位");
+            return;
+        }
         if let Err(error) = config::save_to(&self.config_path, &proposed) {
-            drop(pending_registered);
-            if active_registration {
-                self.restore_current_hotkeys();
+            if let (Some(service), Some(previous)) =
+                (self.hotkey_service.as_mut(), previous_bindings.as_ref())
+            {
+                let _ = service.request_bindings(previous);
             }
-            self.hotkey_capture = None;
-            self.hotkey_capture_session = None;
-            self.hotkey_message = None;
+            self.clear_hotkey_capture();
             let message = format!("保存配置失败：{error}");
             self.last_error = Some(message);
             self.set_toast(format!("快捷键未更新：保存配置失败：{error}"));
             return;
         }
-        if active_registration {
-            self.registered = pending_registered;
-        }
-        if let Some(map) = &self.hotkey_map
-            && let Ok(mut guard) = map.write()
-        {
-            *guard = HotkeyActionMap::from_bindings(&bindings);
-        }
         self.config = proposed;
-        self.hotkey_capture = None;
-        self.hotkey_capture_session = None;
-        self.hotkey_message = None;
+        self.clear_hotkey_capture();
         self.set_toast(success_toast);
     }
 

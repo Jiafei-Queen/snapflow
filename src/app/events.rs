@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 
 use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
 use crate::console::ModelDownloadInfo;
-use crate::hotkey::HotkeyAction;
 use crate::pipeline::OcrReady;
-use crate::platform::contract::{DisplaySnapshot, OverlayEvent, OverlayPixels, WindowRole};
-use crate::platform::hotkey_capture::CapturedKey;
+use crate::platform::contract::{
+    CapturedHotkey, DisplaySnapshot, HotkeyEvent, OverlayEvent, OverlayPixels, TrayAction,
+    WindowRole,
+};
 use crate::platform::instance::InstanceCommand;
-use crate::platform::tray::TrayAction;
 use crate::translate::TranslateReady;
 
 pub struct PreparedCapture {
@@ -39,15 +39,13 @@ pub enum AppEvent {
     DismissStatus {
         token: u64,
     },
-    Hotkey {
-        action: HotkeyAction,
-    },
+    Hotkey(HotkeyEvent),
     Instance(InstanceCommand),
     Tray(TrayAction),
     DismissToast {
         token: u64,
     },
-    CapturedKey(CapturedKey),
+    CapturedHotkey(CapturedHotkey),
     ModelDownloadProgress {
         tier: String,
         info: ModelDownloadInfo,
