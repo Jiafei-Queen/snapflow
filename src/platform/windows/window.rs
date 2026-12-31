@@ -65,7 +65,7 @@ struct PendingPresentation {
     token: u64,
     window: slint::WindowHandle,
     target: PresentationTarget,
-    on_presented: Option<Box<dyn FnOnce()>>,
+    on_presented: Option<Box<dyn FnOnce(Result<(), WindowError>)>>,
     attempts: u32,
 }
 
@@ -75,9 +75,11 @@ thread_local! {
     /// 覆盖窗口或 HUD 展示前位于前台的窗口，用于关闭后把焦点还给用户。
     static PREVIOUS_FOREGROUND: Cell<HWND> = const { Cell::new(null_mut()) };
     static FOCUS: RefCell<Option<FocusState>> = const { RefCell::new(None) };
+    static NEXT_FOCUS_ID: Cell<u64> = const { Cell::new(0) };
 }
 
 struct FocusState {
+    id: u64,
     hwnd: HWND,
     active: bool,
     fired: bool,
@@ -151,7 +153,7 @@ pub fn queue_overlay_presentation(
     window: &slint::Window,
     bounds: LogicalRect,
     scale: f32,
-    on_presented: impl FnOnce() + 'static,
+    on_presented: impl FnOnce(Result<(), WindowError>) + 'static,
 ) -> Result<(), WindowError> {
     remember_previous_foreground();
     queue(
@@ -165,7 +167,7 @@ pub fn queue_overlay_presentation(
 
 pub fn queue_dialog_presentation(
     window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
+    on_presented: impl FnOnce(Result<(), WindowError>) + 'static,
 ) -> Result<(), WindowError> {
     queue(
         window,
@@ -176,7 +178,7 @@ pub fn queue_dialog_presentation(
 
 pub fn queue_console_presentation(
     window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
+    on_presented: impl FnOnce(Result<(), WindowError>) + 'static,
 ) -> Result<(), WindowError> {
     queue(
         window,
@@ -193,7 +195,7 @@ pub fn queue_hud_presentation(window: &slint::Window) -> Result<(), WindowError>
 fn queue(
     window: &slint::Window,
     target: PresentationTarget,
-    on_presented: Option<Box<dyn FnOnce()>>,
+    on_presented: Option<Box<dyn FnOnce(Result<(), WindowError>)>>,
 ) -> Result<(), WindowError> {
     let token = NEXT_TOKEN.get().wrapping_add(1);
     PENDING.with(|slot| {
@@ -254,16 +256,20 @@ fn dispatch_pending(token: u64) {
         slint::Timer::single_shot(PRESENT_RETRY_DELAY, move || dispatch_pending(token));
         return;
     };
-    if let Ok(hwnd) = hwnd {
-        match target {
-            PresentationTarget::Overlay { rect } => configure_overlay(hwnd, rect),
-            PresentationTarget::Dialog => configure_dialog(hwnd),
-            PresentationTarget::Console => configure_console(hwnd),
-            PresentationTarget::Hud => configure_hud(hwnd),
+    let outcome = match hwnd {
+        Ok(hwnd) => {
+            match target {
+                PresentationTarget::Overlay { rect } => configure_overlay(hwnd, rect),
+                PresentationTarget::Dialog => configure_dialog(hwnd),
+                PresentationTarget::Console => configure_console(hwnd),
+                PresentationTarget::Hud => configure_hud(hwnd),
+            }
+            Ok(())
         }
-    }
+        Err(error) => Err(error),
+    };
     if let Some(callback) = on_presented.take() {
-        callback();
+        callback(outcome);
     }
 }
 
@@ -457,6 +463,7 @@ pub fn open_screen_recording_settings() -> Result<(), WindowError> {
 }
 
 pub struct FocusObserver {
+    id: u64,
     hook: HWINEVENTHOOK,
 }
 
@@ -466,7 +473,10 @@ impl Drop for FocusObserver {
             UnhookWinEvent(self.hook);
         }
         FOCUS.with(|slot| {
-            *slot.borrow_mut() = None;
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|state| state.id == self.id) {
+                *slot = None;
+            }
         });
     }
 }
@@ -477,8 +487,14 @@ pub fn observe_focus_loss(
 ) -> Result<FocusObserver, WindowError> {
     let hwnd = hwnd_of(window)?;
     let active = unsafe { GetForegroundWindow() == hwnd };
+    let id = NEXT_FOCUS_ID.with(|cell| {
+        let next = cell.get().wrapping_add(1).max(1);
+        cell.set(next);
+        next
+    });
     FOCUS.with(|slot| {
         *slot.borrow_mut() = Some(FocusState {
+            id,
             hwnd,
             active,
             fired: false,
@@ -499,13 +515,16 @@ pub fn observe_focus_loss(
     };
     if hook.is_null() {
         FOCUS.with(|slot| {
-            *slot.borrow_mut() = None;
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|state| state.id == id) {
+                *slot = None;
+            }
         });
         return Err(WindowError::Native(
             "SetWinEventHook failed to install foreground observer".into(),
         ));
     }
-    Ok(FocusObserver { hook })
+    Ok(FocusObserver { id, hook })
 }
 
 unsafe extern "system" fn win_event_proc(

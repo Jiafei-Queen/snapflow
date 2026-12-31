@@ -1,4 +1,13 @@
-//! 覆盖窗口的原生行为接口。
+//! 覆盖窗口与普通窗口的原生行为兼容入口。
+//!
+//! 内部统一委托给每线程共享的 `SlintWindowRuntime`，保证阶段 1A 过渡期间
+//! `OverlayHost` 与既有普通窗口调用共用同一份待呈现队列和前台应用状态。
+
+use crate::capture::LogicalRect;
+use crate::platform::contract::{PresentationKind, WindowGeometry};
+use crate::platform::slint_host::{
+    FocusGuard, SlintWindowRuntime, runtime::to_legacy_window_error,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WindowError {
@@ -11,18 +20,10 @@ pub enum WindowError {
 }
 
 pub struct FocusObserver {
-    #[allow(dead_code)]
-    #[cfg(target_os = "macos")]
-    inner: super::macos::window::FocusObserver,
-    #[allow(dead_code)]
-    #[cfg(target_os = "windows")]
-    inner: super::windows::window::FocusObserver,
+    _guard: FocusGuard,
 }
 
 /// 按目标显示器的逻辑坐标与缩放设置窗口几何。
-///
-/// Windows 使用物理像素定位窗口，避免 winit 按窗口当前（可能是另一块屏幕的）
-/// 缩放因子换算跨 DPI 显示器坐标；其他平台保持逻辑坐标语义。
 pub fn set_window_geometry(
     window: &slint::Window,
     x: f64,
@@ -31,34 +32,16 @@ pub fn set_window_geometry(
     height: f64,
     scale: f32,
 ) {
-    #[cfg(target_os = "windows")]
-    {
-        let scale = f64::from(scale.max(0.5));
-        window.set_size(slint::PhysicalSize::new(
-            (width * scale).round().max(1.0) as u32,
-            (height * scale).round().max(1.0) as u32,
-        ));
-        window.set_position(slint::PhysicalPosition::new(
-            (x * scale).round() as i32,
-            (y * scale).round() as i32,
-        ));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = scale;
-        window.set_size(slint::LogicalSize::new(width as f32, height as f32));
-        window.set_position(slint::LogicalPosition::new(x as f32, y as f32));
-    }
+    SlintWindowRuntime::current().set_window_geometry(
+        window,
+        WindowGeometry::new(LogicalRect::new(x, y, width, height), scale),
+    );
 }
 
-#[cfg(target_os = "macos")]
 pub fn prepare_app() -> Result<(), WindowError> {
-    super::macos::window::prepare_app()
-}
-
-#[cfg(target_os = "windows")]
-pub fn prepare_app() -> Result<(), WindowError> {
-    super::windows::window::prepare_app()
+    SlintWindowRuntime::current()
+        .prepare_app()
+        .map_err(to_legacy_window_error)
 }
 
 /// GUI / 常驻启动时释放仅属于当前进程的控制台窗口（Windows）；其他平台无操作。
@@ -67,224 +50,82 @@ pub fn detach_owned_console() {
     super::windows::window::detach_owned_console();
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn prepare_app() -> Result<(), WindowError> {
-    Err(WindowError::Unsupported("prepare_app"))
-}
-
-#[cfg(target_os = "macos")]
 pub fn queue_overlay_presentation(
     window: &slint::Window,
-    bounds: crate::capture::LogicalRect,
+    bounds: LogicalRect,
     scale: f32,
     on_presented: impl FnOnce() + 'static,
 ) -> Result<(), WindowError> {
-    super::macos::window::queue_overlay_presentation(window, bounds, scale, on_presented)
+    SlintWindowRuntime::current()
+        .queue_overlay_presentation(window, bounds, scale, move |_| on_presented())
+        .map_err(to_legacy_window_error)
 }
 
-#[cfg(target_os = "windows")]
-pub fn queue_overlay_presentation(
-    window: &slint::Window,
-    bounds: crate::capture::LogicalRect,
-    scale: f32,
-    on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    super::windows::window::queue_overlay_presentation(window, bounds, scale, on_presented)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn queue_overlay_presentation(
-    _window: &slint::Window,
-    _bounds: crate::capture::LogicalRect,
-    _scale: f32,
-    _on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    Err(WindowError::Unsupported("queue_overlay_presentation"))
-}
-
-#[cfg(target_os = "macos")]
 pub fn queue_dialog_presentation(
     window: &slint::Window,
     on_presented: impl FnOnce() + 'static,
 ) -> Result<(), WindowError> {
-    super::macos::window::queue_dialog_presentation(window, on_presented)
+    SlintWindowRuntime::current()
+        .queue_presentation(window, PresentationKind::Dialog, None, move |_| {
+            on_presented()
+        })
+        .map_err(to_legacy_window_error)
 }
 
-#[cfg(target_os = "windows")]
-pub fn queue_dialog_presentation(
-    window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    super::windows::window::queue_dialog_presentation(window, on_presented)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn queue_dialog_presentation(
-    _window: &slint::Window,
-    _on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    Err(WindowError::Unsupported("queue_dialog_presentation"))
-}
-
-#[cfg(target_os = "macos")]
 pub fn queue_console_presentation(
     window: &slint::Window,
     on_presented: impl FnOnce() + 'static,
 ) -> Result<(), WindowError> {
-    super::macos::window::queue_console_presentation(window, on_presented)
+    SlintWindowRuntime::current()
+        .queue_presentation(window, PresentationKind::Console, None, move |_| {
+            on_presented()
+        })
+        .map_err(to_legacy_window_error)
 }
 
-#[cfg(target_os = "windows")]
-pub fn queue_console_presentation(
-    window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    super::windows::window::queue_console_presentation(window, on_presented)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn queue_console_presentation(
-    _window: &slint::Window,
-    _on_presented: impl FnOnce() + 'static,
-) -> Result<(), WindowError> {
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
 pub fn queue_hud_presentation(window: &slint::Window) -> Result<(), WindowError> {
-    super::macos::window::queue_hud_presentation(window)
+    SlintWindowRuntime::current()
+        .queue_presentation(window, PresentationKind::Hud, None, |_| {})
+        .map_err(to_legacy_window_error)
 }
 
-#[cfg(target_os = "windows")]
-pub fn queue_hud_presentation(window: &slint::Window) -> Result<(), WindowError> {
-    super::windows::window::queue_hud_presentation(window)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn queue_hud_presentation(_window: &slint::Window) -> Result<(), WindowError> {
-    Err(WindowError::Unsupported("queue_hud_presentation"))
-}
-
-#[cfg(target_os = "macos")]
 pub fn cancel_queued_presentation() {
-    super::macos::window::cancel_queued_presentation()
+    SlintWindowRuntime::current().cancel_queued_presentation();
 }
 
-#[cfg(target_os = "windows")]
-pub fn cancel_queued_presentation() {
-    super::windows::window::cancel_queued_presentation()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn cancel_queued_presentation() {}
-
-#[cfg(target_os = "macos")]
 pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
-    super::macos::window::focus_window(window)
+    SlintWindowRuntime::current()
+        .focus_window(window)
+        .map_err(to_legacy_window_error)
 }
 
-#[cfg(target_os = "windows")]
-pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
-    super::windows::window::focus_window(window)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn focus_window(_window: &slint::Window) -> Result<(), WindowError> {
-    Err(WindowError::Unsupported("focus_window"))
-}
-
-#[cfg(target_os = "macos")]
 pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    super::macos::window::begin_window_drag(window)
+    SlintWindowRuntime::current()
+        .begin_window_drag(window)
+        .map_err(to_legacy_window_error)
 }
 
-#[cfg(target_os = "windows")]
-pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    super::windows::window::begin_window_drag(window)
+pub fn initial_cursor_position(bounds: LogicalRect, scale: f32) -> Option<(f32, f32)> {
+    SlintWindowRuntime::current().initial_cursor_position(bounds, scale)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn begin_window_drag(_window: &slint::Window) -> Result<(), WindowError> {
-    Err(WindowError::Unsupported("begin_window_drag"))
-}
-
-#[cfg(target_os = "macos")]
-pub fn initial_cursor_position(
-    bounds: crate::capture::LogicalRect,
-    scale: f32,
-) -> Option<(f32, f32)> {
-    super::macos::window::initial_cursor_position(bounds, scale)
-}
-
-#[cfg(target_os = "windows")]
-pub fn initial_cursor_position(
-    bounds: crate::capture::LogicalRect,
-    scale: f32,
-) -> Option<(f32, f32)> {
-    super::windows::window::initial_cursor_position(bounds, scale)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn initial_cursor_position(
-    _bounds: crate::capture::LogicalRect,
-    _scale: f32,
-) -> Option<(f32, f32)> {
-    None
-}
-
-#[cfg(target_os = "macos")]
 pub fn restore_cursor() {
-    super::macos::window::restore_cursor()
+    SlintWindowRuntime::current().restore_cursor();
 }
 
-#[cfg(target_os = "windows")]
-pub fn restore_cursor() {
-    super::windows::window::restore_cursor()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn restore_cursor() {}
-
-#[cfg(target_os = "macos")]
 pub fn observe_focus_loss(
     window: &slint::Window,
     callback: impl Fn() + 'static,
 ) -> Result<FocusObserver, WindowError> {
-    Ok(FocusObserver {
-        inner: super::macos::window::observe_focus_loss(window, callback)?,
-    })
+    let guard = SlintWindowRuntime::current()
+        .observe_focus_loss(window, callback)
+        .map_err(to_legacy_window_error)?;
+    Ok(FocusObserver { _guard: guard })
 }
 
-#[cfg(target_os = "windows")]
-pub fn observe_focus_loss(
-    window: &slint::Window,
-    callback: impl Fn() + 'static,
-) -> Result<FocusObserver, WindowError> {
-    Ok(FocusObserver {
-        inner: super::windows::window::observe_focus_loss(window, callback)?,
-    })
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn observe_focus_loss(
-    _window: &slint::Window,
-    _callback: impl Fn() + 'static,
-) -> Result<FocusObserver, WindowError> {
-    Err(WindowError::Unsupported("observe_focus_loss"))
-}
-
-#[cfg(target_os = "macos")]
 pub fn restore_previous_app() {
-    super::macos::window::restore_previous_app()
+    SlintWindowRuntime::current().restore_previous_app();
 }
-
-#[cfg(target_os = "windows")]
-pub fn restore_previous_app() {
-    super::windows::window::restore_previous_app()
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn restore_previous_app() {}
 
 #[cfg(target_os = "macos")]
 pub fn open_screen_recording_settings() -> Result<(), WindowError> {

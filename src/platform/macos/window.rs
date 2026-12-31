@@ -43,13 +43,13 @@ static CURSOR_HIDDEN: AtomicBool = AtomicBool::new(false);
 enum PendingPresentation {
     Overlay {
         bounds: LogicalRect,
-        on_presented: Box<dyn FnOnce()>,
+        on_presented: Box<dyn FnOnce(Result<(), WindowError>)>,
     },
     Dialog {
-        on_presented: Box<dyn FnOnce()>,
+        on_presented: Box<dyn FnOnce(Result<(), WindowError>)>,
     },
     Console {
-        on_presented: Box<dyn FnOnce()>,
+        on_presented: Box<dyn FnOnce(Result<(), WindowError>)>,
     },
     Hud,
 }
@@ -178,21 +178,21 @@ unsafe extern "C-unwind" fn gated_make_key_and_order_front(
                 );
             }
             hide_system_cursor();
-            on_presented();
+            on_presented(Ok(()));
         }
         PendingPresentation::Dialog { on_presented } => {
             configure_dialog(ns_window);
             remember_front_application();
             activate_app();
             unsafe { call_original_make_key_and_order_front(this, cmd, sender) };
-            on_presented();
+            on_presented(Ok(()));
         }
         PendingPresentation::Console { on_presented } => {
             configure_console(ns_window);
             remember_front_application();
             activate_app();
             unsafe { call_original_make_key_and_order_front(this, cmd, sender) };
-            on_presented();
+            on_presented(Ok(()));
         }
         PendingPresentation::Hud => {
             configure_hud_window(ns_window);
@@ -337,7 +337,7 @@ pub fn queue_overlay_presentation(
     _window: &slint::Window,
     bounds: LogicalRect,
     _scale: f32,
-    on_presented: impl FnOnce() + 'static,
+    on_presented: impl FnOnce(Result<(), WindowError>) + 'static,
 ) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Overlay {
         bounds,
@@ -347,7 +347,7 @@ pub fn queue_overlay_presentation(
 
 pub fn queue_dialog_presentation(
     _window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
+    on_presented: impl FnOnce(Result<(), WindowError>) + 'static,
 ) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Dialog {
         on_presented: Box::new(on_presented),
@@ -356,7 +356,7 @@ pub fn queue_dialog_presentation(
 
 pub fn queue_console_presentation(
     _window: &slint::Window,
-    on_presented: impl FnOnce() + 'static,
+    on_presented: impl FnOnce(Result<(), WindowError>) + 'static,
 ) -> Result<(), WindowError> {
     queue_pending(PendingPresentation::Console {
         on_presented: Box::new(on_presented),
