@@ -326,6 +326,10 @@ fn select_backend() -> Result<(), Box<dyn std::error::Error>> {
             .with_winit_event_loop_builder(builder)
             .select()?;
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        slint::BackendSelector::new().select()?;
+    }
     Ok(())
 }
 
