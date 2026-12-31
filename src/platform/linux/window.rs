@@ -1,0 +1,180 @@
+//! Linux 通用窗口能力：启动准备、自定义标题栏拖动、激活令牌与隐藏同步屏障。
+//!
+//! Wayland 上 `winit` 的 `focus_window()` 为无操作，各桌面后端（KWin 脚本、GNOME 扩展、
+//! X11 EWMH、Hyprland/sway IPC）在后续阶段通过本模块注册平台激活与隐藏同步屏障挂接点。
+
+use std::cell::RefCell;
+
+use slint::winit_030::WinitWindowAccessor;
+
+use crate::platform::contract::WindowError;
+use crate::platform::linux::diag;
+use crate::platform::linux::session::LinuxSession;
+
+/// 可插拔的平台窗口激活挂接点（由 KDE/GNOME/X11/Hyprland/sway 后端注入）。
+pub type WindowActivatorFn =
+    Box<dyn Fn(&slint::Window, Option<&str>) -> Result<(), WindowError> + 'static>;
+
+/// 可插拔的隐藏窗口同步屏障（确认 X11/Wayland 隐藏已在显示服务器侧生效）。
+pub type HiddenSyncBarrierFn = Box<dyn Fn() -> Result<bool, WindowError> + 'static>;
+
+thread_local! {
+    static PENDING_ACTIVATION_TOKEN: RefCell<Option<String>> = const { RefCell::new(None) };
+    static CUSTOM_ACTIVATOR: RefCell<Option<WindowActivatorFn>> = const { RefCell::new(None) };
+    static HIDDEN_SYNC_BARRIER: RefCell<Option<HiddenSyncBarrierFn>> = const { RefCell::new(None) };
+}
+
+pub fn prepare_app() -> Result<(), WindowError> {
+    let session = LinuxSession::detect();
+    diag::log_info("window", &format!("prepare_app session={}", session.summary()));
+    Ok(())
+}
+
+/// 缓存由 GlobalShortcuts 门户或外部环境提供的 `xdg-activation` 令牌。
+pub fn set_activation_token(token: Option<String>) {
+    let normalized = token.filter(|value| !value.trim().is_empty());
+    PENDING_ACTIVATION_TOKEN.with(|slot| {
+        *slot.borrow_mut() = normalized;
+    });
+}
+
+/// 取出当前待消费的 `xdg-activation` 令牌；若未显式注入则尝试读取环境变量 `XDG_ACTIVATION_TOKEN`。
+pub fn take_activation_token() -> Option<String> {
+    let stored = PENDING_ACTIVATION_TOKEN.with(|slot| slot.borrow_mut().take());
+    stored.or_else(|| {
+        std::env::var("XDG_ACTIVATION_TOKEN")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    })
+}
+
+/// 由各桌面后端注册平台级窗口激活实现。
+pub fn register_window_activator(activator: Option<WindowActivatorFn>) {
+    CUSTOM_ACTIVATOR.with(|slot| {
+        *slot.borrow_mut() = activator;
+    });
+}
+
+/// 由各桌面后端注册隐藏自身窗口的显示服务器同步屏障。
+pub fn register_hidden_sync_barrier(barrier: Option<HiddenSyncBarrierFn>) {
+    HIDDEN_SYNC_BARRIER.with(|slot| {
+        *slot.borrow_mut() = barrier;
+    });
+}
+
+/// 自定义无边框标题栏拖动：通过 winit `drag_window()` 交给显示服务器处理。
+pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
+    window
+        .with_winit_window(|winit_window| winit_window.drag_window())
+        .ok_or_else(|| WindowError::failed("window is not ready for dragging"))?
+        .map_err(|error| WindowError::failed(error.to_string()))
+}
+
+/// 聚焦普通窗口：优先走桌面激活后端（带 xdg-activation token），否则回退到 winit `focus_window()`。
+pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
+    let token = take_activation_token();
+    let custom_result = CUSTOM_ACTIVATOR.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|activator| activator(window, token.as_deref()))
+    });
+    if let Some(result) = custom_result {
+        return result;
+    }
+
+    let session = LinuxSession::detect();
+    if session.is_wayland() {
+        diag::log_info(
+            "window",
+            &format!(
+                "focus_window on {} without compositor activator (activation_token={})",
+                session.summary(),
+                token.is_some()
+            ),
+        );
+    }
+    window
+        .with_winit_window(|winit_window| {
+            winit_window.focus_window();
+        })
+        .ok_or_else(|| WindowError::failed("window is not ready for focusing"))?;
+    Ok(())
+}
+
+/// 提交截屏前等待自身窗口隐藏生效的同步屏障。
+///
+/// 若当前桌面后端已注册协议级同步屏障（如 X11 roundtrip / Wayland 合成器确认），
+/// 则调用并确认结果；否则记录诊断限制并交由上层保持窗口隐藏至覆盖层会话结束。
+pub fn sync_hidden_windows() -> Result<(), WindowError> {
+    let started = std::time::Instant::now();
+    let barrier_result = HIDDEN_SYNC_BARRIER.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|barrier| barrier())
+    });
+    match barrier_result {
+        Some(Ok(confirmed)) => {
+            diag::log_call(
+                "window",
+                "sync_hidden_windows",
+                started.elapsed(),
+                if confirmed { "confirmed" } else { "unconfirmed-hold" },
+            );
+            Ok(())
+        }
+        Some(Err(error)) => {
+            diag::log_error("window", &format!("sync_hidden_windows failed: {error}"));
+            Err(error)
+        }
+        None => {
+            diag::log_info(
+                "window",
+                "sync_hidden_windows: no protocol roundtrip barrier registered; keeping own windows hidden until overlay session ends",
+            );
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[test]
+    fn activation_token_is_consumed_once_and_ignores_blank_values() {
+        set_activation_token(Some("   ".into()));
+        assert_eq!(
+            PENDING_ACTIVATION_TOKEN.with(|slot| slot.borrow().clone()),
+            None
+        );
+
+        set_activation_token(Some("tok-123".into()));
+        assert_eq!(take_activation_token().as_deref(), Some("tok-123"));
+        assert_eq!(
+            PENDING_ACTIVATION_TOKEN.with(|slot| slot.borrow().clone()),
+            None
+        );
+    }
+
+    #[test]
+    fn hidden_sync_barrier_invokes_registered_hook_and_propagates_errors() {
+        let called = Rc::new(Cell::new(0usize));
+        let called_clone = called.clone();
+        register_hidden_sync_barrier(Some(Box::new(move || {
+            called_clone.set(called_clone.get() + 1);
+            Ok(true)
+        })));
+        sync_hidden_windows().unwrap();
+        assert_eq!(called.get(), 1);
+
+        register_hidden_sync_barrier(Some(Box::new(|| {
+            Err(WindowError::failed("roundtrip timed out"))
+        })));
+        assert!(sync_hidden_windows().is_err());
+
+        register_hidden_sync_barrier(None);
+        sync_hidden_windows().unwrap();
+    }
+}

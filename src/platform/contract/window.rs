@@ -96,6 +96,9 @@ pub trait AppWindowHost {
     fn sync_hidden_windows(&mut self) -> Result<(), WindowError> {
         Ok(())
     }
+
+    /// 注入最近一次快捷键/外部触发提供的激活令牌（供 Linux `xdg-activation` 使用）。
+    fn set_activation_token(&mut self, _token: Option<String>) {}
 }
 
 #[cfg(test)]

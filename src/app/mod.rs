@@ -4,6 +4,7 @@ mod capture_service;
 mod events;
 pub mod permission;
 pub mod status;
+mod window_visibility;
 
 use std::cell::RefCell;
 use std::fs;
@@ -49,6 +50,7 @@ use crate::ui::{ConsoleWindow, ModelItem, PermissionDialog, TranslateItem, Trans
 
 use capture_service::CaptureService;
 use events::{AppEvent, EventSink, PreparedCapture, WakeHandle};
+use window_visibility::HiddenWindowTracker;
 use permission::{
     PENDING_NOTE, PermissionAction, PermissionStage, PermissionView, RECHECK_FAILED_NOTE,
     RESTART_REQUIRED_NOTE, SETTINGS_OPENED_NOTE,
@@ -864,6 +866,7 @@ struct App {
     mode: RunMode,
     active_action: HotkeyAction,
     pending_target: CaptureTarget,
+    hidden_windows: HiddenWindowTracker,
     translate_visible: bool,
     translate_session: Option<TranslateSession>,
     diag_enabled: bool,
@@ -972,6 +975,7 @@ impl App {
             mode,
             active_action: HotkeyAction::OcrToClipboard,
             pending_target: CaptureTarget::Auto,
+            hidden_windows: HiddenWindowTracker::default(),
             translate_visible: false,
             translate_session: None,
             diag_enabled: std::env::var_os("SNAPFLOW_DIAG").is_some(),
@@ -1181,7 +1185,9 @@ impl App {
         {
             return;
         }
-        self.hide_translate_without_restore();
+        if self.capture_service.capabilities().excludes_own_windows {
+            self.hide_translate_without_restore();
+        }
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
@@ -1199,19 +1205,44 @@ impl App {
     fn start_capture(&mut self) {
         // 所有调用入口（`start_capture_if_ready` 与权限对话框）均已校验采集就绪态。
         self.hide_overlay_without_restore();
-        self.hide_translate_without_restore();
-        self.hide_console_without_restore();
-        if !self.capture_service.capabilities().excludes_own_windows
-            && let Err(error) = self.window_host.sync_hidden_windows()
-        {
-            eprintln!("Warning: failed to synchronize hidden windows before capture: {error}");
-        }
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
         self.awaiting_capture = None;
         self.generation = self.generation.wrapping_add(1).max(1);
         let generation = self.generation;
+
+        if self.capture_service.capabilities().excludes_own_windows {
+            self.hide_translate_without_restore();
+            self.hide_console_without_restore();
+        } else {
+            let console_was_visible = self.console_visible;
+            let translate_was_visible = self.translate_visible;
+            let hid_any = self.hidden_windows.begin_capture(
+                generation,
+                console_was_visible,
+                translate_was_visible,
+            );
+            if console_was_visible {
+                self.clear_hotkey_capture();
+                let _ = self.console_window.hide();
+                self.console_visible = false;
+            }
+            if translate_was_visible {
+                let _ = self.translate_window.hide();
+                self.translate_visible = false;
+            }
+            if hid_any
+                && let Err(error) = self.window_host.sync_hidden_windows()
+            {
+                eprintln!("Warning: failed to synchronize hidden windows before capture: {error}");
+            }
+        }
+
+        if let Some(token) = self.pending_activation_token.take() {
+            self.window_host.set_activation_token(Some(token));
+        }
+
         let now = Instant::now();
         self.diag = SessionDiag {
             triggered_at: Some(now),
@@ -1221,6 +1252,7 @@ impl App {
         self.awaiting_capture = Some(CaptureWait { generation });
         if let Err(error) = self.capture_service.trigger(generation, target) {
             self.awaiting_capture = None;
+            self.restore_hidden_windows(generation, true);
             self.show_status(
                 HudKind::Error,
                 &format!("无法开始采集：{error}"),
@@ -1228,6 +1260,24 @@ impl App {
                 ERROR_HUD_HOLD,
                 None,
             );
+        }
+    }
+
+    fn restore_hidden_windows(&mut self, generation: u64, allow_translate: bool) {
+        let plan = self.hidden_windows.finish_generation(
+            generation,
+            allow_translate,
+            self.console_visible,
+            self.translate_visible,
+            self.translate_session.is_some(),
+        );
+        if plan.restore_console {
+            self.show_console();
+        }
+        if plan.restore_translate
+            && let Err(error) = self.present_translate_window()
+        {
+            eprintln!("Failed to restore translation window after capture: {error}");
         }
     }
 
@@ -1243,9 +1293,11 @@ impl App {
         match outcome {
             Ok(prepared) => self.present_overlay(prepared),
             Err(CaptureError::PermissionNotGranted | CaptureError::PermissionDenied) => {
+                self.restore_hidden_windows(generation, true);
                 self.show_permission(PermissionStage::Pending, Some(RESTART_REQUIRED_NOTE));
             }
             Err(error) => {
+                self.restore_hidden_windows(generation, true);
                 self.log_diag("capture failed");
                 self.show_status(
                     HudKind::Error,
@@ -1342,7 +1394,13 @@ impl App {
     }
 
     fn fail_and_finish(&mut self, message: &str) {
+        let generation = self
+            .overlay_session
+            .as_ref()
+            .map(|session| session.generation)
+            .unwrap_or(self.generation);
         self.hide_overlay_without_restore();
+        self.restore_hidden_windows(generation, true);
         self.log_diag("failed");
         self.show_status(HudKind::Error, message, 1, ERROR_HUD_HOLD, None);
     }
@@ -1501,6 +1559,9 @@ impl App {
             DismissFocus::KeepCurrent
         };
         self.overlay_host.dismiss(session.generation, focus);
+        if action == HotkeyAction::OcrToClipboard {
+            self.restore_hidden_windows(session.generation, true);
+        }
 
         let generation = session.generation;
         let frame = session.frame.clone();
@@ -1523,6 +1584,7 @@ impl App {
         });
         if let Err(error) = self.ocr_worker.submit(job) {
             self.awaiting_ocr = None;
+            self.restore_hidden_windows(generation, true);
             self.log_diag("failed");
             self.show_status(
                 HudKind::Error,
@@ -1543,6 +1605,7 @@ impl App {
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
+        self.restore_hidden_windows(session.generation, true);
         self.log_diag("cancelled");
         self.exit_code = 0;
         self.quit_if_oneshot();
@@ -1620,6 +1683,8 @@ impl App {
                         text.lines
                     ));
                     if let Some(details) = details {
+                        // 新翻译窗口即将展示，仅恢复此前可见的控制台（不恢复旧翻译窗）。
+                        self.restore_hidden_windows(ready.generation, false);
                         self.show_translation_pending(
                             ready.generation,
                             &wait.display,
@@ -1628,6 +1693,7 @@ impl App {
                             details,
                         );
                     } else {
+                        self.restore_hidden_windows(ready.generation, true);
                         let message = "翻译失败：缺少裁剪图像数据";
                         self.last_result = Some(format!("上次结果：{message}"));
                         self.show_status(
@@ -1641,6 +1707,7 @@ impl App {
                 }
             },
             Ok(None) => {
+                self.restore_hidden_windows(ready.generation, true);
                 self.last_result = Some("上次结果：未识别到文字".into());
                 self.log_diag("no text");
                 self.show_status(
@@ -1652,9 +1719,11 @@ impl App {
                 );
             }
             Err(PipelineError::Cancelled) => {
+                self.restore_hidden_windows(ready.generation, true);
                 self.quit_if_oneshot();
             }
             Err(error) => {
+                self.restore_hidden_windows(ready.generation, true);
                 let message = format!("识别失败：{error}");
                 self.last_result = Some(format!("上次结果：{message}"));
                 self.log_diag("OCR failed");
@@ -2133,6 +2202,7 @@ impl App {
     }
 
     fn close_translate_window(&mut self) {
+        self.hidden_windows.clear_translate();
         self.hide_translate_without_restore();
         self.window_host.restore_previous_app();
         self.exit_code = 0;
@@ -2229,6 +2299,7 @@ impl App {
         if !self.mode.is_resident() {
             return;
         }
+        self.hidden_windows.clear_console();
         // 打开控制台前主动结束当前覆盖层/采集等待，避免焦点切走触发 FocusLost 抢回之前应用焦点。
         self.awaiting_capture = None;
         self.hide_overlay_without_restore();
@@ -2282,6 +2353,7 @@ impl App {
     }
 
     fn close_console(&mut self) {
+        self.hidden_windows.clear_console();
         self.clear_hotkey_capture();
         if self.console_visible {
             let _ = self.console_window.hide();

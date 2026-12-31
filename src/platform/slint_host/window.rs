@@ -61,6 +61,14 @@ impl AppWindowHost for SlintAppWindowHost {
     fn cancel_queued_presentation(&mut self) {
         self.runtime.cancel_queued_presentation();
     }
+
+    fn sync_hidden_windows(&mut self) -> Result<(), WindowError> {
+        self.runtime.sync_hidden_windows()
+    }
+
+    fn set_activation_token(&mut self, token: Option<String>) {
+        self.runtime.set_activation_token(token);
+    }
 }
 
 #[cfg(test)]

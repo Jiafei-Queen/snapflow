@@ -6,3 +6,4 @@ pub mod hotkeys;
 pub mod hud;
 pub mod session;
 pub mod tray;
+pub mod window;

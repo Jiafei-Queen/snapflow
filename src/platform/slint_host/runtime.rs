@@ -107,7 +107,11 @@ impl SlintWindowRuntime {
         {
             crate::platform::windows::window::prepare_app().map_err(map_window_error)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::platform::linux::window::prepare_app()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             Err(WindowError::unsupported("prepare_app"))
         }
@@ -236,7 +240,7 @@ impl SlintWindowRuntime {
             drop(_guard);
             let _ = window;
             match kind {
-                PresentationKind::Console => {
+                PresentationKind::Console | PresentationKind::Dialog => {
                     let cancelled = Rc::new(std::cell::Cell::new(false));
                     {
                         let mut state = self.state.borrow_mut();
@@ -266,10 +270,6 @@ impl SlintWindowRuntime {
                         }
                     });
                     Ok(())
-                }
-                PresentationKind::Dialog => {
-                    let _ = on_presented;
-                    Err(WindowError::unsupported("queue_dialog_presentation"))
                 }
                 PresentationKind::Hud => {
                     let _ = on_presented;
@@ -309,7 +309,11 @@ impl SlintWindowRuntime {
         {
             crate::platform::windows::window::focus_window(window).map_err(map_window_error)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::platform::linux::window::focus_window(window)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             let _ = window;
             Err(WindowError::unsupported("focus_window"))
@@ -326,10 +330,38 @@ impl SlintWindowRuntime {
         {
             crate::platform::windows::window::begin_window_drag(window).map_err(map_window_error)
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            crate::platform::linux::window::begin_window_drag(window)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             let _ = window;
             Err(WindowError::unsupported("begin_window_drag"))
+        }
+    }
+
+    pub fn sync_hidden_windows(&self) -> Result<(), WindowError> {
+        let _guard = self.state.borrow();
+        #[cfg(target_os = "linux")]
+        {
+            crate::platform::linux::window::sync_hidden_windows()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(())
+        }
+    }
+
+    pub fn set_activation_token(&self, token: Option<String>) {
+        let _guard = self.state.borrow();
+        #[cfg(target_os = "linux")]
+        {
+            crate::platform::linux::window::set_activation_token(token);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = token;
         }
     }
 
