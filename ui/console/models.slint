@@ -1,0 +1,148 @@
+import { Theme } from "../theme.slint";
+import { ActionButton } from "../components/action-button.slint";
+import { ModelCard, ModelItem } from "components.slint";
+
+export component ModelsPage inherits Rectangle {
+    in property <string> models-note: "";
+    in property <bool> models-overridden: false;
+    in property <[ModelItem]> model-items: [];
+    in property <string> translate-target: "zh";
+    in property <string> translate-models-note: "";
+    in property <bool> translate-models-overridden: false;
+    in property <[ModelItem]> translate-model-items: [];
+
+    callback download-model(tier: string);
+    callback remove-model(tier: string);
+    callback activate-model(tier: string);
+    callback download-translate-model(pair: string);
+    callback remove-translate-model(pair: string);
+    callback set-translate-target(target: string);
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        x: 28px;
+        y: 14px;
+        width: parent.width - 56px;
+        height: parent.height - 28px;
+        spacing: 4px;
+        alignment: start;
+
+        Text {
+            text: "模型";
+            color: Theme.text;
+            font-family: Theme.font-ui;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        Text {
+            text: root.models-note;
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 400;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: "OCR 模型";
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        for item in root.model-items : ModelCard {
+            tier: item.tier;
+            title: item.title;
+            status: item.status;
+            path: item.path;
+            installed: item.installed;
+            active: item.active;
+            busy: item.busy;
+            confirm-delete: item.confirm-delete;
+            overridden: root.models-overridden;
+            download(tier) => { root.download-model(tier); }
+            remove(tier) => { root.remove-model(tier); }
+            activate(tier) => { root.activate-model(tier); }
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+
+            Text {
+                text: "翻译模型";
+                color: Theme.text;
+                font-family: Theme.font-ui;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: "目标语言";
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            ActionButton {
+                label: "中文";
+                primary: root.translate-target == "zh";
+                clicked => { root.set-translate-target("zh"); }
+            }
+
+            ActionButton {
+                label: "English";
+                primary: root.translate-target == "en";
+                clicked => { root.set-translate-target("en"); }
+            }
+        }
+
+        Text {
+            text: root.translate-models-note;
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 11px;
+            font-weight: 400;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+
+        for item in root.translate-model-items : ModelCard {
+            tier: item.tier;
+            title: item.title;
+            status: item.status;
+            path: item.path;
+            installed: item.installed;
+            active: item.active;
+            busy: item.busy;
+            confirm-delete: item.confirm-delete;
+            overridden: root.translate-models-overridden;
+            activatable: false;
+            download(pair) => { root.download-translate-model(pair); }
+            remove(pair) => { root.remove-translate-model(pair); }
+        }
+
+        Text {
+            text: root.models-overridden && root.translate-models-overridden
+                ? "已设置 SNAPFLOW_MODEL_DIR 与 SNAPFLOW_TRANSLATE_MODEL_DIR：对应模型只加载指定目录，下载、删除与切换暂不可用。"
+                : (root.models-overridden
+                    ? "已设置 SNAPFLOW_MODEL_DIR：OCR 模型只加载该目录，下载、删除与切换暂不可用。"
+                    : (root.translate-models-overridden
+                        ? "已设置 SNAPFLOW_TRANSLATE_MODEL_DIR：翻译模型只加载该目录，下载与删除暂不可用。"
+                        : "下载会从 HuggingFace 获取官方模型并校验文件哈希；英中互译需要 en-zh 与 zh-en 两个翻译模型，原文已是目标语言时会自动译为另一种。"));
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 11px;
+            font-weight: 400;
+            wrap: word-wrap;
+        }
+    }
+}

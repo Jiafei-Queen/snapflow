@@ -1,0 +1,84 @@
+import { Theme } from "../theme.slint";
+import { ActionButton } from "../components/action-button.slint";
+
+export component DiagnosticsPage inherits Rectangle {
+    in property <string> diagnostics-text: "";
+
+    callback refresh-checks();
+    callback copy-diagnostics();
+    callback open-model-folder();
+    callback open-config-folder();
+    callback replay-onboarding();
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        x: 28px;
+        y: 22px;
+        width: parent.width - 56px;
+        height: parent.height - 44px - 68px;
+        spacing: 12px;
+        alignment: start;
+
+        Text {
+            text: "诊断";
+            color: Theme.text;
+            font-family: Theme.font-ui;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        Rectangle {
+            height: parent.height - 24px - 32px - 24px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            Text {
+                x: 16px;
+                y: 12px;
+                width: parent.width - 32px;
+                height: parent.height - 24px;
+                text: root.diagnostics-text;
+                color: Theme.text;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 400;
+                wrap: word-wrap;
+                overflow: clip;
+            }
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            alignment: start;
+
+            ActionButton {
+                label: "重新检查";
+                clicked => { root.refresh-checks(); }
+            }
+
+            ActionButton {
+                label: "复制诊断信息";
+                primary: true;
+                clicked => { root.copy-diagnostics(); }
+            }
+
+            ActionButton {
+                label: "模型文件夹";
+                clicked => { root.open-model-folder(); }
+            }
+
+            ActionButton {
+                label: "配置文件夹";
+                clicked => { root.open-config-folder(); }
+            }
+
+            ActionButton {
+                label: "重新运行引导";
+                clicked => { root.replay-onboarding(); }
+            }
+        }
+    }
+}

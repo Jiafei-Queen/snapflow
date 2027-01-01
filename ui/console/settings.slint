@@ -1,0 +1,361 @@
+import { Theme } from "../theme.slint";
+import { ActionButton } from "../components/action-button.slint";
+import { ToggleRow } from "components.slint";
+
+export component SettingsPage inherits Rectangle {
+    in property <bool> open-console-on-launch: true;
+    in property <bool> launch-at-login: false;
+    in property <bool> autostart-managed: true;
+    in property <string> autostart-snippet-summary: "";
+    in property <string> autostart-snippet: "";
+    in property <string> hotkey-clipboard-text: "";
+    in property <string> hotkey-translate-text: "";
+    in property <int> hotkey-capturing: 0;
+    in property <string> hotkey-message: "";
+    in property <bool> has-hotkey-message: false;
+    in property <bool> hotkey-capture-supported: true;
+    in property <bool> hotkey-configure-supported: false;
+    in property <bool> hotkey-external-mode: false;
+    in property <string> hotkey-external-summary: "";
+    in property <string> hotkey-external-snippet: "";
+
+    callback toggle-open-console();
+    callback toggle-launch-at-login();
+    callback copy-autostart-snippet();
+    callback edit-hotkey(action: int);
+    callback cancel-hotkey-edit();
+    callback reset-hotkeys();
+    callback configure-hotkeys();
+    callback copy-hotkey-snippet();
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        x: 28px;
+        y: 22px;
+        width: parent.width - 56px;
+        height: parent.height - 44px;
+        spacing: 12px;
+        alignment: start;
+
+        Text {
+            text: "设置";
+            color: Theme.text;
+            font-family: Theme.font-ui;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        Text {
+            text: "通用";
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        Rectangle {
+            height: root.autostart-managed ? 118px : 154px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                spacing: 0px;
+
+                ToggleRow {
+                    title: "启动时打开控制台";
+                    description: "关闭后启动只驻留菜单栏图标，仍可随时打开控制台";
+                    checked: root.open-console-on-launch;
+                    toggled => { root.toggle-open-console(); }
+                }
+
+                Rectangle {
+                    x: 16px;
+                    width: parent.width - 32px;
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                if root.autostart-managed : ToggleRow {
+                    title: "登录时启动";
+                    description: "登录后在后台运行，只显示菜单栏图标";
+                    checked: root.launch-at-login;
+                    toggled => { root.toggle-launch-at-login(); }
+                }
+
+                if !root.autostart-managed : Rectangle {
+                    height: 94px;
+                    background: Theme.clear;
+
+                    HorizontalLayout {
+                        x: 16px;
+                        y: 10px;
+                        width: parent.width - 32px;
+                        height: parent.height - 20px;
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+
+                            Text {
+                                text: "登录时启动（由合成器配置管理）";
+                                color: Theme.text;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: root.autostart-snippet-summary;
+                                color: Theme.primary;
+                                font-family: Theme.font-ui;
+                                font-size: 11px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: root.autostart-snippet;
+                                color: Theme.text;
+                                font-family: Theme.font-readout;
+                                font-size: 11px;
+                                wrap: no-wrap;
+                                overflow: elide;
+                            }
+                        }
+
+                        ActionButton {
+                            label: "复制自启命令";
+                            clicked => { root.copy-autostart-snippet(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: "热键";
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        if !root.hotkey-external-mode : Rectangle {
+            height: 190px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: root.hotkey-capturing != 0 ? Theme.primary : Theme.accent;
+
+            VerticalLayout {
+                x: 16px;
+                y: 12px;
+                width: parent.width - 32px;
+                height: parent.height - 24px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 38px;
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        Text {
+                            text: "OCR 到剪贴板";
+                            color: Theme.text;
+                            font-family: Theme.font-ui;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: "框选后识别文字并写入剪贴板";
+                            color: Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 400;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 28px;
+                        min-width: max(88px, chord-setting-clipboard.preferred-width + 18px);
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: root.hotkey-capturing == 1 ? Theme.primary : Theme.accent;
+
+                        chord-setting-clipboard := Text {
+                            text: root.hotkey-capturing == 1 ? "按下新键…" : root.hotkey-clipboard-text;
+                            color: Theme.text;
+                            font-family: root.hotkey-capturing == 1 ? Theme.font-ui : Theme.font-readout;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.hotkey-capture-supported : ActionButton {
+                        label: root.hotkey-capturing == 1 ? "取消" : "修改";
+                        clicked => {
+                            if (root.hotkey-capturing == 1) {
+                                root.cancel-hotkey-edit();
+                            } else {
+                                root.edit-hotkey(1);
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                HorizontalLayout {
+                    height: 38px;
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        Text {
+                            text: "OCR 到翻译窗口";
+                            color: Theme.text;
+                            font-family: Theme.font-ui;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: "框选后在翻译窗口中查看原文和译文";
+                            color: Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 12px;
+                            font-weight: 400;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 28px;
+                        min-width: max(88px, chord-setting-translate.preferred-width + 18px);
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: root.hotkey-capturing == 2 ? Theme.primary : Theme.accent;
+
+                        chord-setting-translate := Text {
+                            text: root.hotkey-capturing == 2 ? "按下新键…" : root.hotkey-translate-text;
+                            color: Theme.text;
+                            font-family: root.hotkey-capturing == 2 ? Theme.font-ui : Theme.font-readout;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.hotkey-capture-supported : ActionButton {
+                        label: root.hotkey-capturing == 2 ? "取消" : "修改";
+                        clicked => {
+                            if (root.hotkey-capturing == 2) {
+                                root.cancel-hotkey-edit();
+                            } else {
+                                root.edit-hotkey(2);
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.has-hotkey-message
+                        ? root.hotkey-message
+                        : (root.hotkey-capture-supported
+                            ? "点击修改后按下新的快捷键，按 Esc 取消。仅支持字母、数字与功能键。"
+                            : "快捷键由系统桌面门户管理，上方显示系统当前生效的键位。");
+                    color: root.has-hotkey-message ? Theme.danger : Theme.primary;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.hotkey-external-mode : Rectangle {
+            height: 190px;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            VerticalLayout {
+                x: 16px;
+                y: 12px;
+                width: parent.width - 32px;
+                height: parent.height - 24px;
+                spacing: 8px;
+
+                Text {
+                    text: root.hotkey-external-summary;
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: Theme.line;
+
+                    Text {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: parent.height - 16px;
+                        text: root.hotkey-external-snippet;
+                        color: Theme.text;
+                        font-family: Theme.font-readout;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        overflow: clip;
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            alignment: end;
+
+            if root.hotkey-external-mode : ActionButton {
+                label: "复制配置片段";
+                primary: true;
+                clicked => { root.copy-hotkey-snippet(); }
+            }
+
+            if !root.hotkey-external-mode && root.hotkey-configure-supported : ActionButton {
+                label: "在系统设置中配置";
+                primary: true;
+                clicked => { root.configure-hotkeys(); }
+            }
+
+            if root.hotkey-capture-supported : ActionButton {
+                label: "恢复默认键位";
+                clicked => { root.reset-hotkeys(); }
+            }
+        }
+    }
+}

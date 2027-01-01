@@ -1,0 +1,146 @@
+import { Theme } from "../theme.slint";
+import { ActionButton } from "../components/action-button.slint";
+import { ProgressStep } from "components.slint";
+
+export component OnboardingView inherits Rectangle {
+    in property <int> step: 1;
+    in property <string> title: "";
+    in property <string> body: "";
+    in property <string> primary-label: "";
+    in property <bool> primary-enabled: true;
+    in property <string> secondary-label: "";
+    in property <bool> has-secondary: false;
+
+    callback skip();
+    callback back();
+    callback back-to(step: int);
+    callback primary();
+    callback secondary();
+
+    background: Theme.bg;
+
+    Rectangle {
+        x: 36px;
+        y: 30px;
+        width: parent.width - 72px;
+        height: 32px;
+
+        Text {
+            x: 0;
+            y: 0;
+            height: 32px;
+            text: "第 " + root.step + " 步 / 共 6 步";
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        skip-touch := TouchArea {
+            x: parent.width - 72px;
+            y: 0;
+            width: 72px;
+            height: 32px;
+            mouse-cursor: pointer;
+
+            Text {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: "跳过引导";
+                color: skip-touch.has-hover ? Theme.text : Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 400;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+
+            clicked => { root.skip(); }
+        }
+    }
+
+    // 进度方块
+    HorizontalLayout {
+        x: 36px;
+        y: 72px;
+        width: parent.width - 72px;
+        height: 6px;
+        spacing: 6px;
+
+        for idx in 6 : ProgressStep {
+            completed: idx < root.step;
+            clickable: idx + 1 < root.step;
+            clicked => {
+                root.back-to(idx + 1);
+            }
+        }
+    }
+
+    VerticalLayout {
+        x: 36px;
+        y: 108px;
+        width: parent.width - 72px;
+        height: parent.height - 108px - 120px;
+        spacing: 16px;
+
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-family: Theme.font-ui;
+            font-size: 22px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+
+        Text {
+            text: root.body;
+            color: Theme.text;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            font-weight: 400;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.clear;
+        }
+    }
+
+    if root.step > 1 : HorizontalLayout {
+        x: 36px;
+        y: parent.height - 104px;
+        width: 160px;
+        height: 32px;
+        alignment: start;
+
+        ActionButton {
+            label: "上一步";
+            clicked => { root.back(); }
+        }
+    }
+
+    HorizontalLayout {
+        x: 36px;
+        y: parent.height - 104px;
+        width: parent.width - 72px;
+        height: 32px;
+        alignment: end;
+        spacing: 8px;
+
+        if root.has-secondary : ActionButton {
+            label: root.secondary-label;
+            clicked => { root.secondary(); }
+        }
+
+        ActionButton {
+            label: root.primary-label;
+            primary: true;
+            enabled: root.primary-enabled;
+            clicked => { root.primary(); }
+        }
+    }
+}
