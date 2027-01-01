@@ -152,10 +152,6 @@ fn available_model_ids(separator: &str) -> String {
         .join(separator)
 }
 
-pub(super) fn model_ids(separator: &str) -> String {
-    available_model_ids(separator)
-}
-
 pub(super) fn cmd_models(
     args: impl Iterator<Item = String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
