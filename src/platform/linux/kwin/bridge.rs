@@ -6,6 +6,7 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,7 @@ use zbus::blocking::{Connection, Proxy};
 
 use crate::platform::linux::diag;
 use crate::platform::linux::kwin::KWinError;
+use crate::platform::linux::kwin::screenshot::{self, ScreenShot2Metadata};
 use crate::platform::linux::kwin::script::{
     CALLBACK_PATH, build_script, parse_callback_payload, plugin_name,
 };
@@ -60,6 +62,11 @@ trait KWinBus: Send {
 
     /// 等待下一条回调；超时返回 `None`。调用方必须按 tag 过滤迟到消息。
     fn receive_callback(&mut self, timeout: Duration) -> Option<CallbackMessage>;
+
+    /// 桥线程自身的会话总线连接；仅真实会话总线实现提供。
+    fn connection(&self) -> Option<&Connection> {
+        None
+    }
 }
 
 struct SessionBus {
@@ -137,6 +144,10 @@ impl KWinBus for SessionBus {
     fn receive_callback(&mut self, timeout: Duration) -> Option<CallbackMessage> {
         self.callbacks.recv_timeout(timeout).ok()
     }
+
+    fn connection(&self) -> Option<&Connection> {
+        Some(&self.connection)
+    }
 }
 
 fn classify_bus_error(error: zbus::Error, context: &str) -> KWinError {
@@ -176,6 +187,11 @@ enum BridgeCommand {
         body: String,
         timeout: Duration,
         reply: mpsc::Sender<Result<Value, KWinError>>,
+    },
+    CaptureScreen {
+        output_name: String,
+        pipe_fd: OwnedFd,
+        reply: mpsc::Sender<Result<ScreenShot2Metadata, KWinError>>,
     },
 }
 
@@ -278,6 +294,32 @@ impl KWinBridge {
     pub fn query(&self, body: impl Into<String>) -> Result<Value, KWinError> {
         self.run_script(body, DEFAULT_SCRIPT_TIMEOUT)
     }
+
+    /// 通过桥线程的会话总线连接调用 `org.kde.KWin.ScreenShot2.CaptureScreen`。
+    ///
+    /// `pipe_fd` 是管道写端；调用方必须先启动读取线程，避免管道写满阻塞 KWin。
+    pub fn capture_screen(
+        &self,
+        output_name: impl Into<String>,
+        pipe_fd: OwnedFd,
+        timeout: Duration,
+    ) -> Result<ScreenShot2Metadata, KWinError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let command = BridgeCommand::CaptureScreen {
+            output_name: output_name.into(),
+            pipe_fd,
+            reply: reply_tx,
+        };
+        self.inner
+            .commands
+            .lock()
+            .map_err(|_| KWinError::failed("KWin bridge command channel poisoned"))?
+            .send(command)
+            .map_err(|_| KWinError::unavailable("KWin bridge worker stopped"))?;
+        reply_rx
+            .recv_timeout(timeout + Duration::from_secs(2))
+            .map_err(|_| KWinError::timeout("KWin ScreenShot2 request timed out"))?
+    }
 }
 
 struct ScriptDir {
@@ -354,6 +396,21 @@ impl<B: KWinBus> BridgeWorker<B> {
                     reply,
                 } => {
                     let outcome = self.execute(&body, timeout);
+                    let _ = reply.send(outcome);
+                }
+                BridgeCommand::CaptureScreen {
+                    output_name,
+                    pipe_fd,
+                    reply,
+                } => {
+                    let outcome = match self.bus.connection() {
+                        Some(connection) => {
+                            screenshot::call_capture_screen(connection, &output_name, pipe_fd)
+                        }
+                        None => Err(KWinError::unavailable(
+                            "KWin bridge has no session bus connection",
+                        )),
+                    };
                     let _ = reply.send(outcome);
                 }
             }
