@@ -1,0 +1,91 @@
+# Windows 安装包与分发
+
+SnapFlow 在 Windows 上提供三类构建产物，统一由 `mach.bat`（或非 Windows 主机的 `./mach`）管理：
+
+- **桌面安装包（推荐普通用户）**：`mach.bat package windows` 生成 Inno Setup 安装向导 `dist\SnapFlow-<版本>-windows-<架构>-setup.exe`。使用无控制台启动器 `snapflow-gui.exe` 避免 ConPTY 闪窗，并将 `onnxruntime.dll` 与 VC++ 运行时直接随安装目录分发，不再向 `%LOCALAPPDATA%` 释放 DLL。
+- **完整单二进制（便携版）**：`mach.bat build --release`（默认 `portable` 档位）生成单个 `snapflow.exe`，将 64 位 Windows ORT 与 VC++ 运行时内嵌在二进制中，首次运行按 SHA-256 释放到 `%LOCALAPPDATA%\SnapFlow\runtime\<sha256>\`。
+- **精简 CLI 二进制**：`mach.bat package cli` 生成无头 CLI 压缩包 `dist\snapflow-cli-<版本>-windows-<架构>.zip`，剥离 Slint 与桌面依赖，保留 `ocr`、`models` 与本地翻译核心。
+
+## 打包前置条件
+
+在 Windows 主机上构建桌面安装包需要：
+
+1. Rust 工具链与 Windows SDK（MSVC）或 LLVM-MinGW（用于编译二进制与 `.rc` 资源）。
+2. 已拉取目标架构的官方 ONNX Runtime 与 VC++ 运行时 DLL：
+   ```cmd
+   mach.bat fetch ort --arch x86_64
+   ```
+   （ARM64 请改为 `--arch aarch64`。）
+3. [Inno Setup 6](https://jrsoftware.org/isinfo.php)（`ISCC.exe` 在 `PATH` 中，或位于默认安装目录 `C:\Program Files (x86)\Inno Setup 6\` / `%LOCALAPPDATA%\Programs\Inno Setup 6\`）。
+
+执行 `mach.bat doctor` 可一次检查 Rust、Windows ORT 与 `iscc` 状态。
+
+## 用法
+
+```cmd
+:: 构建 desktop 档位 snapflow.exe + snapflow-gui.exe 并生成安装包
+mach.bat package windows
+
+:: 指定架构或 Rust target triple
+mach.bat package windows --arch x86_64 --target x86_64-pc-windows-msvc
+
+:: 复用已有的 target\release\{snapflow,snapflow-gui}.exe
+mach.bat package windows --no-build
+
+:: 仅组装暂存目录，不调用 Inno Setup（可在任意系统检查打包布局）
+mach.bat package windows --arch x86_64 --stage-only --no-build
+
+:: 指定输出目录或 ISCC.exe 路径
+mach.bat package windows --out C:\temp\snapflow-dist --iscc "C:\Tools\Inno Setup 6\ISCC.exe"
+```
+
+## 安装目录结构
+
+安装向导采用双模式权限（`PrivilegesRequired=lowest` + `PrivilegesRequiredOverridesAllowed=dialog`）：
+
+- **仅为当前用户安装（无需 UAC）**：默认安装到 `%LOCALAPPDATA%\Programs\SnapFlow\`
+- **为所有用户安装（触发 UAC）**：默认安装到 `C:\Program Files\SnapFlow\`
+
+安装后的目录布局（以 `x86_64` 为例；`aarch64` 不含 `vcruntime140_1.dll`）：
+
+```text
+<安装目录>\
+  snapflow.exe                # desktop 档位主程序（未内嵌 ORT，保留 console 子系统供 CLI 使用）
+  snapflow-gui.exe            # windows 子系统启动器（crates/win-launcher），无终端闪窗
+  onnxruntime.dll             # 官方 ONNX Runtime（由 snapflow.exe 优先从同目录加载）
+  vcruntime140.dll
+  vcruntime140_1.dll          # 仅 x86_64
+  msvcp140.dll
+  msvcp140_1.dll
+  README.md
+  licenses\
+    ONNX_RUNTIME_LICENSE
+    ThirdPartyNotices.txt
+    VC_RUNTIME_LICENSE.rtf
+```
+
+## GUI 启动器与登录自启
+
+- `snapflow.exe` 保留 Windows console 子系统，确保勾选“Add SnapFlow CLI to PATH”后，在 PowerShell / CMD / 自动脚本中运行 `snapflow ocr`、`snapflow models` 时能直接输出并正常返回退出码。
+- 开始菜单快捷方式、可选桌面快捷方式与安装结束后的启动选项均指向 `snapflow-gui.exe`。该启动器以 `windows` 子系统编译，不创建任何控制台，启动同目录的 `snapflow.exe` 时附加 `CREATE_NO_WINDOW` 并重定向标准流到空设备：
+  - 无参数启动（双击图标 / 开始菜单）：注入 `SNAPFLOW_DESKTOP_LAUNCH=1`，按 `[general] open_console_on_launch` 打开控制台或驻留托盘。
+  - 带参数启动（如 `snapflow-gui.exe desktop start`）：原样转发参数给 `snapflow.exe`。
+- 登录自启（`src/platform/autostart.rs`）在写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 时检测同目录是否存在 `snapflow-gui.exe`：安装版写入 `"<安装目录>\snapflow-gui.exe" desktop start`，便携单二进制仍写入 `"<exe 路径>" desktop start`。
+
+## 可执行文件资源与 Manifest
+
+在 Windows 主机编译时，`build.rs` 与 `crates/win-launcher/build.rs` 通过 `winresource` 为 `snapflow.exe` 和 `snapflow-gui.exe` 嵌入：
+
+- 应用图标：`assets/icons/app/windows/snapflow.ico`
+- 应用清单：`assets/windows/snapflow.exe.manifest`（声明 `PerMonitorV2` DPI 感知、`asInvoker` 权限级别、Windows 10/11 兼容 GUID 与 `longPathAware`）
+- 版本信息：来自 `Cargo.toml` 的版本号与产品/文件描述
+
+## 卸载与升级
+
+- 安装包使用固定 `AppId`，覆盖升级复用原安装记录。
+- 卸载时自动移除本安装包写入的用户/系统 `PATH` 条目，并清理指向当前安装目录的 `HKCU\...\Run\SnapFlow` 登录自启项（不会误删其他路径便携版的自启项）。
+- 卸载流程先尝试静默调用 `snapflow.exe desktop stop`，并启用 Inno Setup 的 `CloseApplications=yes` 借助 Restart Manager 处理占用中的文件。待 Windows 单实例命名管道接入后，`desktop stop` 将可优雅退出常驻进程。
+
+## 代码签名与 SmartScreen
+
+未签名的 `.exe` 安装包在首次下载运行时可能触发 Windows Defender SmartScreen 警告。正式发布时可在生成 `dist\SnapFlow-<版本>-windows-<架构>-setup.exe` 后（及打包前对 `snapflow.exe`、`snapflow-gui.exe`）使用 `signtool.exe` 或 Azure Trusted Signing 进行 Authenticode 签名与时间戳签章。

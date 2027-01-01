@@ -11,6 +11,29 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         link_clang_runtime();
     }
+
+    #[cfg(windows)]
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_windows_resources();
+    }
+}
+
+#[cfg(windows)]
+fn embed_windows_resources() {
+    let icon = "assets/icons/app/windows/snapflow.ico";
+    let manifest = "assets/windows/snapflow.exe.manifest";
+    println!("cargo:rerun-if-changed={icon}");
+    println!("cargo:rerun-if-changed={manifest}");
+
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon(icon)
+        .set_manifest_file(manifest)
+        .set("ProductName", "SnapFlow")
+        .set("FileDescription", "SnapFlow")
+        .set("OriginalFilename", "snapflow.exe")
+        .set("InternalName", "snapflow");
+    res.compile_for("snapflow")
+        .expect("failed to compile Windows resources for snapflow");
 }
 
 /// 查找当前 clang 的 compiler-rt 并作为链接参数传给最终二进制。

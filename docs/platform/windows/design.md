@@ -1,6 +1,6 @@
 # Windows 适配设计
 
-本文描述 Windows 平台的核心闭环：全局热键触发 → 采集光标所在显示器 → 冻结帧覆盖窗口框选 → OCR → 剪贴板 / 翻译窗口，以及系统托盘与登录自启入口。单实例命名管道、热键录制与安装包属于后续阶段，尚未接入。
+本文描述 Windows 平台的核心闭环：全局热键触发 → 采集光标所在显示器 → 冻结帧覆盖窗口框选 → OCR → 剪贴板 / 翻译窗口，以及系统托盘与登录自启入口。桌面安装包、GUI 无控制台启动器与 exe 资源已接入（详见 [Windows 安装包与分发](../../distribution/windows.md)）；单实例命名管道与热键录制属于后续阶段，尚未接入。
 
 ## 支持范围
 
@@ -42,7 +42,7 @@
 - `platform::window::prepare_app` 在创建任何窗口之前调用；
 - `WindowsCapture::new` 在采集线程首次使用后端时调用。
 
-后续打包应同时在 exe manifest 中声明 `PerMonitorV2`，作为进程启动阶段的权威来源。
+`build.rs` 与 `crates/win-launcher/build.rs` 在 Windows 构建时通过 `winresource` 嵌入 `assets/windows/snapflow.exe.manifest`，在进程启动阶段权威声明 `PerMonitorV2` DPI 感知、`asInvoker` 与长路径支持。
 
 ## 窗口与坐标
 
@@ -95,7 +95,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 
 ## 登录时启动
 
-`src/platform/autostart.rs` 在 Windows 上写入当前用户的注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `SnapFlow`，数据为 `"<当前 exe 路径>" desktop start`（路径始终加引号并包含结尾 NUL，支持空格与中文路径），无需管理员权限。
+`src/platform/autostart.rs` 在 Windows 上写入当前用户的注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `SnapFlow`。若当前可执行文件同目录存在 `snapflow-gui.exe`（桌面安装版），数据为 `"<安装目录>\snapflow-gui.exe" desktop start` 以彻底避免控制台闪窗；否则（便携单二进制）为 `"<当前 exe 路径>" desktop start`。路径始终加引号并包含结尾 NUL，支持空格与中文路径，无需管理员权限。
 
 - `set_enabled(true)`：创建/打开 Run 项并写入 `REG_SZ` 值。
 - `set_enabled(false)`：打开 Run 项并删除该值；项或值不存在视为成功。
@@ -105,7 +105,10 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 
 ## 控制台子系统与终端窗口
 
-`snapflow.exe` 保持 Windows console 子系统，保证 `ocr`、`models`、`desktop` 等 CLI 子命令可在终端直接输出并由脚本等待。GUI / 常驻入口（`desktop start/console/background`、`capture`）启动时调用 `platform::window::detach_owned_console()`：
+`snapflow.exe` 保持 Windows console 子系统，保证 `ocr`、`models`、`desktop` 等 CLI 子命令可在终端直接输出并由脚本等待。
+
+- **桌面安装包**：开始菜单、桌面快捷方式与登录自启均指向 `windows` 子系统的 `snapflow-gui.exe`（`crates/win-launcher`），由其以 `CREATE_NO_WINDOW` 启动同目录的 `snapflow.exe`，全程不创建控制台窗口。
+- **便携单二进制**：GUI / 常驻入口（`desktop start/console/background`、`capture`）启动时调用 `platform::window::detach_owned_console()`：
 
 - 用 `GetConsoleProcessList` 判断当前进程是否是该控制台的唯一附加进程。登录自启或资源管理器直接启动时，系统会为 console 子系统程序新建控制台且只有本进程，此时先把 stdout / stderr 重定向到 `NUL`（避免 `FreeConsole` 后 `println!` / `eprintln!` 写失败触发 panic），再调用 `FreeConsole` 关闭控制台窗口或 Windows Terminal 标签页；失败时兜底用 `ShowWindow(GetConsoleWindow(), SW_HIDE)` 隐藏窗口。
 - 从已有终端启动时（shell、`cargo` 等进程也附着在同一控制台），不做任何处理，保留终端输出与交互。
@@ -142,6 +145,6 @@ Windows 真机（按验收项逐条确认）：
 
 - 单实例命名管道（`platform/instance.rs`）：让 CLI 命令转发给常驻实例。
 - 热键录制（低级键盘钩子或界面录制）。
-- exe manifest（PerMonitorV2、图标、版本信息）与便携 zip 打包；`onnxruntime.dll` 与 VC++ 运行时依赖已内嵌在 exe 中，无需随包额外携带。
+- Windows 真机验证 Inno Setup 安装包、Authenticode 代码签名与 CI 自动构建。
 - CPU / DirectML 执行提供者评估与延迟基线。
 - 仅在真实需求出现时评估 WGC / DXGI 采集后端，替换 HDR、独占全屏等受限场景。

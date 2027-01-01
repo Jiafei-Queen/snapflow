@@ -5,11 +5,24 @@
 use std::io;
 #[cfg(unix)]
 use std::io::Write;
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_GUI_LAUNCHER: &str = "snapflow-gui.exe";
+
+/// Windows 安装版将 `snapflow-gui.exe` 与 `snapflow.exe` 放在同一目录。
+/// 登录自启优先指向前者，避免启动时闪现临时控制台窗口；便携单二进制无此文件，保持原路径。
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_autostart_exe(exe: &Path) -> PathBuf {
+    if let Some(candidate) = exe.parent().map(|dir| dir.join(WINDOWS_GUI_LAUNCHER))
+        && candidate.is_file()
+    {
+        return candidate;
+    }
+    exe.to_path_buf()
+}
 
 #[cfg(unix)]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -514,7 +527,7 @@ mod platform {
         if !enabled {
             return disable();
         }
-        let exe = std::env::current_exe()?;
+        let exe = super::resolve_windows_autostart_exe(&std::env::current_exe()?);
         let command = command_line(&exe);
         let subkey = wide(RUN_SUBKEY);
         let value_name = wide(VALUE_NAME);
@@ -699,6 +712,43 @@ mod macos_tests {
     #[test]
     fn plist_escapes_xml_special_characters() {
         assert_eq!(super::platform::escape_plist("a&b<c>"), "a&amp;b&lt;c&gt;");
+    }
+}
+
+#[cfg(test)]
+mod windows_autostart_resolution_tests {
+    use super::resolve_windows_autostart_exe;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("snapflow-autostart-{name}-{nonce}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn keeps_original_exe_for_portable_layout_without_gui_wrapper() {
+        let dir = temp_dir("win-portable");
+        let exe = dir.join("snapflow.exe");
+        fs::write(&exe, b"").unwrap();
+        assert_eq!(resolve_windows_autostart_exe(&exe), exe);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prefers_sibling_gui_wrapper_for_installed_layout() {
+        let dir = temp_dir("win-installed");
+        let exe = dir.join("snapflow.exe");
+        let gui = dir.join("snapflow-gui.exe");
+        fs::write(&exe, b"").unwrap();
+        fs::write(&gui, b"").unwrap();
+        assert_eq!(resolve_windows_autostart_exe(&exe), gui);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
 

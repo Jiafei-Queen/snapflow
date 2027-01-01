@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from snapbuild.commands.fetch import ORT_ARCHES, check_ort_arch
+from snapbuild.commands.package import find_iscc
 from snapbuild.common import host_arch, host_os, read_cargo_version
 
 
@@ -99,12 +100,14 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     elif os_name == "windows":
         tools.extend(
             [
-                ("iscc", "Inno Setup compiler for future Windows installer"),
+                ("iscc", "Inno Setup 6 compiler for `./mach package windows`"),
             ]
         )
 
     for name, purpose in tools:
-        if "/" in name:
+        if name == "iscc":
+            found = find_iscc()
+        elif "/" in name:
             found = next((shutil.which(item) for item in name.split("/") if shutil.which(item)), None)
         else:
             found = shutil.which(name)

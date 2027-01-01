@@ -1,4 +1,4 @@
-"""`mach package` subcommands: macOS .app bundle, Debian .deb package, and slim CLI archive."""
+"""`mach package` subcommands: macOS .app, Debian .deb, Windows installer, and slim CLI archive."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import zipfile
 from pathlib import Path
 
 from snapbuild.commands.build import ensure_windows_ort, resolve_cargo_feature_args
+from snapbuild.commands.fetch import ORT_ARCHES, check_ort_arch, ort_dir_for_arch
 from snapbuild.common import (
     REPO_ROOT,
     MachError,
@@ -20,11 +21,18 @@ from snapbuild.common import (
     read_cargo_version,
     require_tool,
     run,
+    windows_ort_arch_for_target,
 )
 
 APP_NAME = "SnapFlow"
 BIN_NAME = "snapflow"
+WIN_LAUNCHER_BIN = "snapflow-gui"
 PACKAGE_NAME = "snapflow"
+WINDOWS_ORT_LICENSE_FILES = (
+    ("LICENSE", "ONNX_RUNTIME_LICENSE"),
+    ("ThirdPartyNotices.txt", "ThirdPartyNotices.txt"),
+    ("VC_RUNTIME_LICENSE.rtf", "VC_RUNTIME_LICENSE.rtf"),
+)
 BUNDLE_ID = "org.jiafeiown.snapflow"
 MIN_MACOS = "14.0"
 SUMMARY = "Screenshot OCR and translation tool"
@@ -97,6 +105,45 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         help="Maintainer field override (defaults to SNAPFLOW_DEB_MAINTAINER)",
     )
     deb_parser.set_defaults(handler=cmd_package_deb)
+
+    windows_parser = pkg_sub.add_parser(
+        "windows",
+        help="Build the Windows Inno Setup desktop installer (or stage files with --stage-only)",
+    )
+    windows_parser.add_argument(
+        "--arch",
+        choices=sorted(ORT_ARCHES),
+        default=None,
+        help="Target Windows architecture (defaults to target triple or Windows host arch)",
+    )
+    windows_parser.add_argument(
+        "--target",
+        default=None,
+        help="Cargo target triple (e.g. x86_64-pc-windows-msvc)",
+    )
+    windows_parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="Reuse existing release binaries without running cargo build",
+    )
+    windows_parser.add_argument(
+        "--stage-only",
+        action="store_true",
+        help="Assemble the installer staging directory without running Inno Setup (iscc)",
+    )
+    windows_parser.add_argument(
+        "--out",
+        type=Path,
+        default=REPO_ROOT / "dist",
+        help="Output directory for the installer or staging directory (default: dist/)",
+    )
+    windows_parser.add_argument(
+        "--iscc",
+        type=Path,
+        default=None,
+        help="Path to Inno Setup compiler ISCC.exe (defaults to PATH and standard install paths)",
+    )
+    windows_parser.set_defaults(handler=cmd_package_windows)
 
     cli_parser = pkg_sub.add_parser(
         "cli",
@@ -434,6 +481,210 @@ def _target_os_and_arch(target: str | None) -> tuple[str, str]:
     else:
         os_name = "unknown"
     return os_name, arch
+
+
+def resolve_windows_arch(arch: str | None, target: str | None) -> str:
+    """Resolve and validate the 64-bit Windows architecture for installer packaging."""
+    if target:
+        target_arch = windows_ort_arch_for_target(target)
+        if target_arch is None:
+            raise MachError(
+                f"unsupported Windows target triple for installer packaging: {target}"
+            )
+        if arch is not None and arch != target_arch:
+            raise MachError(
+                f"--arch {arch} conflicts with --target {target} ({target_arch})"
+            )
+        return target_arch
+    if arch is not None:
+        return arch
+    if host_os() == "windows" and host_arch() in ORT_ARCHES:
+        return host_arch()
+    raise MachError(
+        "cannot infer Windows architecture on this host; pass --arch x86_64|aarch64 or --target <triple>"
+    )
+
+
+def find_iscc(explicit: Path | None = None) -> str | None:
+    """Locate Inno Setup's command-line compiler (`iscc` / `ISCC.exe`)."""
+    if explicit is not None:
+        return str(explicit) if explicit.is_file() else None
+    found = shutil.which("iscc") or shutil.which("ISCC.exe")
+    if found:
+        return found
+    candidates: list[Path] = []
+    for env_var in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env_var)
+        if base:
+            candidates.append(Path(base) / "Inno Setup 6" / "ISCC.exe")
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(
+            Path(local_app_data) / "Programs" / "Inno Setup 6" / "ISCC.exe"
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def stage_windows_package(
+    stage_dir: Path,
+    *,
+    arch: str,
+    snapflow_bin: Path,
+    launcher_bin: Path,
+    ort_dir: Path | None = None,
+    readme_path: Path | None = None,
+) -> list[Path]:
+    """Assemble the Windows installer payload directory with binaries, DLLs, and licenses."""
+    if not snapflow_bin.is_file():
+        raise MachError(
+            f"release binary not found: {snapflow_bin} (run without --no-build)"
+        )
+    if not launcher_bin.is_file():
+        raise MachError(
+            f"Windows GUI launcher binary not found: {launcher_bin} (run without --no-build)"
+        )
+
+    ort_root = ort_dir or ort_dir_for_arch(arch)
+    invalid = check_ort_arch(arch, ort_root)
+    if invalid:
+        raise MachError(
+            f"Windows {arch} ONNX Runtime files are missing or invalid "
+            f"({', '.join(invalid)}); run `./mach fetch ort --arch {arch}` first"
+        )
+
+    for src_name, _dst_name in WINDOWS_ORT_LICENSE_FILES:
+        src = ort_root / src_name
+        if not src.is_file():
+            raise MachError(f"required license file not found: {src}")
+
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    licenses_dir = stage_dir / "licenses"
+    licenses_dir.mkdir(parents=True, exist_ok=True)
+
+    staged: list[Path] = []
+
+    def copy_into(src: Path, rel_dest: str) -> None:
+        dest = stage_dir / rel_dest
+        shutil.copy2(src, dest)
+        staged.append(Path(rel_dest))
+
+    copy_into(snapflow_bin, f"{BIN_NAME}.exe")
+    copy_into(launcher_bin, f"{WIN_LAUNCHER_BIN}.exe")
+    copy_into(ort_root / "onnxruntime.dll", "onnxruntime.dll")
+    for dll_name in ORT_ARCHES[arch]["crt_files"]:
+        copy_into(ort_root / dll_name, dll_name)
+
+    readme = readme_path if readme_path is not None else (REPO_ROOT / "README.md")
+    if readme.is_file():
+        copy_into(readme, "README.md")
+
+    for src_name, dst_name in WINDOWS_ORT_LICENSE_FILES:
+        copy_into(ort_root / src_name, f"licenses/{dst_name}")
+
+    return staged
+
+
+def cmd_package_windows(args: argparse.Namespace) -> int:
+    arch = resolve_windows_arch(args.arch, args.target)
+    version = read_cargo_version()
+
+    iscc_path: str | None = None
+    if not args.stage_only:
+        if host_os() != "windows" and args.iscc is None:
+            raise MachError(
+                "Windows Inno Setup installers must be compiled on Windows "
+                "(pass --stage-only to assemble the staging directory on this host)"
+            )
+        iscc_path = find_iscc(args.iscc)
+        if not iscc_path:
+            raise MachError(
+                "Inno Setup compiler (`iscc`) not found; install Inno Setup 6 "
+                "or pass --iscc <path-to-ISCC.exe>"
+            )
+
+    invalid_ort = check_ort_arch(arch)
+    if invalid_ort:
+        raise MachError(
+            f"Windows {arch} ONNX Runtime files are missing or invalid "
+            f"({', '.join(invalid_ort)}); run `./mach fetch ort --arch {arch}` first"
+        )
+
+    if not args.no_build:
+        require_tool("cargo", "install Rust from https://rustup.rs")
+        main_cmd = [
+            "cargo",
+            "build",
+            "--release",
+            "--no-default-features",
+            "--features",
+            "desktop",
+        ]
+        launcher_cmd = ["cargo", "build", "--release", "-p", WIN_LAUNCHER_BIN]
+        if args.target:
+            main_cmd.extend(["--target", args.target])
+            launcher_cmd.extend(["--target", args.target])
+        run(main_cmd)
+        run(launcher_cmd)
+
+    release_dir = (
+        REPO_ROOT / "target" / args.target / "release"
+        if args.target
+        else REPO_ROOT / "target" / "release"
+    )
+    snapflow_bin = release_dir / f"{BIN_NAME}.exe"
+    launcher_bin = release_dir / f"{WIN_LAUNCHER_BIN}.exe"
+
+    out_dir = args.out.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.stage_only:
+        stage_dir = out_dir / f"snapflow-{version}-windows-{arch}-stage"
+        staged = stage_windows_package(
+            stage_dir,
+            arch=arch,
+            snapflow_bin=snapflow_bin,
+            launcher_bin=launcher_bin,
+        )
+        print(f"staged {stage_dir} ({len(staged)} files)")
+        return 0
+
+    iss_script = REPO_ROOT / "assets" / "windows" / "snapflow.iss"
+    setup_icon = REPO_ROOT / "assets" / "icons" / "app" / "windows" / "snapflow.ico"
+    for required in (iss_script, setup_icon):
+        if not required.is_file():
+            raise MachError(f"required packaging asset not found: {required}")
+
+    output_base = f"{APP_NAME}-{version}-windows-{arch}-setup"
+    with tempfile.TemporaryDirectory(prefix="snapflow-win-stage.") as temp_dir:
+        stage_dir = Path(temp_dir) / "stage"
+        stage_windows_package(
+            stage_dir,
+            arch=arch,
+            snapflow_bin=snapflow_bin,
+            launcher_bin=launcher_bin,
+        )
+        assert iscc_path is not None
+        run(
+            [
+                iscc_path,
+                f"/DAppVersion={version}",
+                f"/DAppArch={arch}",
+                f"/DStageDir={stage_dir}",
+                f"/DOutDir={out_dir}",
+                f"/DOutputBaseFilename={output_base}",
+                f"/DSetupIconFile={setup_icon}",
+                iss_script,
+            ]
+        )
+
+    installer_path = out_dir / f"{output_base}.exe"
+    print(f"built {installer_path} ({APP_NAME} {version} windows/{arch})")
+    return 0
 
 
 def cmd_package_cli(args: argparse.Namespace) -> int:

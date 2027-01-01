@@ -66,9 +66,12 @@ macOS 首次采集需要屏幕录制权限，可在控制台首次引导或首�
 
 # Linux Debian 包（生成 dist/snapflow_<版本>_<架构>.deb）
 ./mach package deb
+
+# Windows 桌面安装包（Inno Setup，生成 dist/SnapFlow-<版本>-windows-<架构>-setup.exe）
+mach.bat package windows
 ```
 
-macOS 正式签名与公证步骤见 [macOS 应用打包](docs/distribution/macos.md)；Linux `.deb` 打包与后续 RPM / Arch 规划见 [Linux 打包](docs/distribution/linux.md)。
+各平台打包细节见 [macOS 应用打包](docs/distribution/macos.md)、[Linux 打包](docs/distribution/linux.md)与 [Windows 安装包与分发](docs/distribution/windows.md)。
 
 ## 文档
 
@@ -86,6 +89,7 @@ macOS 正式签名与公证步骤见 [macOS 应用打包](docs/distribution/maco
 - [图标设计](docs/ui/icon.md)
 - [macOS 打包](docs/distribution/macos.md)
 - [Linux 打包](docs/distribution/linux.md)
+- [Windows 打包](docs/distribution/windows.md)
 - [Windows 适配设计](docs/platform/windows/design.md)
 
 ## 测试

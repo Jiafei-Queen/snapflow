@@ -4,13 +4,25 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from snapbuild.cli import parse_argv, split_passthrough
 from snapbuild.commands.build import resolve_cargo_feature_args
 from snapbuild.commands.dev import escape_desktop_exec
-from snapbuild.commands.fetch import check_ort_arch, parse_character_dict, parse_yaml_scalar
-from snapbuild.commands.package import _render_macos_plist, _target_os_and_arch
+from snapbuild.commands.fetch import (
+    ORT_ARCHES,
+    check_ort_arch,
+    ort_dir_for_arch,
+    parse_character_dict,
+    parse_yaml_scalar,
+)
+from snapbuild.commands.package import (
+    _render_macos_plist,
+    _target_os_and_arch,
+    resolve_windows_arch,
+    stage_windows_package,
+)
 from snapbuild.commands.test import _reject_feature_overrides
 from snapbuild.common import (
     REPO_ROOT,
@@ -43,6 +55,7 @@ class MachTests(unittest.TestCase):
             ["test", "rust", "--flavor", "desktop", "--", "--test", "runtime_smoke"],
             ["package", "macos", "--no-build"],
             ["package", "deb", "--no-build", "--version", "0.1.0"],
+            ["package", "windows", "--arch", "x86_64", "--stage-only", "--no-build"],
             ["package", "cli", "--no-build"],
             ["fetch", "ort", "--arch", "x86_64"],
             ["fetch", "models", "--tier", "tiny"],
@@ -206,6 +219,79 @@ class MachTests(unittest.TestCase):
         self.assertEqual(
             _target_os_and_arch("x86_64-unknown-linux-gnu"), ("linux", "x86_64")
         )
+
+    def test_win_launcher_version_matches_root_package(self) -> None:
+        root_ver = read_cargo_version(REPO_ROOT / "Cargo.toml")
+        launcher_ver = read_cargo_version(
+            REPO_ROOT / "crates" / "win-launcher" / "Cargo.toml"
+        )
+        self.assertEqual(launcher_ver, root_ver)
+
+    def test_resolve_windows_arch_validates_target_and_arch(self) -> None:
+        self.assertEqual(resolve_windows_arch("x86_64", None), "x86_64")
+        self.assertEqual(resolve_windows_arch("aarch64", None), "aarch64")
+        self.assertEqual(
+            resolve_windows_arch(None, "x86_64-pc-windows-msvc"), "x86_64"
+        )
+        self.assertEqual(
+            resolve_windows_arch("aarch64", "aarch64-pc-windows-msvc"), "aarch64"
+        )
+        with self.assertRaises(MachError):
+            resolve_windows_arch("x86_64", "aarch64-pc-windows-msvc")
+        with self.assertRaises(MachError):
+            resolve_windows_arch(None, "x86_64-unknown-linux-gnu")
+
+    def test_windows_manifest_and_iss_assets(self) -> None:
+        manifest_path = REPO_ROOT / "assets" / "windows" / "snapflow.exe.manifest"
+        self.assertTrue(manifest_path.is_file())
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+        ET.fromstring(manifest_text)
+        self.assertIn("PerMonitorV2", manifest_text)
+        self.assertIn("asInvoker", manifest_text)
+
+        iss_path = REPO_ROOT / "assets" / "windows" / "snapflow.iss"
+        self.assertTrue(iss_path.is_file())
+        iss_text = iss_path.read_text(encoding="utf-8")
+        for token in (
+            "AppVersion",
+            "AppArch",
+            "StageDir",
+            "snapflow-gui.exe",
+            "snapflow.exe",
+            "PrivilegesRequired=lowest",
+            "PrivilegesRequiredOverridesAllowed=dialog",
+        ):
+            self.assertIn(token, iss_text)
+
+    def test_stage_windows_package_layout(self) -> None:
+        if check_ort_arch("x86_64"):
+            self.skipTest("local assets/ort/windows-x86_64 DLLs not fetched")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_main = root / "snapflow.exe"
+            fake_gui = root / "snapflow-gui.exe"
+            fake_main.write_bytes(b"main")
+            fake_gui.write_bytes(b"gui")
+            stage_dir = root / "stage"
+
+            staged = stage_windows_package(
+                stage_dir,
+                arch="x86_64",
+                snapflow_bin=fake_main,
+                launcher_bin=fake_gui,
+                ort_dir=ort_dir_for_arch("x86_64"),
+            )
+            rel_names = {path.as_posix() for path in staged}
+            self.assertIn("snapflow.exe", rel_names)
+            self.assertIn("snapflow-gui.exe", rel_names)
+            self.assertIn("onnxruntime.dll", rel_names)
+            for crt_dll in ORT_ARCHES["x86_64"]["crt_files"]:
+                self.assertIn(crt_dll, rel_names)
+            self.assertIn("licenses/ONNX_RUNTIME_LICENSE", rel_names)
+            self.assertIn("licenses/ThirdPartyNotices.txt", rel_names)
+            self.assertIn("licenses/VC_RUNTIME_LICENSE.rtf", rel_names)
+            self.assertTrue((stage_dir / "onnxruntime.dll").is_file())
 
 
 if __name__ == "__main__":

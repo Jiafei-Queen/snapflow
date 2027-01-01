@@ -32,7 +32,8 @@
 - [ ] KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen`，`.desktop` 权限声明；overlay 先试全屏 toplevel，不可靠则评估 layer-shell；快捷键与端到端闭环。
 - [ ] Linux X11：XShm + XRandR、光标所在显示器、置顶覆盖窗口。
 - [ ] Windows 核心闭环：GDI BitBlt 采集、per-monitor DPI、置顶覆盖窗口、自身窗口排除、全局热键（代码已完成，待 Windows 真机验收并记录延迟）。
-- [ ] Windows 后续：单实例命名管道、热键录制、manifest / 便携 zip 打包。
+- [x] Windows 桌面分发：Inno Setup 安装包、无控制台启动器 `snapflow-gui.exe`、exe manifest / 图标 / 版本资源，以及安装包同目录 `onnxruntime.dll` 分发（待 Windows 真机验收）。
+- [ ] Windows 后续：单实例命名管道、热键录制、代码签名。
 - [ ] 其他 Wayland 合成器：ScreenCast 门户 + PipeWire；光标所在显示器与 overlay 方案单独评估。
 - [ ] 记录 KWin / X11 / Windows 的“触发→覆盖窗口可见”“确认→剪贴板文本”延迟基线。
 

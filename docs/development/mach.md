@@ -13,9 +13,10 @@ SnapFlow 在仓库根目录提供统一的 Python 3 构建、测试、资源与�
 |------|------|
 | `./mach build [--flavor portable\|desktop\|cli] [--release] [--target <TRIPLE>]` | 调用 `cargo build`；仅在需要内嵌 ORT 的 64 位 Windows 构建前校验 `assets/ort/` |
 | `./mach check [--flavor portable\|desktop\|cli] [--clippy] [--fmt] [--target <TRIPLE>]` | 调用 `cargo check` / `cargo clippy` / `cargo fmt --check` |
-| `./mach test [rust\|cli\|mach\|all\|ocr-e2e\|translate-e2e\|macos-capture]` | 运行 Rust（完整版 / 精简 CLI）、`mach` 自测或端到端测试；`all` 同时验证 `mach` + 完整版 + 精简 CLI |
+| `./mach test [rust\|cli\|mach\|all\|ocr-e2e\|translate-e2e\|macos-capture]` | 运行 Rust（完整版 / 精简 CLI）、`mach` 自测或端到端测试；`all` 同时验证 `mach` + `snapflow-gui` + 完整版 + 精简 CLI |
 | `./mach package macos [--no-build] [--out DIR] [--identity ID]` | 组装并签名 `dist/SnapFlow.app` |
 | `./mach package deb [--no-build] [--out DIR] [--version VER]` | 构建 `dist/snapflow_<version>_<arch>.deb` |
+| `./mach package windows [--arch x86_64\|aarch64] [--stage-only] [--no-build] [--out DIR]` | 构建 Windows Inno Setup 桌面安装包（`dist/SnapFlow-<version>-windows-<arch>-setup.exe`） |
 | `./mach package cli [--no-build] [--out DIR] [--target TRIPLE]` | 构建精简无头 CLI 二进制并打包为 `dist/snapflow-cli-<version>-<os>-<arch>.tar.gz/.zip` |
 | `./mach fetch ort [--arch all\|x86_64\|aarch64] [--force]` | 下载并校验 Windows 64 位 ONNX Runtime 与 VC++ 运行时 DLL |
 | `./mach fetch models [--tier tiny\|small\|medium] [--out DIR]` | 下载 PP-OCRv6 ONNX 模型并生成本地模型目录 |

@@ -137,6 +137,14 @@ def cmd_test(args: argparse.Namespace) -> int:
     if args.suite == "all":
         _reject_feature_overrides(args)
         _run_mach_tests()
+        require_tool("cargo", "install Rust from https://rustup.rs")
+        launcher_cmd = ["cargo", "test", "-p", "snapflow-gui"]
+        if args.release:
+            launcher_cmd.append("--release")
+        if args.target:
+            launcher_cmd.extend(["--target", args.target])
+        launcher_cmd.extend(extra)
+        run(launcher_cmd)
         for flavor in ("portable", "cli"):
             cmd = _cargo_test_base(args, flavor_override=flavor)
             cmd.extend(extra)
