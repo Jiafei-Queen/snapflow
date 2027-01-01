@@ -11,6 +11,7 @@ pub struct DetBox {
 ///
 /// 顺序与 PaddleOCR 的 `boxes_from_bitmap` 对齐：二值化、连通域、
 /// 最小面积矩形、旋转矩形内概率均值、unclip、第二次尺寸过滤、缩放。
+#[cfg(test)]
 pub fn boxes_from_prob(
     prob: &[f32],
     width: usize,
@@ -19,14 +20,42 @@ pub fn boxes_from_prob(
     image_width: u32,
     image_height: u32,
 ) -> Vec<DetBox> {
-    if width == 0 || height == 0 || prob.len() < width * height {
+    boxes_from_prob_region(
+        prob,
+        width,
+        height,
+        width as f32,
+        height as f32,
+        params,
+        image_width,
+        image_height,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn boxes_from_prob_region(
+    prob: &[f32],
+    width: usize,
+    height: usize,
+    active_width: f32,
+    active_height: f32,
+    params: &DetParams,
+    image_width: u32,
+    image_height: u32,
+) -> Vec<DetBox> {
+    if width == 0 || height == 0 || active_width <= 0.0 || active_height <= 0.0 || prob.len() < width * height {
         return Vec::new();
     }
 
-    let mut mask: Vec<bool> = prob[..width * height]
-        .iter()
-        .map(|&p| p > params.thresh)
-        .collect();
+    let valid_w = (active_width.ceil() as usize).min(width);
+    let valid_h = (active_height.ceil() as usize).min(height);
+    let mut mask = vec![false; width * height];
+    for y in 0..valid_h {
+        let row = y * width;
+        for x in 0..valid_w {
+            mask[row + x] = prob[row + x] > params.thresh;
+        }
+    }
     if params.dilate {
         mask = dilate_2x2(&mask, width, height);
     }
@@ -35,8 +64,8 @@ pub fn boxes_from_prob(
     components.sort_by_key(|component| std::cmp::Reverse(component.len()));
     components.truncate(params.max_candidates);
 
-    let scale_x = image_width as f32 / width as f32;
-    let scale_y = image_height as f32 / height as f32;
+    let scale_x = image_width as f32 / active_width;
+    let scale_y = image_height as f32 / active_height;
     let max_x = image_width.saturating_sub(1) as f32;
     let max_y = image_height.saturating_sub(1) as f32;
     let mut boxes = Vec::new();
@@ -465,5 +494,29 @@ mod tests {
         assert_eq!(ordered[1], Point::new(10.0, 0.0));
         assert_eq!(ordered[2], Point::new(10.0, 10.0));
         assert_eq!(ordered[3], Point::new(0.0, 10.0));
+    }
+
+    #[test]
+    fn region_masks_padding_and_scales_to_active_area() {
+        let (w, h) = (80usize, 60usize);
+        let mut prob = vec![0.0f32; w * h];
+        // 有效区域 (0..40, 0..30) 内的文本块。
+        for y in 10..20 {
+            for x in 10..30 {
+                prob[y * w + x] = 0.9;
+            }
+        }
+        // 右侧填充区域内的噪声，应被忽略。
+        for y in 10..20 {
+            for x in 50..70 {
+                prob[y * w + x] = 0.95;
+            }
+        }
+        let boxes = boxes_from_prob_region(&prob, w, h, 40.0, 30.0, &params(), 400, 300);
+        assert_eq!(boxes.len(), 1);
+        let box_ = &boxes[0];
+        // 有效区域中心 x=20 映射到 400 宽的原图应在 x=200 左右。
+        let center_x = (box_.quad[0].x + box_.quad[1].x) * 0.5;
+        assert!((center_x - 200.0).abs() < 15.0, "unexpected center_x={center_x}");
     }
 }

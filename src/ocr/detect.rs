@@ -12,17 +12,48 @@ use super::params::DetParams;
 pub struct Detector {
     session: Session,
     output: Option<String>,
+    static_canvas: Option<(usize, usize)>,
 }
 
 impl Detector {
     pub fn load(
         env: &Environment,
         path: &Path,
-        output: Option<String>,
+        file_hash: &str,
+        params: &DetParams,
         threads: usize,
         force_gpu: bool,
     ) -> Result<Self, OcrError> {
-        let builder = super::configure_session(Session::builder(env)?, force_gpu)?;
+        #[cfg(target_os = "macos")]
+        let (static_canvas, builder) = if force_gpu {
+            let align = params.align.max(1) as usize;
+            let side = ((params.max_side_len as usize).div_ceil(align) * align).max(align);
+            let dims = [
+                ("DynamicDimension.0", 1usize),
+                ("DynamicDimension.1", side),
+                ("DynamicDimension.2", side),
+            ];
+            let cache_dir = super::coreml_cache_dir(file_hash, &format!("det-{side}x{side}"));
+            let builder = super::configure_session(
+                Session::builder(env)?,
+                true,
+                Some(super::CoremlSessionConfig {
+                    static_dims: &dims,
+                    cache_dir: cache_dir.as_deref(),
+                }),
+            )?;
+            (Some((side, side)), builder)
+        } else {
+            let _ = file_hash;
+            let builder = super::configure_session(Session::builder(env)?, false, None)?;
+            (None, builder)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (static_canvas, builder) = {
+            let _ = (file_hash, params);
+            let builder = super::configure_session(Session::builder(env)?, force_gpu)?;
+            (None, builder)
+        };
         let session = builder
             .with_optimization_level(GraphOptimizationLevel::Level3)?
             .with_intra_threads(threads)?
@@ -30,14 +61,25 @@ impl Detector {
             .with_memory_pattern(false)?
             .commit_from_file(path)?;
         validate_session(&session)?;
-        Ok(Self { session, output })
+        Ok(Self {
+            session,
+            output: params.output.clone(),
+            static_canvas,
+        })
     }
 
+    pub fn static_canvas(&self) -> Option<(usize, usize)> {
+        self.static_canvas
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
         &mut self,
         input: &[f32],
         width: usize,
         height: usize,
+        content_width: usize,
+        content_height: usize,
         params: &DetParams,
         image_width: u32,
         image_height: u32,
@@ -97,10 +139,14 @@ impl Detector {
             return Err(OcrError::NotProbabilityMap { max });
         }
 
-        Ok(db::boxes_from_prob(
+        let active_prob_w = prob_width as f32 * (content_width as f32 / width as f32);
+        let active_prob_h = prob_height as f32 * (content_height as f32 / height as f32);
+        Ok(db::boxes_from_prob_region(
             data,
             prob_width,
             prob_height,
+            active_prob_w,
+            active_prob_h,
             params,
             image_width,
             image_height,

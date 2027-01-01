@@ -359,7 +359,7 @@ for t in 0..T:
 
 - `OcrEngine` 在 OCR 线程创建并持有，收到任务时调用 `run`，主线程只发送请求和接收结果。
 - 会话配置：`intra_threads` 默认取逻辑核心数的一半（M4 Max 上为 7），`inter_threads` 为 1，关闭内存模式优化以适配动态输入尺寸；`open_with_threads` 和 CLI 的 `--threads` 可覆盖。
-- 执行提供者默认强制 CPU（`AutoDevicePolicy::PreferCPU`），避免 ORT 默认策略在 macOS 自动注册 CoreML。macOS 上传入 `--force-gpu` 或 `OcrEngineOptions { force_gpu: true, .. }` 时注册 CoreML EP（`CPUAndGPU`），其余平台返回 `UnsupportedGpu`。
+- 执行提供者默认强制 CPU（`AutoDevicePolicy::PreferCPU`），避免 ORT 默认策略在 macOS 自动注册 CoreML。macOS 上传入 `--force-gpu` 或 `OcrEngineOptions { force_gpu: true, .. }` 时注册 CoreML EP（`MLProgram`、`CPUAndGPU`、`FastPrediction`、`AllowLowPrecisionAccumulationOnGPU`），按模型文件哈希与形状标签隔离编译缓存（`$XDG_CACHE_HOME/snapflow/coreml` 或 `~/Library/Caches/snapflow/coreml`），并通过 `with_dimension_override` 固定静态输入形状（检测 `1600×1600` 左上角 letterbox，识别 `batch=4` 的 `[480, 1024, 2048]` 懒加载分桶，超宽行回退 CPU），其余平台返回 `UnsupportedGpu`。
 - 实测线程数从 4 到 14 对延迟影响很小（约 2%），瓶颈在单次前向计算本身。
 - 取消在第一版只检查阶段边界。单次推理通常在 200ms 内，旧结果由请求代号丢弃。升级路径是把 `Arc<RunOptions>` 交给 pipeline，在推理过程中调用 `terminate()`。
 - 预处理、裁剪、识别输入三块缓冲在 `OcrEngine` 内复用，按容量增长，不随任务释放。
@@ -471,7 +471,7 @@ pub enum OcrError {
 ## 13. 限制与风险
 
 - v6 small 在 1.18–1.49MP 的检测输入上总计 193–232ms，未达到 120ms 目标，但仍在 500ms 的最低要求内；需要实测决定是否降低长边上限或默认切到 tiny。
-- CoreML 对该模型并不快：默认 NeuralNetwork 格式下，Erf、Resize 等不受支持的算子会把检测/识别图切成 17–27 个分区；实测 `example.png` 上 CoreML GPU 比 CPU 慢 2.9–3.6 倍，因此默认强制 CPU，macOS 的 `--force-gpu` 仅作实验开关。
+- CoreML 的加速前提是 `MLProgram` + 静态输入形状：未定界动态输入会导致 Apple E5RT 拒绝并回退，实测慢于 CPU；固定静态维度并分桶后，检测/识别均可完整落入单分区（`det` 242/242、`rec` 287/287），M4 Max 预热后 `pp-ocrv6-small` 相对 CPU 提速 2.3–3.8 倍（27–141ms）。代价是首次冷编译与磁盘缓存开销（约 220MB 缓存、单桶热缓存加载约 300–500ms），更适合常驻模式而非一次性单图 CLI，因此当前仍以 CPU 为默认，macOS 通过 `--force-gpu` 启用。
 - 连通域与 `findContours` 在内孔和粘连字符上行为不同，属于有意取舍。
 - 超长文本行会被压缩到 3200 宽，精度下降。
 - 检测按整图缩放，Retina 全屏区域仍可能出现小字丢失；分块检测未实现。
@@ -491,7 +491,7 @@ cargo run --release -- ocr screenshot.png
 # 输出带坐标与置信度的 JSON
 cargo run --release -- ocr screenshot.png --json
 
-# macOS 使用 CoreML GPU（默认 CPU；当前模型下比 CPU 慢）
+# macOS 使用 CoreML MLProgram GPU（默认 CPU；预热后常驻场景更快，首次加载会构建编译缓存）
 cargo run --release -- ocr screenshot.png --force-gpu
 ```
 

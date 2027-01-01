@@ -19,28 +19,81 @@ pub use engine::{OcrEngine, OcrEngineOptions};
 pub use error::OcrError;
 pub use params::{DetParams, OcrParams, RecParams};
 
+#[cfg(target_os = "macos")]
+use std::path::{Path, PathBuf};
+
 use ort::session::builder::{AutoDevicePolicy, SessionBuilder};
 
-/// 配置推理会话：默认强制 CPU，显式开启时在 macOS 使用 CoreML GPU。
+/// 会话级执行配置；macOS 启用 CoreML GPU 时通过静态维度覆盖与编译缓存避免图切分。
+#[cfg(target_os = "macos")]
+pub(crate) struct CoremlSessionConfig<'a> {
+    pub(crate) static_dims: &'a [(&'a str, usize)],
+    pub(crate) cache_dir: Option<&'a Path>,
+}
+
+/// 配置推理会话：默认强制 CPU，显式开启时在 macOS 使用 CoreML `MLProgram` GPU。
 pub(crate) fn configure_session(
     builder: SessionBuilder,
     force_gpu: bool,
+    #[cfg(target_os = "macos")] coreml: Option<CoremlSessionConfig<'_>>,
 ) -> Result<SessionBuilder, OcrError> {
-    let builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU)?;
+    let mut builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU)?;
     if !force_gpu {
         return Ok(builder);
     }
     #[cfg(target_os = "macos")]
     {
-        use ort::ep::coreml::ComputeUnits;
-        Ok(builder.with_execution_providers([ort::ep::CoreML::default()
+        use ort::ep::coreml::{ComputeUnits, ModelFormat, SpecializationStrategy};
+
+        let mut ep = ort::ep::CoreML::default()
+            .with_model_format(ModelFormat::MLProgram)
             .with_compute_units(ComputeUnits::CPUAndGPU)
-            .build()])?)
+            .with_specialization_strategy(SpecializationStrategy::FastPrediction)
+            .with_low_precision_accumulation_on_gpu(true);
+
+        if let Some(config) = coreml {
+            for &(name, value) in config.static_dims {
+                builder = builder.with_dimension_override(name, value as i64)?;
+            }
+            if let Some(cache_dir) = config.cache_dir {
+                ep = ep.with_model_cache_dir(cache_dir.display().to_string());
+            }
+        }
+        Ok(builder.with_execution_providers([ep.build()])?)
     }
     #[cfg(not(target_os = "macos"))]
     {
         Err(OcrError::UnsupportedGpu)
     }
+}
+
+/// 返回 CoreML 编译缓存目录；按模型文件哈希与静态形状隔离，避免同路径多桶冲突。
+#[cfg(target_os = "macos")]
+pub(crate) fn coreml_cache_dir(file_hash: &str, shape_tag: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join("Library").join("Caches"))
+        })?;
+    let hash_prefix: String = file_hash
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .take(16)
+        .collect();
+    let model_key = if hash_prefix.is_empty() {
+        "default"
+    } else {
+        hash_prefix.as_str()
+    };
+    Some(
+        base.join("snapflow")
+            .join("coreml")
+            .join(model_key)
+            .join(shape_tag),
+    )
 }
 
 /// 图像坐标系中的点。

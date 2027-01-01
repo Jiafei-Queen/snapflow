@@ -44,18 +44,31 @@ pub fn resize_bgra_to_chw(
     norm: &Normalize,
     out: &mut Vec<f32>,
 ) -> Result<(), OcrError> {
+    resize_bgra_into_padded_chw(src, dst_w, dst_h, dst_w, dst_h, norm, out)
+}
+
+/// 将 BGRA8 图像缩放到 `(content_w, content_h)` 并写入 `(canvas_w, canvas_h)` 左上角，右侧/底部补 0。
+pub fn resize_bgra_into_padded_chw(
+    src: ImageRef<'_>,
+    content_w: usize,
+    content_h: usize,
+    canvas_w: usize,
+    canvas_h: usize,
+    norm: &Normalize,
+    out: &mut Vec<f32>,
+) -> Result<(), OcrError> {
     src.validate().map_err(OcrError::InvalidImage)?;
-    if dst_w == 0 || dst_h == 0 {
+    if content_w == 0 || content_h == 0 || canvas_w < content_w || canvas_h < content_h {
         return Err(OcrError::InvalidImage(
-            "target size must be non-zero".to_string(),
+            "target size must be non-zero and fit within canvas".to_string(),
         ));
     }
 
     let src_w = src.width as usize;
     let src_h = src.height as usize;
-    let xs = axis_map(src_w, dst_w);
-    let ys = axis_map(src_h, dst_h);
-    let plane = dst_w * dst_h;
+    let xs = axis_map(src_w, content_w);
+    let ys = axis_map(src_h, content_h);
+    let plane = canvas_w * canvas_h;
     out.clear();
     out.resize(plane * 3, 0.0);
 
@@ -73,7 +86,7 @@ pub fn resize_bgra_to_chw(
                 let top = v00 + (v10 - v00) * fx;
                 let bottom = v01 + (v11 - v01) * fx;
                 let value = top + (bottom - top) * fy;
-                out[channel * plane + y * dst_w + x] = norm.apply(channel, value);
+                out[channel * plane + y * canvas_w + x] = norm.apply(channel, value);
             }
         }
     }
@@ -187,5 +200,23 @@ mod tests {
         resize_bgr_into_chw(&src, 2, 1, 2, 1, 2, &norm, &mut out, 6, 2).unwrap();
         assert_eq!(&out[6..12], &[1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
         assert_eq!(&out[0..6], &[9.0; 6]);
+    }
+
+    #[test]
+    fn letterboxes_bgra_into_top_left_with_zero_padding() {
+        let data = bgra(&[[10, 20, 30, 255]]);
+        let image = ImageRef::new(&data, 1, 1, 4);
+        let norm = Normalize::new(1.0, [0.0; 3], [1.0; 3]);
+        let mut out = Vec::new();
+        resize_bgra_into_padded_chw(image, 1, 1, 2, 2, &norm, &mut out).unwrap();
+        // 3 个通道，每通道 2x2，仅左上角 (0, 0) 有值，其余补 0。
+        assert_eq!(
+            out,
+            vec![
+                10.0, 0.0, 0.0, 0.0, // B
+                20.0, 0.0, 0.0, 0.0, // G
+                30.0, 0.0, 0.0, 0.0, // R
+            ]
+        );
     }
 }
