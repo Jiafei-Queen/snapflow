@@ -23,7 +23,7 @@ use crate::platform::linux::kwin::screenshot::ScreenShot2Metadata;
 use crate::platform::linux::wayland::{self, display_id_from_name};
 
 /// 只读查询全局逻辑光标位置。
-const CURSOR_POSITION_SCRIPT: &str = r#"
+pub(crate) const CURSOR_POSITION_SCRIPT: &str = r#"
 var pos = workspace.cursorPos;
 if (Array.isArray(pos)) {
   return { x: Number(pos[0]), y: Number(pos[1]) };

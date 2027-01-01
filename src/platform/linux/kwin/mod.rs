@@ -11,6 +11,7 @@ pub mod capture;
 pub mod desktop;
 pub mod screenshot;
 pub mod script;
+pub mod window;
 
 use std::fmt;
 

@@ -1,0 +1,302 @@
+//! KWin 窗口辅助脚本：只操作 SnapFlow 自己进程的窗口。
+//!
+//! 通过 PID + 固定角色标题 + `snapflow` app_id 精确识别目标窗口；不遍历/修改其他应用窗口。
+//! 脚本一次执行后由桥线程立即卸载，不在 KWin 中留下全局规则或对象。
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::platform::contract::OverlayError;
+use crate::platform::linux::kwin::KWinError;
+use crate::platform::linux::kwin::script::js_string_literal;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayActivationRequest {
+    pub pid: u32,
+    pub app_id: String,
+    pub title: String,
+    pub output_name: Option<String>,
+}
+
+/// 生成定位、全屏/置顶并激活 SnapFlow 覆盖窗口的 JS body。
+///
+/// `x`/`y`/`width`/`height` 来自 Wayland 逻辑几何，作为 KWin 输出匹配失败时的几何兜底。
+pub fn build_activate_overlay_script(
+    request: &OverlayActivationRequest,
+    logical_bounds: crate::capture::LogicalRect,
+) -> String {
+    let pid = request.pid;
+    let app_id = js_string_literal(&request.app_id.to_ascii_lowercase());
+    let title = js_string_literal(&request.title);
+    let output_name = request
+        .output_name
+        .as_deref()
+        .map(js_string_literal)
+        .unwrap_or_else(|| "null".into());
+    let x = logical_bounds.x;
+    let y = logical_bounds.y;
+    let width = logical_bounds.width;
+    let height = logical_bounds.height;
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowAppId = {app_id};
+var __snapflowTitle = {title};
+var __snapflowOutputName = {output_name};
+function __snapflowMatches(window) {{
+  if (!window || Number(window.pid) !== __snapflowPid) return false;
+  var caption = String(window.caption || "");
+  var captionNormal = String(window.captionNormal || "");
+  if (caption !== __snapflowTitle && captionNormal !== __snapflowTitle) return false;
+  return String(window.resourceClass || "").toLowerCase() === __snapflowAppId;
+}}
+var __snapflowWindows = workspace.stackingOrder || [];
+var __snapflowTarget = null;
+for (var i = __snapflowWindows.length - 1; i >= 0; i--) {{
+  if (__snapflowMatches(__snapflowWindows[i])) {{
+    __snapflowTarget = __snapflowWindows[i];
+    break;
+  }}
+}}
+if (!__snapflowTarget) {{
+  return {{ found: false }};
+}}
+var __snapflowPrevious = workspace.activeWindow;
+var __snapflowPreviousId = null;
+if (__snapflowPrevious && Number(__snapflowPrevious.pid) !== __snapflowPid) {{
+  __snapflowPreviousId = String(__snapflowPrevious.internalId);
+}}
+var __snapflowOutput = null;
+if (__snapflowOutputName !== null) {{
+  var __snapflowScreens = workspace.screens || [];
+  for (var j = 0; j < __snapflowScreens.length; j++) {{
+    if (String(__snapflowScreens[j].name || "") === __snapflowOutputName) {{
+      __snapflowOutput = __snapflowScreens[j];
+      break;
+    }}
+  }}
+}}
+var __snapflowGeometry = {{ x: {x}, y: {y}, width: {width}, height: {height} }};
+if (__snapflowOutput && __snapflowOutput.geometry) {{
+  var __snapflowOutputGeometry = __snapflowOutput.geometry;
+  __snapflowGeometry = {{
+    x: Number(__snapflowOutputGeometry.x),
+    y: Number(__snapflowOutputGeometry.y),
+    width: Number(__snapflowOutputGeometry.width),
+    height: Number(__snapflowOutputGeometry.height)
+  }};
+}}
+try {{
+  __snapflowTarget.frameGeometry = __snapflowGeometry;
+  __snapflowTarget.fullScreen = true;
+  __snapflowTarget.keepAbove = true;
+  __snapflowTarget.skipTaskbar = true;
+  __snapflowTarget.skipPager = true;
+  __snapflowTarget.skipSwitcher = true;
+  workspace.raiseWindow(__snapflowTarget);
+  workspace.activeWindow = __snapflowTarget;
+}} catch (error) {{
+  return {{ found: true, ok: false, error: String(error) }};
+}}
+var __snapflowIsActive = false;
+if (workspace.activeWindow && String(workspace.activeWindow.internalId) === String(__snapflowTarget.internalId)) {{
+  __snapflowIsActive = true;
+}}
+return {{
+  found: true,
+  ok: true,
+  previousWindowId: __snapflowPreviousId,
+  active: __snapflowIsActive,
+  windowId: String(__snapflowTarget.internalId)
+}};
+"#
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayActivationReply {
+    pub found: bool,
+    pub ok: bool,
+    pub previous_window_id: Option<String>,
+    pub active: bool,
+    pub window_id: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn parse_activation_reply(value: Value) -> Result<OverlayActivationReply, OverlayError> {
+    let raw: RawActivation = serde_json::from_value(value)
+        .map_err(|error| OverlayError::failed(format!("invalid KWin overlay activation reply: {error}")))?;
+    Ok(OverlayActivationReply {
+        found: raw.found,
+        ok: raw.ok,
+        previous_window_id: raw.previous_window_id,
+        active: raw.active,
+        window_id: raw.window_id,
+        error: raw.error,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawActivation {
+    found: bool,
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    previous_window_id: Option<String>,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    window_id: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// 生成把焦点还给此前活动窗口的脚本；窗口已关闭时返回 `restored: false`。
+pub fn build_restore_focus_script(pid: u32, previous_window_id: &str) -> String {
+    let previous = js_string_literal(previous_window_id);
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowPreviousId = {previous};
+var __snapflowPrevious = null;
+var __snapflowWindows = workspace.stackingOrder || [];
+for (var i = 0; i < __snapflowWindows.length; i++) {{
+  if (String(__snapflowWindows[i].internalId) === __snapflowPreviousId) {{
+    __snapflowPrevious = __snapflowWindows[i];
+    break;
+  }}
+}}
+if (!__snapflowPrevious) {{
+  return {{ restored: false, reason: "closed" }};
+}}
+try {{
+  workspace.activeWindow = __snapflowPrevious;
+  return {{ restored: true }};
+}} catch (error) {{
+  return {{ restored: false, reason: String(error) }};
+}}
+"#
+    )
+}
+
+/// 关闭覆盖层后清理 SnapFlow 自己窗口的临时 KWin 状态（若窗口仍可查到）。
+pub fn build_cleanup_overlay_script(pid: u32, title: &str, app_id: &str) -> String {
+    let title = js_string_literal(title);
+    let app_id = js_string_literal(&app_id.to_ascii_lowercase());
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowAppId = {app_id};
+var __snapflowTitle = {title};
+var __snapflowWindows = workspace.stackingOrder || [];
+var __snapflowCleaned = false;
+for (var i = 0; i < __snapflowWindows.length; i++) {{
+  var window = __snapflowWindows[i];
+  if (!window || Number(window.pid) !== __snapflowPid) continue;
+  var caption = String(window.caption || "");
+  var captionNormal = String(window.captionNormal || "");
+  if (caption !== __snapflowTitle && captionNormal !== __snapflowTitle) continue;
+  if (String(window.resourceClass || "").toLowerCase() !== __snapflowAppId) continue;
+  try {{
+    window.keepAbove = false;
+    window.skipTaskbar = false;
+    window.skipPager = false;
+    window.skipSwitcher = false;
+    __snapflowCleaned = true;
+  }} catch (error) {{
+  }}
+}}
+return {{ cleaned: __snapflowCleaned }};
+"#
+    )
+}
+
+pub fn kwin_error_to_overlay(error: KWinError) -> OverlayError {
+    match error {
+        KWinError::Unavailable(message) => OverlayError::unavailable(message),
+        KWinError::Unsupported(message) => OverlayError::unsupported(message),
+        KWinError::Denied(message) => OverlayError::denied(message),
+        KWinError::Timeout(message) | KWinError::Failed(message) => OverlayError::failed(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::LogicalRect;
+
+    fn request() -> OverlayActivationRequest {
+        OverlayActivationRequest {
+            pid: 4242,
+            app_id: "snapflow".into(),
+            title: "SnapFlow Overlay".into(),
+            output_name: Some("DP-1".into()),
+        }
+    }
+
+    #[test]
+    fn activation_script_matches_only_own_pid_app_id_and_title() {
+        let script = build_activate_overlay_script(
+            &request(),
+            LogicalRect::new(-100.0, 20.0, 2560.0, 1440.0),
+        );
+        assert!(script.contains("var __snapflowPid = 4242;"));
+        assert!(script.contains("var __snapflowAppId = \"snapflow\";"));
+        assert!(script.contains("var __snapflowTitle = \"SnapFlow Overlay\";"));
+        assert!(script.contains("var __snapflowOutputName = \"DP-1\";"));
+        assert!(script.contains("Number(window.pid) !== __snapflowPid"));
+        assert!(script.contains("window.resourceClass"));
+        assert!(script.contains("window.caption"));
+        assert!(script.contains("-100"));
+        assert!(script.contains("workspace.activeWindow = __snapflowTarget"));
+        assert!(!script.contains("windowList"));
+    }
+
+    #[test]
+    fn activation_script_escapes_title_and_avoids_output_lookup_without_name() {
+        let mut req = request();
+        req.output_name = None;
+        req.title = "Snap\"Flow\nOverlay".into();
+        let script = build_activate_overlay_script(&req, LogicalRect::new(0.0, 0.0, 10.0, 10.0));
+        assert!(script.contains("var __snapflowOutputName = null;"));
+        assert!(script.contains("\\\"Flow\\nOverlay"));
+        assert!(script.contains("workspace.raiseWindow(__snapflowTarget)"));
+    }
+
+    #[test]
+    fn activation_reply_parses_found_active_previous_and_errors() {
+        let reply = parse_activation_reply(serde_json::json!({
+            "found": true,
+            "ok": true,
+            "previousWindowId": "uuid-1",
+            "active": true,
+            "windowId": "overlay-1"
+        }))
+        .unwrap();
+        assert!(reply.found && reply.ok && reply.active);
+        assert_eq!(reply.previous_window_id.as_deref(), Some("uuid-1"));
+
+        let not_found = parse_activation_reply(serde_json::json!({"found": false})).unwrap();
+        assert!(!not_found.found);
+        assert!(!not_found.active);
+
+        assert!(parse_activation_reply(serde_json::json!({"ok": true})).is_err());
+    }
+
+    #[test]
+    fn restore_script_restores_previous_window_or_reports_closed() {
+        let script = build_restore_focus_script(7, "uuid-123");
+        assert!(script.contains("var __snapflowPreviousId = \"uuid-123\";"));
+        assert!(script.contains("return { restored: false, reason: \"closed\" };"));
+        assert!(script.contains("workspace.activeWindow = __snapflowPrevious"));
+    }
+
+    #[test]
+    fn cleanup_script_targets_only_own_overlay_and_restores_flags() {
+        let script = build_cleanup_overlay_script(7, "SnapFlow Overlay", "snapflow");
+        assert!(script.contains("window.keepAbove = false;"));
+        assert!(script.contains("window.skipSwitcher = false;"));
+        assert!(script.contains("Number(window.pid) !== __snapflowPid"));
+    }
+}

@@ -86,6 +86,14 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
 }
 
 pub fn create_overlay_host(sink: OverlayEventSink) -> Result<Box<dyn OverlayHost>, OverlayError> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::platform::linux::session::{DesktopEnvironment, LinuxSession};
+        let session = LinuxSession::detect();
+        if session.is_wayland() && session.desktop == DesktopEnvironment::Kde {
+            return crate::platform::linux::overlay::create_overlay_host(sink);
+        }
+    }
     Ok(Box::new(slint_host::SlintOverlayHost::new(sink)?))
 }
 
