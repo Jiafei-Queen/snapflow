@@ -151,20 +151,24 @@ impl KWinBus for SessionBus {
 }
 
 fn classify_bus_error(error: zbus::Error, context: &str) -> KWinError {
+    use crate::platform::linux::kwin::{
+        is_denied_method_error, is_timeout_io_error, is_timeout_method_name,
+        is_unavailable_method_name,
+    };
+
+    if is_timeout_io_error(&error) {
+        return KWinError::timeout(format!("{context}: {error}"));
+    }
     match &error {
-        zbus::Error::MethodError(name, _, _) => {
+        zbus::Error::MethodError(name, detail, _) => {
             let name_text = name.as_str();
-            if name_text.ends_with("ServiceUnknown")
-                || name_text.ends_with("NameHasNoOwner")
-                || name_text.ends_with("UnknownObject")
-                || name_text.ends_with("UnknownInterface")
-            {
+            if is_unavailable_method_name(name_text) {
                 return KWinError::unavailable(format!("{context}: {error}"));
             }
-            if name_text.ends_with("AccessDenied") || name_text.ends_with("AuthFailed") {
+            if is_denied_method_error(name_text, detail.as_deref()) {
                 return KWinError::denied(format!("{context}: {error}"));
             }
-            if name_text.ends_with("NoReply") || name_text.ends_with("Timeout") {
+            if is_timeout_method_name(name_text) {
                 return KWinError::timeout(format!("{context}: {error}"));
             }
             KWinError::failed(format!("{context}: {error}"))
@@ -775,5 +779,13 @@ mod tests {
             "connect",
         );
         assert!(matches!(unavailable, KWinError::Unavailable(_)));
+        let timeout = classify_bus_error(
+            zbus::Error::InputOutput(Arc::new(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timed out",
+            ))),
+            "connect",
+        );
+        assert!(matches!(timeout, KWinError::Timeout(_)));
     }
 }

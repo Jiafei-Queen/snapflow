@@ -105,29 +105,32 @@ fn required_u32(
 }
 
 fn classify_screenshot_error(error: zbus::Error) -> KWinError {
+    use crate::platform::linux::kwin::{
+        is_denied_method_error, is_timeout_io_error, is_timeout_method_name,
+        is_unavailable_method_name,
+    };
+
+    if is_timeout_io_error(&error) {
+        return KWinError::timeout(format!("KWin ScreenShot2 call timed out: {error}"));
+    }
     match &error {
         zbus::Error::MethodError(name, detail, _) => {
             let name_text = name.as_str();
-            if name_text.ends_with("ServiceUnknown")
-                || name_text.ends_with("NameHasNoOwner")
-                || name_text.ends_with("UnknownObject")
-                || name_text.ends_with("UnknownInterface")
-            {
+            if is_unavailable_method_name(name_text) {
                 return KWinError::unavailable(format!(
                     "KWin ScreenShot2 service/object is not available: {error}"
                 ));
             }
-            if name_text.ends_with("AccessDenied")
-                || name_text.ends_with("AuthFailed")
-                || name_text.contains("Denied")
-                || detail
-                    .as_deref()
-                    .is_some_and(|text| text.to_ascii_lowercase().contains("denied"))
-            {
-                return KWinError::denied(
-                    "ScreenShot2 access denied: desktop entry must declare \
-                     X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2 and match the app identity",
-                );
+            if is_denied_method_error(name_text, detail.as_deref()) {
+                let detail_text = detail.as_deref().unwrap_or("no details");
+                return KWinError::denied(format!(
+                    "ScreenShot2 access denied ({name_text}: {detail_text}): desktop entry must \
+                     declare X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2 and match \
+                     the app identity"
+                ));
+            }
+            if is_timeout_method_name(name_text) {
+                return KWinError::timeout(format!("KWin ScreenShot2 call timed out: {error}"));
             }
             KWinError::failed(format!("ScreenShot2 call failed: {error}"))
         }
@@ -215,5 +218,14 @@ mod tests {
         let metadata = parse_metadata(results).unwrap();
         assert_eq!(metadata.screen, None);
         assert_eq!(metadata.scale, None);
+    }
+
+    #[test]
+    fn classifies_timed_out_screenshot_io_as_timeout() {
+        let error = zbus::Error::InputOutput(std::sync::Arc::new(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timed out",
+        )));
+        assert!(matches!(classify_screenshot_error(error), KWinError::Timeout(_)));
     }
 }

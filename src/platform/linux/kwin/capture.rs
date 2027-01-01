@@ -57,15 +57,17 @@ return out;
 "#;
 
 pub fn kwin_error_to_capture(error: KWinError) -> CaptureError {
+    kwin_error_to_capture_with_stage(error, "KWin script callback")
+}
+
+pub fn kwin_error_to_capture_with_stage(error: KWinError, stage: &'static str) -> CaptureError {
     match error {
         KWinError::Unavailable(message) => CaptureError::Unavailable(message),
         KWinError::Unsupported(message) => CaptureError::Unavailable(message),
         KWinError::Denied(message) => CaptureError::Denied(message),
         KWinError::Timeout(message) => {
-            diag::log_info("kde", &format!("KWin script timeout: {message}"));
-            CaptureError::CaptureTimeout {
-                stage: "KWin script callback",
-            }
+            diag::log_info("kde", &format!("{stage} timeout: {message}"));
+            CaptureError::CaptureTimeout { stage }
         }
         KWinError::Failed(message) => CaptureError::CaptureFailed {
             display: DisplayId(0),
@@ -284,7 +286,7 @@ impl CaptureBackend for KdeCaptureBackend {
             Err(error) => {
                 // 写端已随命令释放，读取线程会在 EOF 后自行结束。
                 let _ = reader;
-                return Err(kwin_error_to_capture(error));
+                return Err(kwin_error_to_capture_with_stage(error, "KWin ScreenShot2"));
             }
         };
         if let Some(captured_screen) = metadata.screen.as_deref()
@@ -556,7 +558,15 @@ mod tests {
         ));
         assert!(matches!(
             kwin_error_to_capture(KWinError::timeout("slow")),
-            CaptureError::CaptureTimeout { .. }
+            CaptureError::CaptureTimeout {
+                stage: "KWin script callback"
+            }
+        ));
+        assert!(matches!(
+            kwin_error_to_capture_with_stage(KWinError::timeout("slow"), "KWin ScreenShot2"),
+            CaptureError::CaptureTimeout {
+                stage: "KWin ScreenShot2"
+            }
         ));
     }
 

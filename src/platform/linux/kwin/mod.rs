@@ -65,3 +65,93 @@ impl fmt::Display for KWinError {
 }
 
 impl std::error::Error for KWinError {}
+
+pub(super) fn is_timeout_io_error(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::InputOutput(io_error)
+            if io_error.kind() == std::io::ErrorKind::TimedOut
+    )
+}
+
+pub(super) fn is_timeout_method_name(name: &str) -> bool {
+    name.ends_with("NoReply") || name.ends_with("TimedOut") || name.ends_with("Timeout")
+}
+
+pub(super) fn is_unavailable_method_name(name: &str) -> bool {
+    name.ends_with("ServiceUnknown")
+        || name.ends_with("NameHasNoOwner")
+        || name.ends_with("UnknownObject")
+        || name.ends_with("UnknownInterface")
+}
+
+pub(super) fn is_denied_method_error(name: &str, detail: Option<&str>) -> bool {
+    let name_matches = name.ends_with("AccessDenied")
+        || name.ends_with("AuthFailed")
+        || name.ends_with("NoAuthorized")
+        || name.ends_with("NotAuthorized")
+        || name.ends_with("Unauthorized")
+        || name.contains("Denied");
+    name_matches
+        || detail.is_some_and(|text| {
+            let text = text.to_ascii_lowercase();
+            text.contains("not authorized")
+                || text.contains("unauthorized")
+                || text.contains("denied")
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_dbus_timeout_denied_and_unavailable_names() {
+        assert!(is_timeout_method_name("org.freedesktop.DBus.Error.NoReply"));
+        assert!(is_timeout_method_name("org.freedesktop.DBus.Error.TimedOut"));
+        assert!(is_timeout_method_name("org.kde.Custom.Timeout"));
+        assert!(!is_timeout_method_name("org.kde.Custom.Failed"));
+
+        assert!(is_denied_method_error(
+            "org.kde.KWin.ScreenShot2.Error.NoAuthorized",
+            None
+        ));
+        assert!(is_denied_method_error(
+            "org.kde.kwin.Screenshot.Error.NoAuthorized",
+            None
+        ));
+        assert!(is_denied_method_error(
+            "org.kde.KWin.ScreenShot2.Error.Failed",
+            Some("The process is not authorized to take a screenshot")
+        ));
+        assert!(is_denied_method_error(
+            "org.freedesktop.DBus.Error.AccessDenied",
+            None
+        ));
+        assert!(!is_denied_method_error(
+            "org.kde.KWin.ScreenShot2.Error.Failed",
+            Some("output not found")
+        ));
+
+        assert!(is_unavailable_method_name(
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+        ));
+        assert!(is_unavailable_method_name(
+            "org.freedesktop.DBus.Error.UnknownObject"
+        ));
+    }
+
+    #[test]
+    fn detects_timed_out_io_errors() {
+        let timeout = zbus::Error::InputOutput(std::sync::Arc::new(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timed out",
+        )));
+        let broken = zbus::Error::InputOutput(std::sync::Arc::new(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "broken pipe",
+        )));
+        assert!(is_timeout_io_error(&timeout));
+        assert!(!is_timeout_io_error(&broken));
+    }
+}
