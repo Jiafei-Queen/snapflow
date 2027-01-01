@@ -46,6 +46,12 @@ pub(crate) trait SlintOverlayPlatform {
         false
     }
 
+    /// 是否由 Slint 自绘十字光标。仅在平台隐藏系统光标的会话中启用，
+    /// 避免与合成器光标同时出现。
+    fn uses_custom_cursor(&self) -> bool {
+        true
+    }
+
     fn activate_window(
         &mut self,
         window: &slint::Window,
@@ -237,6 +243,7 @@ impl SlintOverlayHost {
             pending_render_generation,
             render_probe_installed: false,
         };
+        host.configure_cursor();
         host.wire_callbacks();
         host.install_render_probe();
         Ok(host)
@@ -249,10 +256,16 @@ impl SlintOverlayHost {
     fn create_overlay_component(&mut self) -> Result<(), OverlayError> {
         let overlay = Overlay::new().map_err(|error| OverlayError::failed(error.to_string()))?;
         self.overlay = Some(overlay);
+        self.configure_cursor();
         self.wire_callbacks();
         self.render_probe_installed = false;
         self.install_render_probe();
         Ok(())
+    }
+
+    fn configure_cursor(&self) {
+        let uses_custom_cursor = self.state.borrow().platform.uses_custom_cursor();
+        self.overlay().set_custom_cursor(uses_custom_cursor);
     }
 
     fn wire_callbacks(&self) {

@@ -114,6 +114,7 @@ src/platform/linux/
 ## 覆盖层
 
 - `KdeOverlayPlatform` 实现 `SlintOverlayPlatform`，复用 `SlintOverlayHost` 与固定标题 `SnapFlow Overlay` 的 `ui/overlay.slint`。
+- KDE 覆盖层声明 `uses_custom_cursor() == false`，只显示合成器提供的十字光标；其他需要隐藏系统光标的平台（如 macOS）继续使用 Slint 自绘十字，避免 Wayland 下系统光标与滞后一帧的自绘光标同时出现。
 - `configure_geometry` 只设置逻辑尺寸（Wayland 上 `set_outer_position` 无效）。
 - 由于 Wayland 上 Slint 隐藏窗口会销毁底层 xdg-toplevel，KDE 平台声明每次呈现重建窗口组件；隐藏并释放旧组件后，下一次呈现创建全新的 `Overlay` 与 winit 窗口。若呈现过程中激活/焦点观察失败，`fail_presentation` 隐藏窗口并标记 `needs_recreate`，下一次呈现同样重建组件，避免复用已销毁的顶层窗口。
 - `prepare_present` 在覆盖窗口映射前查询并记录当前活动窗口 `internalId`，避免新窗口映射后 `workspace.activeWindow` 已变成覆盖层自身而丢失“触发前活动窗口”；随后延迟 50ms（`Timer::single_shot`）再进入激活步骤，让 winit 在事件循环中创建/映射新窗口。
@@ -125,6 +126,7 @@ src/platform/linux/
 - `DismissFocus::RestorePrevious` 在关闭时通过 KWin 脚本把焦点还给记录的先前活动窗口（窗口已关闭则忽略）；`KeepCurrent` 不主动改焦点。随后清理 SnapFlow 覆盖窗口的 `keepAbove`/跳过任务栏/切换器状态；所有脚本执行完即卸载，不残留全局规则。
 - 关闭/取消/失败后，由 App 现有的 `HiddenWindowTracker` 按业务状态延迟恢复此前可见的普通窗口；再次触发在覆盖层/采集进行期间被忽略，不创建第二个覆盖层。
 - 常驻模式在事件循环真正启动后通过 `Timer::single_shot` 重新排空一次 `WakeHandle`，避免初始化阶段被合并的唤醒丢失，导致后续托盘、实例命令或热键事件滞留。
+- Linux 状态提示使用桌面通知：应用侧展示计时只结束本地 HUD 状态并允许一次性进程退出，超时不会调用 `CloseNotification`，通知实际停留时长由桌面通知服务管理；替换通知或开始新采集时仍显式关闭旧通知。
 
 ## 自身窗口隐藏与普通窗口激活
 
@@ -161,7 +163,7 @@ src/platform/linux/
 
 - `10-display-mapping.sh`：输出枚举、逐输出采集、无效显示名、光标输出选择、覆盖层几何、分数缩放下的 OCR 选区映射（本机 2560×1440 / 1.0 通过）。
 - `40-tray.sh`：SNI 属性、DBusMenu 菜单项、暂停/恢复热键、覆盖层期间动作、退出清理（本机通过）。
-- `50-notifications.sh`：成功、未识别到文字、采集失败通知载荷与剪贴板保护（本机通过）。
+- `50-notifications.sh`：成功、未识别到文字、采集失败通知载荷、剪贴板保护与成功通知不被应用计时提前关闭（本机通过）。
 - `60-kwin-compat.sh`：控制台遮挡 fixture 后截图 OCR，检测关闭动画残影与 `prepare_hide` 诊断（本机 5 次迭代通过）。
 - `90-regression.sh`：真实热键触发、OCR 到剪贴板、翻译窗口、延迟日志收集（本机通过）。
 - `30-lock-resume.sh`：交互式锁屏/解锁验证；支持从 SSH/远程 shell 通过 logind 定位图形 Wayland 会话。本机真实会话通过（11 pass，2 skip：OCR pending、未执行挂起）。

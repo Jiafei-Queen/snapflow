@@ -156,6 +156,10 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
         true
     }
 
+    fn uses_custom_cursor(&self) -> bool {
+        false
+    }
+
     fn activate_window(
         &mut self,
         window: &slint::Window,
@@ -347,4 +351,14 @@ pub fn create_overlay_host(
             Box::new(KdeOverlayPlatform::new()),
         )?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kde_overlay_relies_on_compositor_cursor() {
+        assert!(!KdeOverlayPlatform::new().uses_custom_cursor());
+    }
 }

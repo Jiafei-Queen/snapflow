@@ -17,11 +17,11 @@ NOTIFY_LOG="${ARTIFACT_DIR}/dbus-notify.log"
 : >"$NOTIFY_LOG"
 if command -v stdbuf >/dev/null 2>&1; then
   stdbuf -oL -eL dbus-monitor --session \
-    "type='method_call',interface='org.freedesktop.Notifications',member='Notify'" \
+    "type='method_call',interface='org.freedesktop.Notifications'" \
     >"$NOTIFY_LOG" 2>"${NOTIFY_LOG}.err" &
 else
   dbus-monitor --session \
-    "type='method_call',interface='org.freedesktop.Notifications',member='Notify'" \
+    "type='method_call',interface='org.freedesktop.Notifications'" \
     >"$NOTIFY_LOG" 2>"${NOTIFY_LOG}.err" &
 fi
 NOTIFY_MONITOR_PID=$!
@@ -37,6 +37,10 @@ notify_events() {
 
 notify_count() {
   notify_events | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))'
+}
+
+close_notification_count() {
+  grep -c 'member=CloseNotification' "$NOTIFY_LOG" 2>/dev/null || true
 }
 
 wait_notify_count() {
@@ -160,6 +164,13 @@ PY
     fi
   else
     fail_soft "success notification payload" "no Notify call observed"
+  fi
+  close_baseline="$(close_notification_count)"
+  sleep 2.2
+  if [[ "$(close_notification_count)" == "$close_baseline" ]]; then
+    pass "success notification stays server-managed" "no CloseNotification after app HUD timer"
+  else
+    fail_soft "success notification stays server-managed" "app closed notification before server timeout"
   fi
   wait_window_title "SnapFlow Overlay" absent 5 || true
 

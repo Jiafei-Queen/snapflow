@@ -1088,7 +1088,7 @@ impl App {
             AppEvent::WindowPresented(role) => self.handle_window_presented(role),
             AppEvent::DismissStatus { token } => {
                 if token == self.status_token && self.status_visible {
-                    self.hud_host.dismiss(token);
+                    self.hud_host.dismiss_on_timeout(token);
                     self.status_visible = false;
                     self.quit_if_oneshot();
                 }
@@ -1176,11 +1176,9 @@ impl App {
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
-        if self.status_visible {
-            self.hud_host.dismiss(self.status_token);
-            self.status_visible = false;
-            self.status_token = self.status_token.wrapping_add(1);
-        }
+        self.hud_host.dismiss(self.status_token);
+        self.status_visible = false;
+        self.status_token = self.status_token.wrapping_add(1);
         self.active_action = action;
         self.pending_target = target;
         self.exit_code = 0;

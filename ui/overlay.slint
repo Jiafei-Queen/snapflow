@@ -31,6 +31,7 @@ export component Overlay inherits Window {
     in property <string> readout-text;
     in property <string> hint-text;
     in property <bool> has-cursor;
+    in property <bool> custom-cursor: true;
     in property <length> cursor-x;
     in property <length> cursor-y;
 
@@ -226,7 +227,7 @@ export component Overlay inherits Window {
         }
     }
 
-    if root.has-cursor : Rectangle {
+    if root.has-cursor && root.custom-cursor : Rectangle {
         x: root.cursor-x - 11px;
         y: root.cursor-y - 1px;
         width: 23px;
@@ -242,7 +243,7 @@ export component Overlay inherits Window {
         }
     }
 
-    if root.has-cursor : Rectangle {
+    if root.has-cursor && root.custom-cursor : Rectangle {
         x: root.cursor-x - 1px;
         y: root.cursor-y - 11px;
         width: 3px;

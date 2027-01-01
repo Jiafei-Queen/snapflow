@@ -251,6 +251,10 @@ impl HudHost for LinuxNotificationHudHost {
     fn dismiss(&mut self, token: u64) {
         let _ = self.commands.send(WorkerCommand::Dismiss { token });
     }
+
+    fn dismiss_on_timeout(&mut self, _token: u64) {
+        // 桌面通知由通知服务管理展示时长，不在应用计时到期时主动关闭。
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +358,48 @@ mod tests {
         assert_eq!(state.shown[0].replaces_id, 0);
         assert_eq!(state.shown[1].replaces_id, 1);
         assert_eq!(state.shown[2].replaces_id, 0);
+        assert_eq!(state.closed, vec![2]);
+    }
+
+    #[test]
+    fn timeout_keeps_notification_until_server_or_explicit_dismiss() {
+        let state = Arc::new(Mutex::new(FakeNotifyState::default()));
+        let mut host = LinuxNotificationHudHost::with_transport(Box::new(FakeTransport {
+            state: state.clone(),
+        }))
+        .unwrap();
+
+        host.show(HudRequest {
+            token: 20,
+            kind: HudKind::Success,
+            message: "已复制".into(),
+            display_bounds: None,
+        })
+        .unwrap();
+        host.dismiss_on_timeout(20);
+        host.show(HudRequest {
+            token: 21,
+            kind: HudKind::Success,
+            message: "已复制".into(),
+            display_bounds: None,
+        })
+        .unwrap();
+        host.dismiss(21);
+        host.show(HudRequest {
+            token: 22,
+            kind: HudKind::Success,
+            message: "已复制".into(),
+            display_bounds: None,
+        })
+        .unwrap();
+
+        let state = state.lock().unwrap();
+        assert_eq!(state.shown.len(), 3);
+        assert_eq!(state.shown[0].replaces_id, 0);
+        // 超时未关闭通知，下一次展示仍复用同一通知 ID。
+        assert_eq!(state.shown[1].replaces_id, 1);
+        assert_eq!(state.shown[2].replaces_id, 0);
+        // 只有显式 dismiss 才关闭桌面通知。
         assert_eq!(state.closed, vec![2]);
     }
 
