@@ -56,7 +56,7 @@ use permission::{
     RESTART_REQUIRED_NOTE, SETTINGS_OPENED_NOTE,
 };
 
-const SUCCESS_HUD_HOLD: Duration = Duration::from_millis(1600);
+const SUCCESS_HUD_HOLD: Duration = Duration::from_millis(3000);
 const EMPTY_HUD_HOLD: Duration = Duration::from_millis(2400);
 const ERROR_HUD_HOLD: Duration = Duration::from_millis(4000);
 const DIALOG_WIDTH: f32 = 460.0;
@@ -862,6 +862,7 @@ struct App {
     permission_visible: bool,
     status_visible: bool,
     status_token: u64,
+    pending_hud_hide_sync: bool,
     diag: SessionDiag,
     console_visible: bool,
     console_page: ConsolePage,
@@ -971,6 +972,7 @@ impl App {
             permission_visible: false,
             status_visible: false,
             status_token: 0,
+            pending_hud_hide_sync: false,
             diag: SessionDiag::default(),
             console_visible: false,
             console_page: ConsolePage::Overview,
@@ -1176,9 +1178,11 @@ impl App {
         if let Some(ocr) = self.awaiting_ocr.take() {
             ocr.cancel.store(true, Ordering::Relaxed);
         }
+        let hud_was_visible = self.status_visible;
         self.hud_host.dismiss(self.status_token);
         self.status_visible = false;
         self.status_token = self.status_token.wrapping_add(1);
+        self.pending_hud_hide_sync = hud_was_visible;
         self.active_action = action;
         self.pending_target = target;
         self.exit_code = 0;
@@ -1199,6 +1203,7 @@ impl App {
             ..SessionDiag::default()
         };
 
+        let hud_hide_sync = std::mem::take(&mut self.pending_hud_hide_sync);
         let mut needs_hidden_sync = false;
         if self.capture_service.capabilities().excludes_own_windows {
             self.hide_translate_without_restore();
@@ -1211,7 +1216,7 @@ impl App {
                 console_was_visible,
                 translate_was_visible,
             );
-            if hid_any {
+            if hid_any || hud_hide_sync {
                 if let Err(error) = self.window_host.prepare_hide_own_windows() {
                     eprintln!("Warning: failed to prepare hidden windows before capture: {error}");
                 }
@@ -1225,7 +1230,7 @@ impl App {
                 let _ = self.translate_window.hide();
                 self.translate_visible = false;
             }
-            needs_hidden_sync = hid_any;
+            needs_hidden_sync = hid_any || hud_hide_sync;
         }
 
         if needs_hidden_sync {

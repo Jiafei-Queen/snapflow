@@ -49,6 +49,89 @@ pub fn parse_active_window_reply(value: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct HudPlacementRequest {
+    pub pid: u32,
+    pub app_id: String,
+    pub title: String,
+    pub geometry: crate::capture::LogicalRect,
+    pub previous_window_id: Option<String>,
+}
+
+/// 生成定位 SnapFlow 状态 HUD 并归还焦点的脚本。
+///
+/// HUD 使用 OSD/置顶层且跳过任务栏/切换器；映射后把焦点还给触发前窗口，避免抢焦点。
+pub fn build_place_hud_script(request: &HudPlacementRequest) -> String {
+    let pid = request.pid;
+    let app_id = js_string_literal(&request.app_id.to_ascii_lowercase());
+    let title = js_string_literal(&request.title);
+    let x = request.geometry.x;
+    let y = request.geometry.y;
+    let width = request.geometry.width;
+    let height = request.geometry.height;
+    let previous_id = request
+        .previous_window_id
+        .as_deref()
+        .map(js_string_literal)
+        .unwrap_or_else(|| "null".into());
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowAppId = {app_id};
+var __snapflowTitle = {title};
+var __snapflowPreviousId = {previous_id};
+function __snapflowMatches(window) {{
+  if (!window || Number(window.pid) !== __snapflowPid) return false;
+  var caption = String(window.caption || "");
+  var captionNormal = String(window.captionNormal || "");
+  if (caption !== __snapflowTitle && captionNormal !== __snapflowTitle) return false;
+  return String(window.resourceClass || "").toLowerCase() === __snapflowAppId;
+}}
+var __snapflowWindows = workspace.stackingOrder || [];
+var __snapflowTarget = null;
+for (var i = __snapflowWindows.length - 1; i >= 0; i--) {{
+  if (__snapflowMatches(__snapflowWindows[i])) {{
+    __snapflowTarget = __snapflowWindows[i];
+    break;
+  }}
+}}
+if (!__snapflowTarget) {{
+  return {{ found: false }};
+}}
+var __snapflowPrevious = null;
+if (__snapflowPreviousId !== null) {{
+  for (var j = 0; j < __snapflowWindows.length; j++) {{
+    if (String(__snapflowWindows[j].internalId) === __snapflowPreviousId) {{
+      __snapflowPrevious = __snapflowWindows[j];
+      break;
+    }}
+  }}
+}}
+try {{
+  try {{ __snapflowTarget.noBorder = true; }} catch (innerError) {{}}
+  try {{ __snapflowTarget.onScreenDisplay = true; }} catch (innerError) {{}}
+  __snapflowTarget.keepAbove = true;
+  __snapflowTarget.skipTaskbar = true;
+  __snapflowTarget.skipPager = true;
+  __snapflowTarget.skipSwitcher = true;
+  __snapflowTarget.frameGeometry = {{ x: {x}, y: {y}, width: {width}, height: {height} }};
+  workspace.raiseWindow(__snapflowTarget);
+}} catch (error) {{
+  return {{ found: true, ok: false, error: String(error) }};
+}}
+var __snapflowRestored = false;
+if (__snapflowPrevious
+    && String(__snapflowPrevious.internalId) !== String(__snapflowTarget.internalId)) {{
+  try {{
+    workspace.activeWindow = __snapflowPrevious;
+    __snapflowRestored = true;
+  }} catch (error) {{}}
+}}
+return {{ found: true, ok: true, restored: __snapflowRestored }};
+"#
+    )
+}
+
 /// 生成定位、全屏/置顶并激活 SnapFlow 覆盖窗口的 JS body。
 ///
 /// `x`/`y`/`width`/`height` 来自 Wayland 逻辑几何，作为 KWin 输出匹配失败时的几何兜底。
@@ -444,6 +527,27 @@ mod tests {
         assert!(script.contains("window.skipSwitcher = false;"));
         assert!(script.contains("Number(window.pid) !== __snapflowPid"));
     }
+    #[test]
+    fn hud_script_matches_own_window_places_bottom_and_restores_focus() {
+        let script = build_place_hud_script(&HudPlacementRequest {
+            pid: 88,
+            app_id: "SnapFlow".into(),
+            title: "SnapFlow Status".into(),
+            geometry: LogicalRect::new(100.0, 1200.0, 280.0, 44.0),
+            previous_window_id: Some("uuid-prev".into()),
+        });
+        assert!(script.contains("var __snapflowPid = 88;"));
+        assert!(script.contains("var __snapflowAppId = \"snapflow\";"));
+        assert!(script.contains("var __snapflowTitle = \"SnapFlow Status\";"));
+        assert!(script.contains("var __snapflowPreviousId = \"uuid-prev\";"));
+        assert!(script.contains("x: 100, y: 1200, width: 280, height: 44"));
+        assert!(script.contains("__snapflowTarget.onScreenDisplay = true;"));
+        assert!(script.contains("__snapflowTarget.keepAbove = true;"));
+        assert!(script.contains("__snapflowTarget.skipTaskbar = true;"));
+        assert!(script.contains("workspace.activeWindow = __snapflowPrevious;"));
+        assert!(!script.contains("workspace.activeWindow = __snapflowTarget;"));
+    }
+
     #[test]
     fn active_window_script_parses_id_and_ignores_blank_values() {
         let script = build_active_window_script(77);

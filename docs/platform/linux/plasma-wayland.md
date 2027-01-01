@@ -36,7 +36,7 @@
 | 门户改键 | 已验证：控制台“在系统设置中配置”打开“快捷键 — 系统设置”；将剪贴板快捷键改为 `Ctrl+Alt+S` 后旧快捷键不再触发、新快捷键立即触发，重启后仍为 `Ctrl+Alt+S` |
 | 翻译动作 | 已验证：`Alt+Shift+T` 框选后出现 `SnapFlow Translate` 窗口并成为活动窗口，剪贴板内容保持不变；再次采集时翻译窗口被正确隐藏并在取消后恢复 |
 | 剪贴板属主生命周期 | 已验证：常驻实例写剪贴板后空闲仍可读，再次写入替换数据源；无驻留实例时独立属主进程在父进程退出后可读、被其他应用复制后新内容可读；旧的一次性属主进程会驻留到 600s 超时（见已知限制） |
-| 托盘 / 自启动 / 通知 | 托盘 SNI 属性与 DBusMenu 菜单项（打开控制台、OCR 到剪贴板、OCR 到翻译窗口、暂停/恢复热键、退出）通过 `40-tray.sh` 逐项验证；暂停期间热键不触发、恢复后重新生效，退出释放 SNI 总线名与 KWin 临时目录。控制台设置页开启“登录时启动”生成 `~/.config/autostart/snapflow.desktop`（`Exec=<bin> run`，`desktop-file-validate` 通过）。成功、未识别到文字、采集失败三类通知载荷（summary/body/urgency/desktop-entry）通过 `50-notifications.sh` 验证；面板图标的实际鼠标点击弹出菜单仍未人工确认 |
+| 托盘 / 自启动 / HUD | 托盘 SNI 属性与 DBusMenu 菜单项（打开控制台、OCR 到剪贴板、OCR 到翻译窗口、暂停/恢复热键、退出）通过 `40-tray.sh` 逐项验证；暂停期间热键不触发、恢复后重新生效，退出释放 SNI 总线名与 KWin 临时目录。控制台设置页开启“登录时启动”生成 `~/.config/autostart/snapflow.desktop`（`Exec=<bin> run`，`desktop-file-validate` 通过）。成功、未识别到文字、采集失败三类 HUD 通过 `50-hud.sh` 验证：KDE 下使用 `SnapFlow Status` Slint 窗口显示在目标输出底部居中，置顶/跳过任务栏与切换器、不抢焦点，成功 HUD 约 3 秒后消失且下一轮采集不会截入 HUD；面板图标的实际鼠标点击弹出菜单仍未人工确认 |
 | 自身窗口关闭动画残影 | 已验证：`60-kwin-compat.sh --iterations 5` 在控制台遮挡 fixture 的场景下截图并框选原文，5/5 次 OCR 均读取到被遮挡的 fixture 文本，未出现控制台关闭动画残影（KWin 6.7.4） |
 | 锁屏/解锁 | 已验证：`30-lock-resume.sh` 通过（11 pass，2 skip：OCR pending 与不执行挂起）。空闲锁屏时 `capture-frame` 返回非零退出码且不生成文件，错误为“屏幕已锁定，解锁后才能采集”；覆盖层显示中锁屏会取消覆盖层且不提交 OCR，解锁后无残留覆盖层，常驻实例存活并恢复触发 |
 | 触发→覆盖可见延迟 | 常驻模式、无自身窗口、debug 构建：capture ready p50 467.8ms / p95 472.9ms（n=10）；Presented p50 530.1ms / p95 534.8ms（n=10） |
@@ -126,7 +126,7 @@ src/platform/linux/
 - `DismissFocus::RestorePrevious` 在关闭时通过 KWin 脚本把焦点还给记录的先前活动窗口（窗口已关闭则忽略）；`KeepCurrent` 不主动改焦点。随后清理 SnapFlow 覆盖窗口的 `keepAbove`/跳过任务栏/切换器状态；所有脚本执行完即卸载，不残留全局规则。
 - 关闭/取消/失败后，由 App 现有的 `HiddenWindowTracker` 按业务状态延迟恢复此前可见的普通窗口；再次触发在覆盖层/采集进行期间被忽略，不创建第二个覆盖层。
 - 常驻模式在事件循环真正启动后通过 `Timer::single_shot` 重新排空一次 `WakeHandle`，避免初始化阶段被合并的唤醒丢失，导致后续托盘、实例命令或热键事件滞留。
-- Linux 状态提示使用桌面通知：应用侧展示计时只结束本地 HUD 状态并允许一次性进程退出，超时不会调用 `CloseNotification`，通知实际停留时长由桌面通知服务管理；替换通知或开始新采集时仍显式关闭旧通知。
+- KDE 状态 HUD 使用 Slint `StatusHud`（标题 `SnapFlow Status`）并显示在目标输出底部居中，不采用系统通知；显示前记录当前活动窗口，映射后由 KWin 脚本设置 `onScreenDisplay`/置顶/跳过任务栏与切换器并归还焦点，隐藏时销毁窗口。开始新一轮采集前会等待 KWin 确认自身窗口不可见，避免 HUD 进入截图。非 KDE Linux 会话仍保留桌面通知回退实现。
 
 ## 自身窗口隐藏与普通窗口激活
 
@@ -163,7 +163,7 @@ src/platform/linux/
 
 - `10-display-mapping.sh`：输出枚举、逐输出采集、无效显示名、光标输出选择、覆盖层几何、分数缩放下的 OCR 选区映射（本机 2560×1440 / 1.0 通过）。
 - `40-tray.sh`：SNI 属性、DBusMenu 菜单项、暂停/恢复热键、覆盖层期间动作、退出清理（本机通过）。
-- `50-notifications.sh`：成功、未识别到文字、采集失败通知载荷、剪贴板保护与成功通知不被应用计时提前关闭（本机通过）。
+- `50-hud.sh`：成功、未识别到文字、采集失败三类底部居中状态 HUD、焦点不抢占、成功 HUD 持续约 3 秒且开始新采集前已隐藏（本机通过）。
 - `60-kwin-compat.sh`：控制台遮挡 fixture 后截图 OCR，检测关闭动画残影与 `prepare_hide` 诊断（本机 5 次迭代通过）。
 - `90-regression.sh`：真实热键触发、OCR 到剪贴板、翻译窗口、延迟日志收集（本机通过）。
 - `30-lock-resume.sh`：交互式锁屏/解锁验证；支持从 SSH/远程 shell 通过 logind 定位图形 Wayland 会话。本机真实会话通过（11 pass，2 skip：OCR pending、未执行挂起）。

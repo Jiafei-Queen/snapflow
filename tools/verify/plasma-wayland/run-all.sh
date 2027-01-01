@@ -6,7 +6,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 SUITES=(
   "10-display-mapping.sh"
   "40-tray.sh"
-  "50-notifications.sh"
+  "50-hud.sh"
   "60-kwin-compat.sh"
   "90-regression.sh"
 )

@@ -7,6 +7,7 @@ pub mod clipboard;
 pub mod diag;
 pub mod hotkeys;
 pub mod hud;
+pub mod hud_window;
 pub mod kwin;
 pub mod overlay;
 pub mod readiness;

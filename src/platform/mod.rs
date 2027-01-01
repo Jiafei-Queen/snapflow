@@ -104,6 +104,11 @@ pub fn create_app_window_host() -> Box<dyn AppWindowHost> {
 pub fn create_hud_host() -> Result<Box<dyn HudHost>, HudError> {
     #[cfg(target_os = "linux")]
     {
+        use crate::platform::linux::session::{DesktopEnvironment, LinuxSession};
+        let session = LinuxSession::detect();
+        if session.is_wayland() && session.desktop == DesktopEnvironment::Kde {
+            return Ok(Box::new(linux::hud_window::KdeHudHost::new()));
+        }
         Ok(Box::new(linux::hud::LinuxNotificationHudHost::new()?))
     }
     #[cfg(not(target_os = "linux"))]

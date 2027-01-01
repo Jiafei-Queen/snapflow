@@ -11,7 +11,8 @@ Run from a terminal inside the Plasma Wayland session. The scripts need:
 - `target/debug/snapflow` (or set `SNAPFLOW_VERIFY_BIN=/path/to/snapflow`).
 - An installed `snapflow.desktop` with the KDE restricted screenshot interface
   (`tools/package/linux-install-user.sh --bin <binary>`).
-- Python 3 with Pillow, Tk, and `python3-dbus` for the tray/notification probes.
+- Python 3 with Pillow, Tk, and `python3-dbus` for the fixture, tray, and
+  geometry probes.
 - Read/write access to `/dev/uinput` for synthetic pointer and keyboard input.
 - For OCR-based checks: the OCR model installed in the normal SnapFlow model
   directory (or `SNAPFLOW_MODEL_DIR`).
@@ -27,7 +28,7 @@ save artifacts (logs, JSON probes, screenshots where applicable, and
 20-hotplug.sh           interactive output unplug/replug and scale/resolution changes
 30-lock-resume.sh       interactive lock/unlock (unlock needs the real password)
 40-tray.sh              SNI properties and DBusMenu actions
-50-notifications.sh     success / no-text / failure notification payloads
+50-hud.sh              success / no-text / failure bottom-center HUD window
 60-kwin-compat.sh       close-animation ghost detection through OCR
 90-regression.sh        fast end-to-end capture/OCR/translation smoke test
 run-all.sh              non-interactive suites (10, 40, 50, 60, 90)
@@ -41,8 +42,6 @@ Common helpers:
   key chords.
 - `sni_probe.py` — reads SnapFlow's StatusNotifierItem and invokes DBusMenu
   actions.
-- `notify_monitor.py` — parses `org.freedesktop.Notifications.Notify` calls from
-  `dbus-monitor` output.
 - `kwin_probe` (cargo example under `examples/kwin_probe.rs`) — reads KWin
   window/cursor state for assertions and places the test fixture.
 
