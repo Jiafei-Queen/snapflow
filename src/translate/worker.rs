@@ -1,5 +1,7 @@
 //! 翻译工作线程：独占本地翻译模型，完成段落翻译与场景合成后回传主线程。
 
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +46,12 @@ pub struct TranslateReady {
 }
 
 pub struct TranslateWorker {
-    messages: Sender<TranslateJob>,
+    messages: Sender<WorkerMessage>,
+}
+
+enum WorkerMessage {
+    Job(TranslateJob),
+    Unload(Sender<()>),
 }
 
 impl TranslateWorker {
@@ -54,7 +61,7 @@ impl TranslateWorker {
         on_result: impl Fn(TranslateReady) + Send + 'static,
     ) -> Result<Self, TranslateError> {
         let models_root = models_root.as_ref().to_path_buf();
-        let (messages, receiver) = mpsc::channel::<TranslateJob>();
+        let (messages, receiver) = mpsc::channel::<WorkerMessage>();
         thread::Builder::new()
             .name("snapflow-translate".into())
             .spawn(move || worker_loop(models_root, threads, receiver, on_result))
@@ -64,7 +71,17 @@ impl TranslateWorker {
 
     pub fn submit(&self, job: TranslateJob) -> Result<(), TranslateError> {
         self.messages
-            .send(job)
+            .send(WorkerMessage::Job(job))
+            .map_err(|_| TranslateError::Runtime("translation thread exited".into()))
+    }
+
+    /// 卸载当前已加载的翻译会话并等待完成，便于删除或替换模型文件。
+    pub fn unload_model(&self) -> Result<(), TranslateError> {
+        let (done, wait) = mpsc::channel();
+        self.messages
+            .send(WorkerMessage::Unload(done))
+            .map_err(|_| TranslateError::Runtime("translation thread exited".into()))?;
+        wait.recv()
             .map_err(|_| TranslateError::Runtime("translation thread exited".into()))
     }
 }
@@ -72,20 +89,49 @@ impl TranslateWorker {
 fn worker_loop(
     models_root: PathBuf,
     threads: usize,
-    receiver: Receiver<TranslateJob>,
+    receiver: Receiver<WorkerMessage>,
     on_result: impl Fn(TranslateReady),
 ) {
     let mut translator: Option<LocalTranslator> = None;
-    while let Ok(job) = receiver.recv() {
-        let started = Instant::now();
-        let mut timings = TranslateTimings::default();
-        let outcome = process_job(&models_root, threads, &mut translator, &job, &mut timings);
-        timings.total = started.elapsed();
-        on_result(TranslateReady {
-            generation: job.generation,
-            outcome,
-            timings,
-        });
+    while let Ok(message) = receiver.recv() {
+        match message {
+            WorkerMessage::Job(job) => {
+                let started = Instant::now();
+                let mut timings = TranslateTimings::default();
+                let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                    process_job(&models_root, threads, &mut translator, &job, &mut timings)
+                })) {
+                    Ok(outcome) => outcome,
+                    Err(payload) => {
+                        translator = None;
+                        Err(TranslateError::Runtime(format!(
+                            "translation worker panicked: {}",
+                            panic_message(payload)
+                        )))
+                    }
+                };
+                timings.total = started.elapsed();
+                on_result(TranslateReady {
+                    generation: job.generation,
+                    outcome,
+                    timings,
+                });
+            }
+            WorkerMessage::Unload(done) => {
+                translator = None;
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".into()
     }
 }
 
@@ -220,5 +266,34 @@ mod tests {
         let mut timings = TranslateTimings::default();
         let result = process_job(Path::new("models"), 1, &mut translator, &job, &mut timings);
         assert!(matches!(result, Err(TranslateError::Cancelled)));
+    }
+
+    #[test]
+    fn unload_model_completes_and_keeps_worker_alive() {
+        let (tx, rx) = mpsc::channel();
+        let worker = TranslateWorker::spawn("models", 1, move |ready| {
+            let _ = tx.send(ready);
+        })
+        .unwrap();
+
+        worker.unload_model().unwrap();
+
+        worker
+            .submit(TranslateJob {
+                generation: 7,
+                blocks: vec![],
+                crop: CropRgba {
+                    width: 2,
+                    height: 2,
+                    data: vec![0; 16],
+                },
+                display_scale: 1.0,
+                target: Language::Zh,
+                cancel: Arc::new(AtomicBool::new(false)),
+            })
+            .unwrap();
+        let ready = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(ready.generation, 7);
+        assert!(ready.outcome.unwrap().is_none());
     }
 }

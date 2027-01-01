@@ -3024,6 +3024,7 @@ impl App {
         match outcome {
             Ok(path) => {
                 let path = std::path::absolute(&path).unwrap_or(path);
+                let _ = self.translate_worker.unload_model();
                 self.refresh_translate_models();
                 self.set_toast(format!("翻译模型已下载到：{}", path.display()));
             }
@@ -3063,6 +3064,7 @@ impl App {
             return;
         }
         self.pending_translate_model_delete = None;
+        let _ = self.translate_worker.unload_model();
         match translate_store::uninstall(&self.translate_models_root, pair_spec) {
             Ok(path) => {
                 self.refresh_translate_models();

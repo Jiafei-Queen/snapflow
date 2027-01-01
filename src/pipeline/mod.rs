@@ -3,6 +3,8 @@
 //! OCR 线程独占推理会话；主线程只提交冻结帧与选区，并按请求代号接收结果。
 //! 翻译模式额外返回 OCR 文本块几何与裁剪后的 RGBA 图像，供译画面板合成使用。
 
+use std::any::Any;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +28,8 @@ pub enum PipelineError {
     View(#[from] CaptureError),
     #[error("OCR thread exited")]
     WorkerExited,
+    #[error("OCR thread panicked: {0}")]
+    WorkerPanicked(String),
     #[error("failed to start OCR thread: {0}")]
     Spawn(String),
     #[error("failed to initialize inference environment: {0}")]
@@ -155,9 +159,11 @@ fn worker_loop(
         match message {
             WorkerMessage::Job(job) => {
                 let started = Instant::now();
-                let result = process_job(&mut session, &model_dir, force_gpu, &job);
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    process_job(&mut session, &model_dir, force_gpu, &job)
+                }));
                 let (outcome, details, timings) = match result {
-                    Ok((outcome, details, model_load, ocr)) => (
+                    Ok(Ok((outcome, details, model_load, ocr))) => (
                         outcome,
                         details,
                         OcrTimings {
@@ -166,7 +172,7 @@ fn worker_loop(
                             total: started.elapsed(),
                         },
                     ),
-                    Err((error, model_load, ocr)) => (
+                    Ok(Err((error, model_load, ocr))) => (
                         Err(error),
                         None,
                         OcrTimings {
@@ -175,6 +181,18 @@ fn worker_loop(
                             total: started.elapsed(),
                         },
                     ),
+                    Err(payload) => {
+                        session = None;
+                        (
+                            Err(PipelineError::WorkerPanicked(panic_message(payload))),
+                            None,
+                            OcrTimings {
+                                model_load: Duration::ZERO,
+                                ocr: Duration::ZERO,
+                                total: started.elapsed(),
+                            },
+                        )
+                    }
                 };
                 on_result(OcrReady {
                     generation: job.generation,
@@ -290,6 +308,16 @@ fn build_details(
         height: rect.height,
         rgba,
     })
+}
+
+fn panic_message(payload: Box<dyn Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".into()
+    }
 }
 
 #[cfg(test)]
