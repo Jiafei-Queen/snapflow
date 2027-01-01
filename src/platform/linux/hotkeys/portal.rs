@@ -15,14 +15,15 @@ use zbus::{MatchRule, message::Type as MessageType};
 
 use crate::hotkey::{HotkeyAction, HotkeyBindings, Key, KeyChord};
 use crate::platform::contract::{
-    CapturedHotkey, HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyError, HotkeyEvent,
-    HotkeyEventSink, HotkeyMode, HotkeyService,
+    APP_ID, CapturedHotkey, HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyError,
+    HotkeyEvent, HotkeyEventSink, HotkeyMode, HotkeyService,
 };
 use crate::platform::linux::diag;
 
 const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 const GLOBAL_SHORTCUTS_IFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
+const HOST_REGISTRY_IFACE: &str = "org.freedesktop.host.portal.Registry";
 const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
 const SESSION_IFACE: &str = "org.freedesktop.portal.Session";
 
@@ -206,9 +207,11 @@ impl PortalHotkeyService {
             sink(HotkeyEvent::Applied {
                 effective: existing,
             });
-        } else {
-            let _ = cmd_tx.send(WorkerCommand::Bind(init_bindings));
         }
+        // 即使 ListShortcuts 已返回持久化绑定，也必须重新 BindShortcuts：
+        // xdg-desktop-portal-kde 在新会话里只有 BindShortcuts 才会重新激活
+        // KGlobalAccel 动作；配置未变化时门户会立即确认而不重复弹窗。
+        let _ = cmd_tx.send(WorkerCommand::Bind(init_bindings));
 
         Ok(Self {
             version,
@@ -301,11 +304,38 @@ fn request_object_path(conn: &Connection, handle_token: &str) -> Result<String, 
     ))
 }
 
+fn register_host_app_id(conn: &Connection) {
+    let started = Instant::now();
+    let result = (|| -> Result<(), zbus::Error> {
+        let registry = Proxy::new(conn, PORTAL_BUS, PORTAL_PATH, HOST_REGISTRY_IFACE)?;
+        let options: HashMap<&str, Value<'_>> = HashMap::new();
+        registry.call_method("Register", &(APP_ID, options))?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => diag::log_call(
+            "portal",
+            "host.Registry.Register",
+            started.elapsed(),
+            "ok",
+        ),
+        Err(error) => diag::log_info(
+            "portal",
+            &format!(
+                "host app registry unavailable or already set ({error}); continuing with portal session"
+            ),
+        ),
+    }
+}
+
 fn create_portal_session()
 -> Result<(Connection, u32, OwnedObjectPath, Option<HotkeyDisplayBindings>), HotkeyError> {
     let conn = Connection::session().map_err(|error| {
         HotkeyError::unavailable(format!("cannot connect to session D-Bus: {error}"))
     })?;
+    // 从终端直接启动时 xdg-desktop-portal 无法从 systemd/desktop 启动上下文推导 app id，
+    // 需要在同一连接上先注册宿主 app id，否则 GlobalShortcuts.CreateSession 返回 NotAllowed。
+    register_host_app_id(&conn);
     let portal = Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, GLOBAL_SHORTCUTS_IFACE).map_err(
         |error| HotkeyError::unavailable(format!("GlobalShortcuts portal proxy failed: {error}")),
     )?;
