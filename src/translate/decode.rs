@@ -1,7 +1,7 @@
 //! Opus-MT（Marian）批处理与 KV 缓存解码器。
 //!
-//! 同时支持合并式 KV 缓存模型（`decoder_model_merged_*.onnx`）与无缓存旧版模型，
-//! 并在多段贪心解码中动态压缩已结束的序列，在单词束搜索中按束宽批量前向。
+//! 合并式 KV 缓存模型（`decoder_model_merged_*.onnx`）采用多段批量束搜索（beam search），
+//! 共享同段编码器状态并在段落完成时即时压缩活跃批次；旧版无缓存模型保留贪心批量解码与单词束搜索回退。
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ use ort::value::{DynValue, Tensor, TensorRef};
 
 use super::TranslateError;
 
-/// 贪心在个别短词上会输出“舒服 舒适”这类并列近义词；此时用小束宽搜索重选一个候选。
+/// 默认束宽（与 Opus-MT `en-zh` 的 `generation_config.json` 对齐）。
 pub(super) const BEAM_SIZE: usize = 4;
 
 /// 合并式解码器（`decoder_model_merged_*.onnx`）的 KV 缓存 I/O 规格。
@@ -107,14 +107,18 @@ impl DecoderKvSpec {
     }
 }
 
-/// 若尾部出现周期为 1..=3 的连续重复，返回周期长度。
+/// 若尾部出现明显的连续重复循环（单 token 至少 4 次、2–3 token 周期至少 3 次），返回周期长度。
+/// 阈值避开正常中文叠词（如“慢慢”“一步一步”）和三点省略号，同时迅速截断模型死循环。
 pub(super) fn trailing_repeat_period(tokens: &[i64]) -> Option<usize> {
-    for period in 1..=3 {
-        if tokens.len() < period * 2 {
+    for (period, min_repeats) in [(1usize, 4usize), (2, 3), (3, 3)] {
+        if tokens.len() < period * min_repeats {
             continue;
         }
         let len = tokens.len();
-        if tokens[len - period..len] == tokens[len - period * 2..len - period] {
+        let unit = &tokens[len - period..len];
+        let repeated = (2..=min_repeats)
+            .all(|rep| &tokens[len - period * rep..len - period * (rep - 1)] == unit);
+        if repeated {
             return Some(period);
         }
     }
@@ -316,8 +320,142 @@ fn extract_last_step_logits<'a>(
     Ok((dims[1] as usize, dims[2] as usize, data))
 }
 
+#[derive(Clone)]
+struct Beam {
+    last_token: i64,
+    generated: Vec<i64>,
+    score: f32,
+}
+
+struct FinishedHyp {
+    norm_score: f32,
+    tokens: Vec<i64>,
+}
+
+struct BeamItemState {
+    max_steps: usize,
+    beams: Vec<Beam>,
+    finished: Vec<FinishedHyp>,
+}
+
+impl BeamItemState {
+    fn new(start_token_id: i64, max_steps: usize) -> Self {
+        Self {
+            max_steps,
+            beams: vec![Beam {
+                last_token: start_token_id,
+                generated: Vec::new(),
+                score: 0.0,
+            }],
+            finished: Vec::new(),
+        }
+    }
+
+    fn best_tokens(self) -> Vec<i64> {
+        if let Some(best) = self.finished.into_iter().next() {
+            return best.tokens;
+        }
+        self.beams
+            .into_iter()
+            .next()
+            .map(|beam| beam.generated)
+            .unwrap_or_default()
+    }
+}
+
+/// 按标准束搜索（HuggingFace `BeamSearchScorer`）规则推进单条序列一步：
+/// - 仅当 EOS 落在联合排序前 `beam_size` 名内时才收入 `finished`，避免低概率 EOS 截断长句；
+/// - 触发尾部循环的候选直接跳过，不污染完成队列；
+/// - 当 `finished` 满 `beam_size` 条且最差完成分 ≥ 最优活跃候选的当前长度归一化分时提前结束。
 #[allow(clippy::too_many_arguments)]
-pub(super) fn greedy_decode_batch_kv(
+fn step_item_beams(
+    item: &mut BeamItemState,
+    logits_data: &[f32],
+    row_offset_slots: usize,
+    steps: usize,
+    vocab: usize,
+    step: usize,
+    beam_size: usize,
+    eos_token_id: i64,
+    pad_token_id: i64,
+) -> (Vec<usize>, bool) {
+    let old_k = item.beams.len();
+    let per_beam_k = beam_size * 2;
+    let mut candidates: Vec<(f32, usize, i64)> = Vec::with_capacity(old_k * per_beam_k);
+    for (local_slot, beam) in item.beams.iter().enumerate() {
+        let global_slot = row_offset_slots + local_slot;
+        let row_offset = (global_slot * steps + (steps - 1)) * vocab;
+        let row_logits = &logits_data[row_offset..row_offset + vocab];
+        for (token, logp) in top_log_probs(row_logits, pad_token_id, per_beam_k) {
+            candidates.push((beam.score + logp, local_slot, token));
+        }
+    }
+    candidates.sort_by(|left, right| right.0.total_cmp(&left.0));
+
+    let mut next_beams = Vec::with_capacity(beam_size);
+    let mut parent_slots = Vec::with_capacity(beam_size);
+    for (rank, &(score, local_slot, token)) in candidates.iter().enumerate() {
+        if token == eos_token_id {
+            if rank < beam_size {
+                let tokens = item.beams[local_slot].generated.clone();
+                let norm_score = score / (tokens.len() + 1) as f32;
+                let pos = item
+                    .finished
+                    .partition_point(|hyp| hyp.norm_score > norm_score);
+                item.finished.insert(pos, FinishedHyp { norm_score, tokens });
+                if item.finished.len() > beam_size {
+                    item.finished.truncate(beam_size);
+                }
+            }
+            continue;
+        }
+        if next_beams.len() >= beam_size {
+            if rank >= beam_size {
+                break;
+            }
+            continue;
+        }
+        let mut generated = item.beams[local_slot].generated.clone();
+        generated.push(token);
+        if trailing_repeat_period(&generated).is_some() {
+            continue;
+        }
+        next_beams.push(Beam {
+            last_token: token,
+            generated,
+            score,
+        });
+        parent_slots.push(row_offset_slots + local_slot);
+    }
+
+    let reached_limit = step + 1 >= item.max_steps;
+    let is_done = if next_beams.is_empty() || reached_limit {
+        true
+    } else if item.finished.len() >= beam_size {
+        // 标准 Marian early_stopping：收集满 beam_size 条进入前 beam_size 名的完整候选即停止。
+        true
+    } else if let Some(best_finished) = item.finished.first() {
+        // 严格分枝定界剪枝：后续每步 logp <= 0，活跃束即便跑满 max_steps 也不可能超过此上界。
+        let max_possible_norm = next_beams[0].score / (item.max_steps + 1) as f32;
+        best_finished.norm_score >= max_possible_norm
+    } else {
+        false
+    };
+
+    // 若所有候选都因重复被过滤且尚无完成序列，保留上一步最优前缀避免返回空译文。
+    if !next_beams.is_empty() || !item.finished.is_empty() {
+        item.beams = next_beams;
+    }
+
+    (parent_slots, is_done)
+}
+
+/// 合并式 KV 缓存的多段批量束搜索：
+/// - 步 0 以 `batch = N` 一次算出全部段落的首步 logits 与编码器 cross-attention K/V；
+/// - 步 ≥ 1 仅在段落结束或束宽变化时重排/压缩编码器状态，否则零拷贝复用；
+/// - 任意段落完成后立即从活跃批次移除，避免后续步骤继续为其付费。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn beam_decode_batch_kv(
     decoder: &mut Session,
     kv_spec: &DecoderKvSpec,
     mut hidden: DynValue,
@@ -328,25 +466,40 @@ pub(super) fn greedy_decode_batch_kv(
     eos_token_id: i64,
     pad_token_id: i64,
     max_steps: &[usize],
+    beam_size: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<Vec<i64>>, TranslateError> {
+    let beam_size = beam_size.max(1);
     let total = max_steps.len();
     let max_all_steps = max_steps.iter().copied().max().unwrap_or(0);
-    let mut generated = vec![Vec::new(); total];
-    let mut active: Vec<usize> = (0..total).collect();
-    let mut cur_tokens = vec![start_token_id; total];
+    let mut items: Vec<BeamItemState> = max_steps
+        .iter()
+        .map(|&limit| BeamItemState::new(start_token_id, limit))
+        .collect();
+    let mut active_items: Vec<usize> = (0..total).filter(|&i| max_steps[i] > 0).collect();
+    if active_items.len() < total && !active_items.is_empty() {
+        hidden = gather_hidden_tensor(&hidden, enc_len, d_model, &active_items)?;
+        enc_mask = gather_rows(&enc_mask, enc_len, &active_items);
+    }
+
     let mut dec_kv: Option<Vec<DynValue>> = None;
     let mut enc_kv: Option<Vec<DynValue>> = None;
 
     for step in 0..max_all_steps {
-        if active.is_empty() {
+        if active_items.is_empty() {
             break;
         }
         if cancel.load(Ordering::Relaxed) {
             return Err(TranslateError::Cancelled);
         }
-        let cur_b = active.len();
-        let use_cache = step > 0;
+
+        let mut cur_tokens = Vec::with_capacity(active_items.len() * beam_size);
+        for &item_idx in &active_items {
+            for beam in &items[item_idx].beams {
+                cur_tokens.push(beam.last_token);
+            }
+        }
+        let cur_b = cur_tokens.len();
         let mut outputs = run_decoder_kv_step(
             decoder,
             kv_spec,
@@ -355,62 +508,75 @@ pub(super) fn greedy_decode_batch_kv(
             &enc_mask,
             &cur_tokens,
             &hidden,
-            use_cache,
+            step > 0,
             dec_kv.as_deref(),
             enc_kv.as_deref(),
         )?;
 
-        let mut keep_slots = Vec::with_capacity(cur_b);
-        let mut next_tokens = Vec::with_capacity(cur_b);
+        let mut next_active_items = Vec::with_capacity(active_items.len());
+        let mut next_dec_parents = Vec::with_capacity(active_items.len() * beam_size);
+        let mut next_enc_parents = Vec::with_capacity(active_items.len() * beam_size);
+        let mut enc_layout_unchanged = true;
         {
             let (steps, vocab, data) = extract_last_step_logits(&outputs, cur_b)?;
-            for (slot, &item_idx) in active.iter().enumerate() {
-                let row_offset = (slot * steps + (steps - 1)) * vocab;
-                let token = argmax_logits(&data[row_offset..row_offset + vocab], pad_token_id);
-                if token == eos_token_id {
-                    continue;
+            let mut row_cursor = 0usize;
+            for &item_idx in &active_items {
+                let old_k = items[item_idx].beams.len();
+                let (parents, is_done) = step_item_beams(
+                    &mut items[item_idx],
+                    data,
+                    row_cursor,
+                    steps,
+                    vocab,
+                    step,
+                    beam_size,
+                    eos_token_id,
+                    pad_token_id,
+                );
+                if is_done {
+                    enc_layout_unchanged = false;
+                } else {
+                    let new_k = items[item_idx].beams.len();
+                    if new_k != old_k {
+                        enc_layout_unchanged = false;
+                    }
+                    next_active_items.push(item_idx);
+                    next_dec_parents.extend_from_slice(&parents);
+                    next_enc_parents.resize(next_enc_parents.len() + new_k, row_cursor);
                 }
-                let seq = &mut generated[item_idx];
-                seq.push(token);
-                if let Some(period) = trailing_repeat_period(seq) {
-                    let keep = seq.len() - period;
-                    seq.truncate(keep);
-                    continue;
-                }
-                if seq.len() >= max_steps[item_idx] {
-                    continue;
-                }
-                keep_slots.push(slot);
-                next_tokens.push(token);
+                row_cursor += old_k;
             }
         }
-        if keep_slots.is_empty() {
+        if next_active_items.is_empty() {
             break;
         }
 
-        let mut next_dec_kv =
+        let step_dec_kv =
             take_present_kv(&mut outputs, &kv_spec.present_dec_k, &kv_spec.present_dec_v)?;
-        let mut next_enc_kv = if step == 0 {
+        let cur_enc_kv = if step == 0 {
             take_present_kv(&mut outputs, &kv_spec.present_enc_k, &kv_spec.present_enc_v)?
         } else {
             enc_kv.take().expect("encoder KV cache initialized at step 0")
         };
         drop(outputs);
 
-        // 有短段提前结束时立即压缩批次，避免后续步骤继续为已完成段落付费。
-        if keep_slots.len() < cur_b {
-            next_dec_kv = gather_kv_vec(&next_dec_kv, &keep_slots)?;
-            next_enc_kv = gather_kv_vec(&next_enc_kv, &keep_slots)?;
-            hidden = gather_hidden_tensor(&hidden, enc_len, d_model, &keep_slots)?;
-            enc_mask = gather_rows(&enc_mask, enc_len, &keep_slots);
-            active = keep_slots.iter().map(|&slot| active[slot]).collect();
+        dec_kv = Some(if is_identity_slots(&next_dec_parents, cur_b) {
+            step_dec_kv
+        } else {
+            gather_kv_vec(&step_dec_kv, &next_dec_parents)?
+        });
+
+        if enc_layout_unchanged {
+            enc_kv = Some(cur_enc_kv);
+        } else {
+            enc_kv = Some(gather_kv_vec(&cur_enc_kv, &next_enc_parents)?);
+            hidden = gather_hidden_tensor(&hidden, enc_len, d_model, &next_enc_parents)?;
+            enc_mask = gather_rows(&enc_mask, enc_len, &next_enc_parents);
         }
-        dec_kv = Some(next_dec_kv);
-        enc_kv = Some(next_enc_kv);
-        cur_tokens = next_tokens;
+        active_items = next_active_items;
     }
 
-    Ok(generated)
+    Ok(items.into_iter().map(BeamItemState::best_tokens).collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -503,192 +669,6 @@ pub(super) fn greedy_decode_batch_legacy(
     Ok(generated)
 }
 
-struct Beam {
-    decoder_ids: Vec<i64>,
-    generated: Vec<i64>,
-    score: f32,
-    parent_slot: usize,
-}
-
-fn finish_beam_search(beams: Vec<Beam>, finished: Vec<(f32, Vec<i64>)>) -> Vec<i64> {
-    if finished.is_empty() {
-        return beams
-            .into_iter()
-            .next()
-            .map(|beam| beam.generated)
-            .unwrap_or_default();
-    }
-    finished
-        .into_iter()
-        .max_by(|left, right| {
-            let left_score = left.0 / (left.1.len() + 1) as f32;
-            let right_score = right.0 / (right.1.len() + 1) as f32;
-            left_score.total_cmp(&right_score)
-        })
-        .map(|(_, generated)| generated)
-        .unwrap_or_default()
-}
-
-fn expand_beams(
-    beams: &[Beam],
-    logits_data: &[f32],
-    steps: usize,
-    vocab: usize,
-    eos_token_id: i64,
-    pad_token_id: i64,
-    finished: &mut Vec<(f32, Vec<i64>)>,
-) -> Vec<Beam> {
-    let mut next = Vec::new();
-    for (slot, beam) in beams.iter().enumerate() {
-        let row_offset = (slot * steps + (steps - 1)) * vocab;
-        let row_logits = &logits_data[row_offset..row_offset + vocab];
-        for (token, logp) in top_log_probs(row_logits, pad_token_id, BEAM_SIZE) {
-            let score = beam.score + logp;
-            if token == eos_token_id {
-                finished.push((score, beam.generated.clone()));
-                continue;
-            }
-            let mut generated = beam.generated.clone();
-            generated.push(token);
-            if let Some(period) = trailing_repeat_period(&generated) {
-                let keep = generated.len() - period;
-                generated.truncate(keep);
-                finished.push((score, generated));
-                continue;
-            }
-            let mut decoder_ids = beam.decoder_ids.clone();
-            decoder_ids.push(token);
-            next.push(Beam {
-                decoder_ids,
-                generated,
-                score,
-                parent_slot: slot,
-            });
-        }
-    }
-    next.sort_by(|left, right| right.score.total_cmp(&left.score));
-    next.truncate(BEAM_SIZE);
-    next
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn beam_decode_kv(
-    decoder: &mut Session,
-    kv_spec: &DecoderKvSpec,
-    base_hidden: DynValue,
-    base_mask: &[i64],
-    enc_len: usize,
-    d_model: usize,
-    start_token_id: i64,
-    eos_token_id: i64,
-    pad_token_id: i64,
-    max_steps: usize,
-    cancel: &AtomicBool,
-) -> Result<Vec<i64>, TranslateError> {
-    let mut beams = vec![Beam {
-        decoder_ids: vec![start_token_id],
-        generated: Vec::new(),
-        score: 0.0,
-        parent_slot: 0,
-    }];
-    let mut finished: Vec<(f32, Vec<i64>)> = Vec::new();
-    let mut dec_kv: Option<Vec<DynValue>> = None;
-    let mut base_enc_kv: Option<Vec<DynValue>> = None;
-    // 复用按当前束宽复制后的 encoder 状态，避免束宽不变时每步重复拷贝。
-    let mut cached_enc: Option<(usize, Vec<DynValue>, DynValue, Vec<i64>)> = None;
-
-    for step in 0..max_steps {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(TranslateError::Cancelled);
-        }
-        let cur_b = beams.len();
-        let cur_tokens: Vec<i64> = beams
-            .iter()
-            .map(|beam| *beam.decoder_ids.last().unwrap_or(&start_token_id))
-            .collect();
-        let use_cache = step > 0;
-        let mut outputs = if use_cache {
-            let need_rebuild = cached_enc.as_ref().is_none_or(|(b, _, _, _)| *b != cur_b);
-            if need_rebuild {
-                let repeat_zero = vec![0usize; cur_b];
-                let enc_kv_k = gather_kv_vec(
-                    base_enc_kv
-                        .as_deref()
-                        .expect("base encoder KV initialized at step 0"),
-                    &repeat_zero,
-                )?;
-                let hidden_k = gather_hidden_tensor(&base_hidden, enc_len, d_model, &repeat_zero)?;
-                let mask_k = gather_rows(base_mask, enc_len, &repeat_zero);
-                cached_enc = Some((cur_b, enc_kv_k, hidden_k, mask_k));
-            }
-            let (_, enc_kv_k, hidden_k, mask_k) = cached_enc.as_ref().unwrap();
-            run_decoder_kv_step(
-                decoder,
-                kv_spec,
-                cur_b,
-                enc_len,
-                mask_k,
-                &cur_tokens,
-                hidden_k,
-                true,
-                dec_kv.as_deref(),
-                Some(enc_kv_k.as_slice()),
-            )?
-        } else {
-            run_decoder_kv_step(
-                decoder,
-                kv_spec,
-                1,
-                enc_len,
-                base_mask,
-                &cur_tokens,
-                &base_hidden,
-                false,
-                None,
-                None,
-            )?
-        };
-
-        let next = {
-            let (steps, vocab, data) = extract_last_step_logits(&outputs, cur_b)?;
-            expand_beams(
-                &beams,
-                data,
-                steps,
-                vocab,
-                eos_token_id,
-                pad_token_id,
-                &mut finished,
-            )
-        };
-        if next.is_empty() || finished.len() >= BEAM_SIZE {
-            beams = next;
-            break;
-        }
-
-        let step_dec_kv =
-            take_present_kv(&mut outputs, &kv_spec.present_dec_k, &kv_spec.present_dec_v)?;
-        if step == 0 {
-            base_enc_kv = Some(take_present_kv(
-                &mut outputs,
-                &kv_spec.present_enc_k,
-                &kv_spec.present_enc_v,
-            )?);
-        }
-        drop(outputs);
-
-        let parent_slots: Vec<usize> = next.iter().map(|beam| beam.parent_slot).collect();
-        dec_kv = Some(if is_identity_slots(&parent_slots, cur_b) {
-            step_dec_kv
-        } else {
-            gather_kv_vec(&step_dec_kv, &parent_slots)?
-        });
-        beams = next;
-    }
-
-    Ok(finish_beam_search(beams, finished))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn beam_decode_legacy(
     decoder: &mut Session,
@@ -702,24 +682,19 @@ pub(super) fn beam_decode_legacy(
     max_steps: usize,
     cancel: &AtomicBool,
 ) -> Result<Vec<i64>, TranslateError> {
-    let mut beams = vec![Beam {
-        decoder_ids: vec![start_token_id],
-        generated: Vec::new(),
-        score: 0.0,
-        parent_slot: 0,
-    }];
-    let mut finished: Vec<(f32, Vec<i64>)> = Vec::new();
+    let mut item = BeamItemState::new(start_token_id, max_steps);
     let mut cached_enc: Option<(usize, DynValue, Vec<i64>)> = None;
 
-    for _ in 0..max_steps {
+    for step in 0..max_steps {
         if cancel.load(Ordering::Relaxed) {
             return Err(TranslateError::Cancelled);
         }
-        let cur_b = beams.len();
-        let dec_len = beams[0].decoder_ids.len();
+        let cur_b = item.beams.len();
+        let dec_len = step + 1;
         let mut flat_dec_ids = Vec::with_capacity(cur_b * dec_len);
-        for beam in &beams {
-            flat_dec_ids.extend_from_slice(&beam.decoder_ids);
+        for beam in &item.beams {
+            flat_dec_ids.push(start_token_id);
+            flat_dec_ids.extend_from_slice(&beam.generated);
         }
         let outputs = if cur_b == 1 {
             let decoder_inputs = ort::inputs![
@@ -743,47 +718,63 @@ pub(super) fn beam_decode_legacy(
             ];
             decoder.run(decoder_inputs)?
         };
-        let next = {
+        let is_done = {
             let (steps, vocab, data) = extract_last_step_logits(&outputs, cur_b)?;
-            expand_beams(
-                &beams,
+            let (_, done) = step_item_beams(
+                &mut item,
                 data,
+                0,
                 steps,
                 vocab,
+                step,
+                BEAM_SIZE,
                 eos_token_id,
                 pad_token_id,
-                &mut finished,
-            )
+            );
+            done
         };
-        beams = next;
-        if beams.is_empty() || finished.len() >= BEAM_SIZE {
+        if is_done {
             break;
         }
     }
 
-    Ok(finish_beam_search(beams, finished))
+    Ok(item.best_tokens())
 }
 
 fn top_log_probs(logits: &[f32], pad_token_id: i64, count: usize) -> Vec<(i64, f32)> {
-    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let sum: f64 = logits
-        .iter()
-        .map(|&score| f64::from(score - max).exp())
-        .sum();
-    let normalizer = f64::from(max) + sum.ln();
-    let mut best: Vec<(i64, f32)> = Vec::with_capacity(count);
+    let pad_idx = usize::try_from(pad_token_id).ok();
+    let mut max = f32::NEG_INFINITY;
     for (index, &score) in logits.iter().enumerate() {
-        if index as i64 == pad_token_id {
+        if Some(index) != pad_idx && score > max {
+            max = score;
+        }
+    }
+    if !max.is_finite() {
+        return Vec::new();
+    }
+
+    let mut sum = 0.0f64;
+    let mut best: Vec<(i64, f32)> = Vec::with_capacity(count);
+    let mut threshold = f32::NEG_INFINITY;
+    for (index, &score) in logits.iter().enumerate() {
+        if Some(index) == pad_idx {
             continue;
         }
-        let logp = (f64::from(score) - normalizer) as f32;
-        if best.len() < count || logp > best.last().map_or(f32::NEG_INFINITY, |item| item.1) {
-            let position = best.partition_point(|item| item.1 > logp);
-            best.insert(position, (index as i64, logp));
+        sum += f64::from((score - max).exp());
+        if best.len() < count || score > threshold {
+            let position = best.partition_point(|item| item.1 > score);
+            best.insert(position, (index as i64, score));
             if best.len() > count {
                 best.pop();
             }
+            if best.len() == count {
+                threshold = best[count - 1].1;
+            }
         }
+    }
+    let normalizer = f64::from(max) + sum.ln();
+    for item in &mut best {
+        item.1 = (f64::from(item.1) - normalizer) as f32;
     }
     best
 }
@@ -810,7 +801,10 @@ mod tests {
     fn gathers_rows_for_compaction_and_beam_replication() {
         let data = [10, 11, 20, 21, 30, 31];
         assert_eq!(gather_rows(&data, 2, &[2, 0]), vec![30, 31, 10, 11]);
-        assert_eq!(gather_rows(&data, 2, &[1, 1, 1]), vec![20, 21, 20, 21, 20, 21]);
+        assert_eq!(
+            gather_rows(&data, 2, &[1, 1, 1]),
+            vec![20, 21, 20, 21, 20, 21]
+        );
     }
 
     #[test]
@@ -828,10 +822,75 @@ mod tests {
     }
 
     #[test]
-    fn detects_trailing_repeat_periods() {
-        assert_eq!(trailing_repeat_period(&[5, 5]), Some(1));
-        assert_eq!(trailing_repeat_period(&[1, 2, 3, 2, 3]), Some(2));
-        assert_eq!(trailing_repeat_period(&[1, 2, 3, 1, 2, 3]), Some(3));
+    fn detects_trailing_repeat_periods_without_cutting_normal_reduplication() {
+        // 正常中文叠词（2 次）与三点省略号（3 次）不应被误杀。
+        assert_eq!(trailing_repeat_period(&[5, 5]), None);
+        assert_eq!(trailing_repeat_period(&[5, 5, 5]), None);
+        assert_eq!(trailing_repeat_period(&[5, 5, 5, 5]), Some(1));
+        assert_eq!(trailing_repeat_period(&[1, 2, 3, 2, 3]), None);
+        assert_eq!(trailing_repeat_period(&[1, 2, 3, 2, 3, 2, 3]), Some(2));
+        assert_eq!(trailing_repeat_period(&[1, 2, 3, 1, 2, 3]), None);
+        assert_eq!(trailing_repeat_period(&[1, 2, 3, 1, 2, 3, 1, 2, 3]), Some(3));
         assert_eq!(trailing_repeat_period(&[1, 2, 3, 4]), None);
+    }
+
+    #[test]
+    fn beam_scorer_ignores_low_ranked_eos_and_stops_only_when_top_finished_beats_active() {
+        let mut item = BeamItemState::new(99, 10);
+        // vocab=6: token 0=EOS, 1..=4 normal tokens, 5=PAD.
+        // Step 0: EOS (token 0) ranks 5th (below beam_size=2), so it must NOT enter finished.
+        let logits_step0 = [-10.0f32, 5.0, 4.0, 3.0, 2.0, 100.0];
+        let (parents, done) = step_item_beams(&mut item, &logits_step0, 0, 1, 6, 0, 2, 0, 5);
+        assert!(!done);
+        assert_eq!(parents, vec![0, 0]);
+        assert!(item.finished.is_empty());
+        assert_eq!(item.beams.len(), 2);
+        assert_eq!(item.beams[0].generated, vec![1]);
+        assert_eq!(item.beams[1].generated, vec![2]);
+
+        // Step 1: both beams strongly prefer EOS (rank 0 and rank 1 < beam_size=2).
+        let logits_step1 = [
+            10.0f32, 0.0, 0.0, 0.0, 0.0, 100.0, // beam 0 -> EOS
+            10.0f32, 0.0, 0.0, 0.0, 0.0, 100.0, // beam 1 -> EOS
+        ];
+        let (_, done) = step_item_beams(&mut item, &logits_step1, 0, 1, 6, 1, 2, 0, 5);
+        assert!(done);
+        assert_eq!(item.finished.len(), 2);
+        assert_eq!(item.best_tokens(), vec![1]);
+    }
+
+    #[test]
+    fn beam_scorer_prunes_active_beams_when_best_finished_cannot_be_beaten() {
+        let mut item = BeamItemState::new(99, 6);
+        // Step 0: token 1 strongly dominates; EOS is ranked below beam_size=2.
+        let logits_step0 = [-10.0f32, 10.0, 0.0, -5.0, -5.0, 100.0];
+        let (_, done) = step_item_beams(&mut item, &logits_step0, 0, 1, 6, 0, 2, 0, 5);
+        assert!(!done);
+        assert!(item.finished.is_empty());
+
+        // Step 1: beam 0 emits EOS with near-zero penalty, while all continuing tokens have very low logits.
+        // Even with only 1 finished hypothesis (< beam_size=2), branch-and-bound stops early.
+        let logits_step1 = [
+            15.0f32, -15.0, -15.0, -15.0, -15.0, 100.0, // beam 0 -> EOS (~0 logp)
+            -15.0f32, -15.0, -15.0, -15.0, -15.0, 100.0, // beam 1 -> poor scores
+        ];
+        let (_, done) = step_item_beams(&mut item, &logits_step1, 0, 1, 6, 1, 2, 0, 5);
+        assert!(done);
+        assert_eq!(item.finished.len(), 1);
+        assert_eq!(item.best_tokens(), vec![1]);
+    }
+
+    #[test]
+    fn top_log_probs_skips_pad_and_sums_to_valid_log_distribution() {
+        let logits = [1.0f32, 2.0, 3.0, 1000.0]; // index 3 is pad
+        let top = top_log_probs(&logits, 3, 2);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].0, 2);
+        assert_eq!(top[1].0, 1);
+        assert!(top[0].1 < 0.0 && top[0].1 > top[1].1);
+        // exp(logp_0) + exp(logp_1) < 1.0 (missing token 0 mass), and all 3 sum to 1.0.
+        let all = top_log_probs(&logits, 3, 3);
+        let prob_sum: f32 = all.iter().map(|&(_, lp)| lp.exp()).sum();
+        assert!((prob_sum - 1.0).abs() < 1e-5, "prob_sum={prob_sum}");
     }
 }

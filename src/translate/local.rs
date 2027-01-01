@@ -20,14 +20,16 @@ use crate::model::ModelDir;
 use super::TranslateError;
 use super::catalog::{self, TranslatePair};
 use super::decode::{
-    DecoderKvSpec, beam_decode_kv, beam_decode_legacy, greedy_decode_batch_kv,
-    greedy_decode_batch_legacy, plan_batches,
+    BEAM_SIZE, DecoderKvSpec, beam_decode_batch_kv, beam_decode_legacy, greedy_decode_batch_legacy,
+    plan_batches,
 };
 
 const MAX_INPUT_TOKENS: usize = 480;
 const MAX_DECODE_TOKENS: usize = 320;
-/// 每次批量编码/解码的最大段数；过大时填充与峰值内存上升，收益递减。
-const MAX_BATCH_SIZE: usize = 12;
+/// 合并式 KV 缓存束搜索的每批最大段数（配合 `BEAM_SIZE` 控制解码器总 batch 与峰值内存）。
+const MAX_BEAM_BATCH_SIZE: usize = 6;
+/// 旧版无缓存贪心解码的每批最大段数。
+const MAX_LEGACY_BATCH_SIZE: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -295,7 +297,12 @@ impl LocalTranslator {
         }
 
         let lengths: Vec<usize> = tokenized.iter().map(|item| item.input_ids.len()).collect();
-        let batches = plan_batches(&lengths, MAX_BATCH_SIZE);
+        let max_batch_size = if loaded.kv_spec.is_some() {
+            MAX_BEAM_BATCH_SIZE
+        } else {
+            MAX_LEGACY_BATCH_SIZE
+        };
+        let batches = plan_batches(&lengths, max_batch_size);
 
         let pad_token_id = loaded.config.pad_token_id;
         let eos_token_id = loaded.config.eos_token_id;
@@ -350,11 +357,13 @@ impl LocalTranslator {
                     )));
                 }
                 let d_model = dims[2] as usize;
-                let needs_beam_check = loaded.pair.source == Language::En
+                // 合并式 KV 缓存路径已统一使用批量束搜索，仅旧版无缓存贪心路径需要单词束搜索回退。
+                let needs_legacy_beam_check = loaded.kv_spec.is_none()
+                    && loaded.pair.source == Language::En
                     && batch_indices
                         .iter()
                         .any(|&idx| !tokenized[idx].item.trimmed.chars().any(char::is_whitespace));
-                let copy = if needs_beam_check {
+                let copy = if needs_legacy_beam_check {
                     Some(data.to_vec())
                 } else {
                     None
@@ -367,7 +376,7 @@ impl LocalTranslator {
             }
 
             let mut generated_batch = if let Some(kv_spec) = loaded.kv_spec.as_ref() {
-                greedy_decode_batch_kv(
+                beam_decode_batch_kv(
                     &mut loaded.decoder,
                     kv_spec,
                     hidden,
@@ -378,6 +387,7 @@ impl LocalTranslator {
                     eos_token_id,
                     pad_token_id,
                     &max_steps,
+                    BEAM_SIZE,
                     cancel,
                 )?
             } else {
@@ -398,9 +408,9 @@ impl LocalTranslator {
             for (slot, &idx) in batch_indices.iter().enumerate() {
                 let item = &tokenized[idx];
                 let generated = &mut generated_batch[slot];
-                // 单个英文词偶尔会被贪心解出 “舒服 舒适” 这类并列近义词；检测到译文被空格拆成多段时，
-                // 用 beam search 重选一个候选（不改变普通句子的贪心结果）。
-                if loaded.pair.source == Language::En
+                // 旧版无缓存贪心路径在单个英文词上偶尔输出并列近义词；检测到多段空格时用束搜索重选。
+                if loaded.kv_spec.is_none()
+                    && loaded.pair.source == Language::En
                     && !item.item.trimmed.chars().any(char::is_whitespace)
                     && !generated.is_empty()
                 {
@@ -420,34 +430,18 @@ impl LocalTranslator {
                         ))?
                         .into_dyn();
                         let item_mask = vec![1i64; orig_len];
-                        let rescued = if let Some(kv_spec) = loaded.kv_spec.as_ref() {
-                            beam_decode_kv(
-                                &mut loaded.decoder,
-                                kv_spec,
-                                item_hidden,
-                                &item_mask,
-                                orig_len,
-                                d_model,
-                                start_token_id,
-                                eos_token_id,
-                                pad_token_id,
-                                max_steps[slot],
-                                cancel,
-                            )?
-                        } else {
-                            beam_decode_legacy(
-                                &mut loaded.decoder,
-                                &item_hidden,
-                                &item_mask,
-                                orig_len,
-                                d_model,
-                                start_token_id,
-                                eos_token_id,
-                                pad_token_id,
-                                max_steps[slot],
-                                cancel,
-                            )?
-                        };
+                        let rescued = beam_decode_legacy(
+                            &mut loaded.decoder,
+                            &item_hidden,
+                            &item_mask,
+                            orig_len,
+                            d_model,
+                            start_token_id,
+                            eos_token_id,
+                            pad_token_id,
+                            max_steps[slot],
+                            cancel,
+                        )?;
                         if !rescued.is_empty() {
                             *generated = rescued;
                         }
@@ -767,20 +761,22 @@ mod tests {
         let d_model = hidden.try_extract_tensor::<f32>().unwrap().0[2] as usize;
         let cancel = AtomicBool::new(false);
 
-        let tokens = beam_decode_kv(
+        let mut batch_tokens = beam_decode_batch_kv(
             &mut loaded.decoder,
             kv_spec,
             hidden,
-            &mask,
+            mask,
             seq_len,
             d_model,
             loaded.config.decoder_start_token_id,
             loaded.config.eos_token_id,
             loaded.config.pad_token_id,
-            24,
+            &[24],
+            BEAM_SIZE,
             &cancel,
         )
         .unwrap();
+        let tokens = batch_tokens.pop().unwrap();
         let ids: Vec<u32> = tokens.iter().map(|&id| id as u32).collect();
         let text = loaded
             .tokenizer

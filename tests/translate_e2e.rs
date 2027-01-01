@@ -51,7 +51,7 @@ fn local_translation_end_to_end_when_configured() {
         .expect("technical token translation failed");
     assert_eq!(technical, "TypeScript");
 
-    // 单词标签不应输出空格分隔的并列近义词（例如“舒服 舒适”）。
+    // 单词标签不应输出空格分隔的并列近义词（例如“舒服 舒适”）或乱码后缀（例如“取消( L)”）。
     let comfortable = translator
         .translate("Comfortable", Language::En, Language::Zh, &cancel)
         .expect("short label translation failed");
@@ -59,6 +59,12 @@ fn local_translation_end_to_end_when_configured() {
         !comfortable.trim().is_empty() && !comfortable.chars().any(char::is_whitespace),
         "expected one label translation, got {comfortable:?}"
     );
+    if translator.uses_kv_cache() {
+        let cancel_label = translator
+            .translate("Cancel", Language::En, Language::Zh, &cancel)
+            .expect("cancel label translation failed");
+        assert_eq!(cancel_label, "取消");
+    }
 
     // 批量翻译应保持原始顺序，并正确处理空串、纯技术 token 与长短混合输入。
     let batch = translator

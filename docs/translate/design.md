@@ -20,30 +20,30 @@
 | 中 → 英 | `opus-mt-zh-en` | `Xenova/opus-mt-zh-en` | 同上 |
 
 - 模型放在与 OCR 模型相同的 `models/` 根目录下：`<models>/opus-mt-en-zh/1.0.0/`；`manifest.json` 记录文件 SHA-256，加载前校验。
-- 解码实现位于 `src/translate/decode.rs`，默认使用合并式 KV 缓存解码器（`decoder_model_merged_quantized.onnx`）：首步计算编码器 cross-attention K/V 并在后续步骤零拷贝复用，每步仅前向 1 个新 token。若本地仍是旧版无缓存 `decoder.onnx`，加载时通过输入签名自动检测并回退到无缓存批量解码。
-- 多段翻译通过 `LocalTranslator::translate_batch` 按 token 长度升序分批（上限 12 段，且避免极短标签与长段落混批）执行批量编码与解码；批次内任意短段输出 EOS 或触发重复截断时立即压缩活跃批次，避免为已完成段落继续付费。
-- 单个英文词偶尔会被贪心解出用空格并列的两个近义词（如 `Comfortable` → `舒服 舒适`），检测到这种输出时复用该段已编码的隐藏状态，以束宽 4 批量执行 KV 缓存 beam search 重选候选（不改变普通句子的贪心结果）。
+- 解码实现位于 `src/translate/decode.rs`，默认使用合并式 KV 缓存解码器（`decoder_model_merged_quantized.onnx`）：首步计算编码器 cross-attention K/V 并在后续步骤零拷贝复用，每步仅前向 1 个新 token。若本地仍是旧版无缓存 `decoder.onnx`，加载时通过输入签名自动检测并回退到无缓存批量贪心解码与单词束搜索回退。
+- 多段翻译通过 `LocalTranslator::translate_batch` 按 token 长度升序分批（合并式 KV 缓存束搜索每批上限 6 段、旧版无缓存贪心上限 12 段，且避免极短标签与长段落混批）执行批量编码与解码；合并式 KV 缓存路径统一使用标准批量束搜索（束宽 4，仅前 4 名的 EOS 进入完成队列，结合分枝定界早停与段落完成即时压缩，同段各束零拷贝复用编码器 K/V 与隐藏状态）。
 - 英→中模型需要句首目标语言标记 `>>cmn_Hans<<`，输入前会补入对应 token id，否则会漏译第二句或输出残缺。
-- 极短词条上贪心偶尔会无限重复同一 token 而不输出 EOS；检测到尾部连续重复（周期 1–3）时截断到首次出现并结束。
+- 极短词条上偶尔会出现无限重复同一词片而不输出 EOS；检测到尾部连续循环（单 token 至少 4 次、2–3 token 周期至少 3 次）时过滤或截断循环，既避免误杀中文叠词与省略号，又迅速止损。
 - tokenizer.json 中的 `Precompiled` 归一化器缺少 charsmap，加载前在内存里替换为等价的 `NFKC`。
 - 同一时间只保留一个语言对会话，切换语言对时释放旧会话。
 
 ### CPU 推理基准（Apple M4 Max，7 线程）
 
-对比优化前（无 KV 缓存、逐段串行）与优化后（合并式 KV 缓存 + 多段批处理 + 批量束搜索）：
+对比原始串行无缓存贪心、KV 缓存批量贪心与当前 KV 缓存批量束搜索（`beam=4`，`quantized` int8 权重）：
 
-| 场景 | 优化前 | 优化后 | 提升 |
-|------|-------:|-------:|-----:|
-| `en-zh` 冷加载 + 首句 | 563.9 ms | 394.3 ms | 1.43× |
-| `en-zh` 单词标签（含束搜索回退场景） | 124.8 ms | 26.0 ms | 4.8× |
-| `en-zh` 短语（`Open SnapFlow settings`） | 58.2 ms | 48.7 ms | 1.2× |
-| `en-zh` 中等句子 | 171.8 ms | 125.1 ms | 1.4× |
-| `en-zh` 长段落（约 60 tokens） | 707.2 ms | 388.0 ms | 1.82× |
-| `en-zh` 12 段截图场景 | 900.7 ms | 144.8 ms | 6.2× |
-| `zh-en` 中等句子 | 361.0 ms | 228.9 ms | 1.58× |
-| `zh-en` 8 段截图场景 | 509.4 ms | 137.3 ms | 3.7× |
+| 场景 | 原始无缓存贪心 | KV 缓存批量贪心 | KV 缓存批量束搜索（当前） |
+|------|--------------:|---------------:|-------------------------:|
+| `en-zh` 冷加载 + 首句 | 563.9 ms | 394.3 ms | ~495 ms |
+| `en-zh` 单词标签（`Comfortable`） | 124.8 ms | 26.0 ms | ~29 ms |
+| `en-zh` 短语（`Open SnapFlow settings`） | 58.2 ms | 48.7 ms | ~44 ms |
+| `en-zh` 中等句子 | 171.8 ms | 125.1 ms | ~127 ms |
+| `en-zh` 长段落（约 60 tokens） | 707.2 ms | 388.0 ms | ~290 ms |
+| `en-zh` 12 段截图场景 | 900.7 ms | 144.8 ms | ~381 ms |
+| `zh-en` 中等句子 | 361.0 ms | 228.9 ms | ~205 ms |
+| `zh-en` 8 段截图场景 | 509.4 ms | 137.3 ms | ~360 ms |
 
-> 旧版无缓存 `decoder.onnx` 在不重新下载的情况下也能通过多段批处理与批量束搜索获益（12 段场景由 1021.9 ms 降至 365.0 ms，约 2.8×）。重新执行 `snapflow models install translate:opus-mt-<pair>:1.0.0 --force` 可升级至合并式 KV 缓存权重。
+> 启用批量束搜索（`beam=4`）后，在保持 108 MB int8 权重与 ~800 MB 峰值 RSS 不变的前提下，消除了 `Cancel → 取消( L)`、漏译分句等典型贪心劣化，英→中评测集与 `fp32 + beam=4` 译文的逐字一致率由 42.9% 提升至 71.4%；单句延迟与贪心持平或更短，多段整图保持在 ~360–380 ms。
+> 旧版无缓存 `decoder.onnx` 仍可通过多段批处理获益；重新执行 `snapflow models install translate:opus-mt-<pair>:1.0.0 --force` 可升级至合并式 KV 缓存权重。
 
 ### 语言路由与预处理
 
