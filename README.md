@@ -65,6 +65,14 @@ tools/package/macos.sh
 
 脚本会构建 release 并生成 `dist/SnapFlow.app`（图标、`Info.plist`、ad-hoc 签名）。正式签名与公证步骤见 [macOS 应用打包](docs/distribution/macos.md)。
 
+## 打包（Linux Debian）
+
+```bash
+tools/package/linux-deb.sh
+```
+
+脚本会构建 release 并生成 `dist/snapflow_<版本>_<架构>.deb`（二进制、桌面文件、图标与文档）。说明见 [Linux 打包](docs/distribution/linux.md)。
+
 ## 文档
 
 - [架构设计](docs/architecture.md)
@@ -79,6 +87,7 @@ tools/package/macos.sh
 - [界面设计](docs/ui/design.md)
 - [图标设计](docs/ui/icon.md)
 - [macOS 打包](docs/distribution/macos.md)
+- [Linux 打包](docs/distribution/linux.md)
 - [Windows 适配设计](docs/platform/windows/design.md)
 
 ## 测试
