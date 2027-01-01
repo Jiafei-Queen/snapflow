@@ -101,6 +101,7 @@ fi
 pass "invalid display rejected" "no output file"
 
 start_resident
+save_clipboard
 
 for name in "${display_names[@]}"; do
   prefix_safe="${name//[^A-Za-z0-9_.-]/_}"

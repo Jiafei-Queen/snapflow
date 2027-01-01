@@ -27,6 +27,7 @@ require_fixture_env
 has_ocr_model || skip_all "close animation compatibility" "OCR model not installed"
 
 start_resident
+save_clipboard
 
 baseline="${ARTIFACT_DIR}/displays-baseline"
 refresh_displays "$baseline" || fail "display list" "capture-frame --list failed"

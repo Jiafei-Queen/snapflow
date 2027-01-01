@@ -31,13 +31,13 @@
 | xdg-toplevel 全屏/焦点/覆盖范围 | 已验证：覆盖窗口逻辑几何分别覆盖 2560×1440、2048×1152、1707×960，`fullScreen`/`keepAbove` 生效，几何包含底部面板区域；`workspace.activeWindow` 为 `SnapFlow Overlay` |
 | 覆盖层交互 | 已验证：拖拽、方向键、Shift+方向键、Enter、Esc；Esc 与 Alt+Tab 失焦均取消且不提交 OCR/不覆盖剪贴板；关闭后焦点归还先前窗口 |
 | 覆盖层重复呈现 | 已验证：修复后常驻模式连续 10+ 次触发/取消均正常；覆盖层显示期间再次触发不产生第二个覆盖层，保持当前会话 |
-| 自身窗口排除 | 已验证：控制台与翻译窗口分别可见时触发采集，`prepare_hide_own_windows` 设置 `skipsCloseAnimation`，隐藏屏障 `visibleCount == 0` 确认，覆盖层帧中不含自身窗口；Esc 后按业务状态恢复 |
+| 自身窗口排除 | 已验证：控制台与翻译窗口分别可见时触发采集，`prepare_hide_own_windows` 设置 `skipsCloseAnimation`，隐藏屏障 `visibleCount == 0` 确认（实测约 4–6ms），覆盖层帧中不含自身窗口；隐藏期间探测 `workspace.stackingOrder` 中已不保留 SnapFlow 自身普通窗口；Esc 后按业务状态恢复 |
 | GlobalShortcuts 门户 | 已验证：v2；首次绑定出现“全局快捷键权限请求”确认框，接受后 `Alt+Shift+S/T` 生效；重启不重复弹窗并恢复绑定；从终端启动时需要宿主 app id 注册 |
 | 门户改键 | 已验证：控制台“在系统设置中配置”打开“快捷键 — 系统设置”；将剪贴板快捷键改为 `Ctrl+Alt+S` 后旧快捷键不再触发、新快捷键立即触发，重启后仍为 `Ctrl+Alt+S` |
 | 翻译动作 | 已验证：`Alt+Shift+T` 框选后出现 `SnapFlow Translate` 窗口并成为活动窗口，剪贴板内容保持不变；再次采集时翻译窗口被正确隐藏并在取消后恢复 |
 | 剪贴板属主生命周期 | 已验证：常驻实例写剪贴板后空闲仍可读，再次写入替换数据源；无驻留实例时独立属主进程在父进程退出后可读、被其他应用复制后新内容可读；旧的一次性属主进程会驻留到 600s 超时（见已知限制） |
 | 托盘 / 自启动 / 通知 | 托盘 SNI 属性与 DBusMenu 菜单项（打开控制台、OCR 到剪贴板、OCR 到翻译窗口、暂停/恢复热键、退出）通过 `40-tray.sh` 逐项验证；暂停期间热键不触发、恢复后重新生效，退出释放 SNI 总线名与 KWin 临时目录。控制台设置页开启“登录时启动”生成 `~/.config/autostart/snapflow.desktop`（`Exec=<bin> run`，`desktop-file-validate` 通过）。成功、未识别到文字、采集失败三类通知载荷（summary/body/urgency/desktop-entry）通过 `50-notifications.sh` 验证；面板图标的实际鼠标点击弹出菜单仍未人工确认 |
-| 自身窗口关闭动画残影 | 已验证：`60-kwin-compat.sh` 在控制台遮挡 fixture 的场景下截图并框选原文，OCR 读取到被遮挡的 fixture 文本，未出现控制台关闭动画残影（KWin 6.7.4，1/1 次；脚本默认 5 次） |
+| 自身窗口关闭动画残影 | 已验证：`60-kwin-compat.sh --iterations 5` 在控制台遮挡 fixture 的场景下截图并框选原文，5/5 次 OCR 均读取到被遮挡的 fixture 文本，未出现控制台关闭动画残影（KWin 6.7.4） |
 | 触发→覆盖可见延迟 | 常驻模式、无自身窗口、debug 构建：capture ready p50 467.8ms / p95 472.9ms（n=10）；Presented p50 530.1ms / p95 534.8ms（n=10） |
 | 确认→剪贴板延迟 | 常驻模式、OCR 模型已缓存、debug 构建：p50 490.7ms / p95 497.2ms（n=5，推理约 412–420ms，剪贴板写入约 4ms）；冷启动首次 OCR 含模型加载约 1.4s，总计约 1.9s |
 
@@ -77,6 +77,7 @@ src/platform/linux/
 - `loadScript` 返回 `-1` 时先按插件名 `unloadScript` 再重试一次；仍失败返回明确错误。
 - 请求超时后迟到的回调按 tag 丢弃；脚本默认超时为 5 秒（覆盖层自身命令使用更短的 1 秒超时）。
 - 最后一个桥句柄释放时向桥线程发送 `Shutdown` 并等待线程退出，线程清理临时脚本目录后再结束，正常退出不残留目录（SIGKILL/SIGTERM 这类强制终止除外）。
+- `CaptureWorker` 与 `CaptureService` 在 `close()`/`Drop` 中关闭命令通道并等待对应线程退出；App 在事件循环结束后显式调用 `CaptureService::close()`，保证采集后端与 `KWinBridge` 在 `run()` 返回前完成清理。
 - 采集与覆盖层共用同一桥，命令通过通道串行进入桥线程；`CaptureBackend` 只保存桥的命令发送端，不直接持有 zbus 对象。
 
 ## 输出枚举与光标
@@ -98,12 +99,12 @@ src/platform/linux/
   - `Format_RGB888`(13) / `Format_BGR888`(29)：按行转换为 BGRA8。
 - 10 位、浮点、HDR、未知格式返回 `CaptureError::UnsupportedPixelFormat` 并带检测到的格式编号；不静默降级。
 - `CaptureCapabilities`：`cursor_target = true`，`excludes_own_windows = false`（自身窗口隐藏由 App 负责）。
-- 错误分类：D-Bus 服务/对象不存在 → `Unavailable`；受限接口拒绝或身份不匹配 → `Denied`（提示安装桌面文件/身份匹配/会话策略）；脚本或管道超时 → `CaptureTimeout`；数据不一致 → `InvalidFrame`。
+- 错误分类：D-Bus 服务/对象不存在 → `Unavailable`；受限接口拒绝或身份不匹配（含 `NoAuthorized`/`NotAuthorized`/`Unauthorized` 与 detail 中的 not authorized/denied）→ `Denied`，保留原始 D-Bus 错误名/detail 并附带桌面文件提示；方法调用超时（`NoReply`/`TimedOut`/`Timeout` 或 IO `TimedOut`）→ `CaptureTimeout`（`ScreenShot2` 调用标记 `KWin ScreenShot2` 阶段）；数据不一致 → `InvalidFrame`。
 
 ## 桌面身份与就绪检查
 
 - 受限接口需要已安装的 `snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`。
-- `desktop::check_desktop_identity()` 按 XDG 数据目录顺序查找桌面文件，检查受限接口声明以及 `Exec` 首个参数是否匹配当前可执行文件（支持引号与反斜杠转义）。
+- `desktop::check_desktop_identity()` 按 XDG 数据目录顺序查找桌面文件，检查受限接口声明以及 `Exec` 首个参数是否匹配当前可执行文件（支持引号与反斜杠转义；裸命令名按 `PATH` 解析；仅解析 `[Desktop Entry]` 段，忽略 `[Desktop Action ...]` 中的 `Exec`）。
 - KDE Wayland 下身份不满足时 `Readiness` 返回 `NeedsSetup(DesktopIntegration)`，控制台/提示引导运行 `tools/package/linux-install-user.sh --bin <snapflow 路径>`。
 - AppImage 的真实进程路径通常位于 `/tmp/.mount_*`，与桌面文件 `Exec` 不一致时同样显示需要桌面集成；若真实环境仍被 KWin 拒绝，错误分类为 `Denied` 并提示安装 `.deb` 或用户级桌面集成，不假定“安装桌面文件即可用”。
 
@@ -111,11 +112,11 @@ src/platform/linux/
 
 - `KdeOverlayPlatform` 实现 `SlintOverlayPlatform`，复用 `SlintOverlayHost` 与固定标题 `SnapFlow Overlay` 的 `ui/overlay.slint`。
 - `configure_geometry` 只设置逻辑尺寸（Wayland 上 `set_outer_position` 无效）。
-- 由于 Wayland 上 Slint 隐藏窗口会销毁底层 xdg-toplevel，KDE 平台声明每次呈现重建窗口组件；隐藏并释放旧组件后，下一次呈现创建全新的 `Overlay` 与 winit 窗口。
+- 由于 Wayland 上 Slint 隐藏窗口会销毁底层 xdg-toplevel，KDE 平台声明每次呈现重建窗口组件；隐藏并释放旧组件后，下一次呈现创建全新的 `Overlay` 与 winit 窗口。若呈现过程中激活/焦点观察失败，`fail_presentation` 隐藏窗口并标记 `needs_recreate`，下一次呈现同样重建组件，避免复用已销毁的顶层窗口。
 - `prepare_present` 在覆盖窗口映射前查询并记录当前活动窗口 `internalId`，避免新窗口映射后 `workspace.activeWindow` 已变成覆盖层自身而丢失“触发前活动窗口”；随后延迟 50ms（`Timer::single_shot`）再进入激活步骤，让 winit 在事件循环中创建/映射新窗口。
-- `activate_window`：
-  1. 通过 `WinitWindowAccessor::with_winit_window()` 在 winit 可用 monitor 中按输出名称匹配目标显示器，调用 `set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))))`；名称暂不可用时降级为无指定 monitor 并记录，由 KWin 脚本校正。
-  2. 执行 KWin 脚本，用 PID + `resourceClass == snapflow` + 固定标题精确匹配自身覆盖窗口，设置目标输出逻辑几何（优先 KWin 输出几何，否则用 `xdg-output` 几何）、`fullScreen`、`keepAbove`、跳过任务栏/切换器，并设置 `workspace.activeWindow`；窗口映射有延迟时在 1.5 秒内重试“未找到”。
+- `activate_window` 通过宿主 `Timer::single_shot` 异步重试（每次 25ms），不阻塞 Slint/winit 事件循环：
+  1. 通过 `WinitWindowAccessor::with_winit_window()` 在 winit 可用 monitor 中按输出名称匹配目标显示器，调用 `set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))))`；窗口对象尚未创建时返回待重试，600ms 后报错；名称暂不可用时降级为无指定 monitor 并记录，由 KWin 脚本校正。
+  2. 执行 KWin 脚本，用 PID + `resourceClass == snapflow` + 固定标题精确匹配自身覆盖窗口，设置目标输出逻辑几何（优先 KWin 输出几何，否则用 `xdg-output` 几何）、`fullScreen`、`keepAbove`、跳过任务栏/切换器，并设置 `workspace.activeWindow`；窗口映射有延迟时每次事件循环重试一次“未找到”，1.5 秒后报错。
   3. 脚本返回是否已激活以及触发前活动窗口的 `internalId`（若映射前查询失败则作为兜底）；失败通过 `OverlayEvent::Failed` 上报，不报告 `Presented`。
 - 失焦观察使用 winit Wayland 的 `WindowEvent::Focused`；只有覆盖层获得过一次焦点（激活脚本确认或 winit `Focused(true)` / `has_focus()`）后，`Focused(false)` 才报告一次 `FocusLost`。
 - `DismissFocus::RestorePrevious` 在关闭时通过 KWin 脚本把焦点还给记录的先前活动窗口（窗口已关闭则忽略）；`KeepCurrent` 不主动改焦点。随后清理 SnapFlow 覆盖窗口的 `keepAbove`/跳过任务栏/切换器状态；所有脚本执行完即卸载，不残留全局规则。
@@ -132,7 +133,7 @@ src/platform/linux/
 ## 热键门户
 
 - KDE Wayland 使用 `org.freedesktop.portal.GlobalShortcuts`；连接建立后先调用一次 `org.freedesktop.host.portal.Registry.Register("snapflow")`（旧版门户没有该接口或已有 app id 时忽略错误），解决从终端启动时 `CreateSession` 报 `An app id is required` 的问题。
-- `ListShortcuts` 返回持久化绑定时先报告有效绑定，再总是调用 `BindShortcuts` 重新激活 KGlobalAccel 动作；配置未变化时门户立即确认而不重复弹窗。在 SnapFlow 控制台点击“在系统设置中配置”调用 `ConfigureShortcuts` 打开 KDE 快捷键设置界面。
+- `ListShortcuts` 返回持久化绑定时先报告有效绑定；KDE 上仍调用 `BindShortcuts` 重新激活 KGlobalAccel 动作（配置未变化时门户立即确认而不重复弹窗），其他门户已有持久化绑定时不主动重绑，避免重复弹窗。在 SnapFlow 控制台点击“在系统设置中配置”调用 `ConfigureShortcuts` 打开 KDE 快捷键设置界面。
 - 门户持久保存的绑定优先于 `config.toml` 中的 `preferred_trigger`；修改 `config.toml` 后重启不会覆盖门户里已保存的快捷键，应通过控制台按钮在系统设置中改键。
 
 ## 已知限制与待验证项
@@ -146,8 +147,9 @@ src/platform/linux/
 - 当前不支持 HDR/10 位/浮点输出；检测到这类 `QImage::Format` 时明确拒绝。
 - 没有全局 `primary` 显示器语义；`DisplayInfo.primary` 在 KDE 后端恒为 `false`。
 - 托盘菜单已通过 DBusMenu 协议逐项触发验证；Plasma 面板上的实际鼠标点击弹出菜单仍未人工确认。
-- 锁屏/恢复边界尚未在本轮单机测试中执行（验证脚本 `30-lock-resume.sh` 需要人工解锁，且会先验证 logind 锁屏状态来源）。
+- 锁屏/恢复边界尚未在本轮单机测试中执行（验证脚本 `30-lock-resume.sh` 需要人工解锁，且会先验证 logind 锁屏状态来源）；锁屏期间的实际 D-Bus 错误文本仍需在操作员确认后取证。
 - 多显示器/热插拔验证脚本 `20-hotplug.sh` 需要至少两个输出和人工插拔，本机单输出未执行。
+- GNOME/Hyprland 的 GlobalShortcuts 重启时是否复用持久化绑定且不弹窗尚未真机验证；当前策略仅在无持久化绑定时自动 `BindShortcuts`，并保留 KDE 的启动重绑行为。
 
 ## 验证脚本
 
@@ -156,7 +158,7 @@ src/platform/linux/
 - `10-display-mapping.sh`：输出枚举、逐输出采集、无效显示名、光标输出选择、覆盖层几何、分数缩放下的 OCR 选区映射（本机 2560×1440 / 1.0 通过）。
 - `40-tray.sh`：SNI 属性、DBusMenu 菜单项、暂停/恢复热键、覆盖层期间动作、退出清理（本机通过）。
 - `50-notifications.sh`：成功、未识别到文字、采集失败通知载荷与剪贴板保护（本机通过）。
-- `60-kwin-compat.sh`：控制台遮挡 fixture 后截图 OCR，检测关闭动画残影与 `prepare_hide` 诊断（本机 1 次迭代通过）。
+- `60-kwin-compat.sh`：控制台遮挡 fixture 后截图 OCR，检测关闭动画残影与 `prepare_hide` 诊断（本机 5 次迭代通过）。
 - `90-regression.sh`：真实热键触发、OCR 到剪贴板、翻译窗口、延迟日志收集（本机通过）。
 - `20-hotplug.sh`、`30-lock-resume.sh` 为交互式脚本，分别需要多输出/人工插拔和真实密码解锁，本机单输出未执行。
 

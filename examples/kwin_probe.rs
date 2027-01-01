@@ -34,6 +34,8 @@ for (var i = 0; i < wins.length; i++) {
     skipSwitcher: !!w.skipSwitcher,
     minimized: !!w.minimized,
     deleted: !!w.deleted,
+    hidden: !!w.hidden,
+    readyForPainting: !!w.readyForPainting,
     geometry: g ? {x:Number(g.x),y:Number(g.y),width:Number(g.width),height:Number(g.height)} : null
   });
 }
