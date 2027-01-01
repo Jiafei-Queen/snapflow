@@ -80,13 +80,21 @@ impl HudHost for KdeHudHost {
         self.clear_active();
 
         let geometry = request.display_bounds.unwrap_or_else(|| {
-            WindowGeometry::new(crate::capture::LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0)
+            WindowGeometry::new(
+                crate::capture::LogicalRect::new(0.0, 0.0, 1440.0, 900.0),
+                1.0,
+            )
         });
         let kind = to_status_kind(request.kind);
         let layout = status::layout(kind, &request.message);
         let (x, y) = status::bottom_center(geometry.bounds, layout.width, layout.height);
         let hud_geometry = WindowGeometry::new(
-            crate::capture::LogicalRect::new(x, y, f64::from(layout.width), f64::from(layout.height)),
+            crate::capture::LogicalRect::new(
+                x,
+                y,
+                f64::from(layout.width),
+                f64::from(layout.height),
+            ),
             geometry.scale,
         );
 
@@ -191,13 +199,7 @@ fn schedule_hud_placement(
             diag::log_error("hud", "KWin did not find the SnapFlow Status window");
             return;
         }
-        schedule_hud_placement(
-            bridge,
-            request,
-            cancel,
-            deadline,
-            HUD_PLACEMENT_RETRY,
-        );
+        schedule_hud_placement(bridge, request, cancel, deadline, HUD_PLACEMENT_RETRY);
     });
 }
 

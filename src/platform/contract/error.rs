@@ -118,7 +118,11 @@ mod tests {
 
         let denied = SetupError::denied("restricted D-Bus interface rejected");
         assert_eq!(denied.kind(), ErrorKind::Denied);
-        assert!(denied.to_string().contains("restricted D-Bus interface rejected"));
+        assert!(
+            denied
+                .to_string()
+                .contains("restricted D-Bus interface rejected")
+        );
 
         let cancelled = HotkeyError::cancelled("user closed portal dialog");
         assert_eq!(cancelled.kind(), ErrorKind::Cancelled);

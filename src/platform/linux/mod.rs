@@ -24,9 +24,7 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
     let session = LinuxSession::detect();
     if session.is_wayland() {
         match &session.desktop {
-            DesktopEnvironment::Kde => Ok(Box::new(
-                kwin::capture::KdeCaptureBackend::connect()?,
-            )),
+            DesktopEnvironment::Kde => Ok(Box::new(kwin::capture::KdeCaptureBackend::connect()?)),
             DesktopEnvironment::Other(name) => Err(CaptureError::Unavailable(format!(
                 "该 Wayland 合成器尚未支持：{name}（当前已支持：KDE Plasma Wayland）"
             ))),

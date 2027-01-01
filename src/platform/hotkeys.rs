@@ -152,7 +152,9 @@ impl ManagedHotkeyService {
         sink: HotkeyEventSink,
         initial_bindings: &HotkeyBindings,
     ) -> Result<Self, HotkeyError> {
-        let action_map = Arc::new(RwLock::new(HotkeyActionMap::from_bindings(initial_bindings)));
+        let action_map = Arc::new(RwLock::new(HotkeyActionMap::from_bindings(
+            initial_bindings,
+        )));
         let capture_active = Arc::new(AtomicBool::new(false));
         let service = Self::with_registrar(
             sink.clone(),
@@ -164,7 +166,10 @@ impl ManagedHotkeyService {
                     .map_err(|error| HotkeyError::failed(error.to_string()))
             }),
         );
-        service.inner.borrow_mut().register_bindings(initial_bindings)?;
+        service
+            .inner
+            .borrow_mut()
+            .register_bindings(initial_bindings)?;
         service.inner.borrow_mut().active_bindings = Some(*initial_bindings);
         let event_sink = sink.clone();
         spawn_event_listener(action_map, capture_active, move |action| {
@@ -231,10 +236,13 @@ impl HotkeyService for ManagedHotkeyService {
                     inner.registered = None;
                     if let Err(error) = inner.register_bindings(desired) {
                         let failed = previous.and_then(|previous| {
-                            inner.register_bindings(&previous).err().map(|rollback_error| {
-                                inner.paused = true;
-                                (inner.sink.clone(), rollback_error)
-                            })
+                            inner
+                                .register_bindings(&previous)
+                                .err()
+                                .map(|rollback_error| {
+                                    inner.paused = true;
+                                    (inner.sink.clone(), rollback_error)
+                                })
                         });
                         drop(inner);
                         if let Some((sink, rollback_error)) = failed {
@@ -539,7 +547,9 @@ mod tests {
         let count_for_reg = register_count.clone();
         let mut service = ManagedHotkeyService::with_registrar(
             Arc::new(move |event| events_sink.lock().unwrap().push(event)),
-            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&default_bindings))),
+            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(
+                &default_bindings,
+            ))),
             Arc::new(AtomicBool::new(false)),
             Box::new(move |_| {
                 if fail_for_reg.swap(false, Ordering::SeqCst) {
@@ -597,7 +607,9 @@ mod tests {
         let count_for_reg = register_count.clone();
         let mut service = ManagedHotkeyService::with_registrar(
             Arc::new(|_| {}),
-            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&default_bindings))),
+            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(
+                &default_bindings,
+            ))),
             Arc::new(AtomicBool::new(false)),
             Box::new(move |_| {
                 count_for_reg.fetch_add(1, Ordering::SeqCst);
@@ -643,7 +655,9 @@ mod tests {
 
         let mut service = ManagedHotkeyService::with_registrar(
             Arc::new(move |event| events_sink.lock().unwrap().push(event)),
-            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(&default_bindings))),
+            Arc::new(RwLock::new(HotkeyActionMap::from_bindings(
+                &default_bindings,
+            ))),
             Arc::new(AtomicBool::new(false)),
             Box::new(move |_| {
                 if fail_for_reg.load(Ordering::SeqCst) {

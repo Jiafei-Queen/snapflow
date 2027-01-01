@@ -55,10 +55,15 @@ pub fn create_hotkey_service(
         LinuxHotkeyStrategy::WaylandPortal => {
             match portal::PortalHotkeyService::connect(sink.clone(), bindings, &session.desktop) {
                 Ok(service) => Ok(Box::new(service)),
-                Err(error) if error.is_unavailable() || error.kind() == crate::platform::contract::ErrorKind::Unsupported => {
+                Err(error)
+                    if error.is_unavailable()
+                        || error.kind() == crate::platform::contract::ErrorKind::Unsupported =>
+                {
                     diag::log_error(
                         "portal",
-                        &format!("GlobalShortcuts unavailable ({error}); falling back to External mode"),
+                        &format!(
+                            "GlobalShortcuts unavailable ({error}); falling back to External mode"
+                        ),
                     );
                     let reason = match session.desktop {
                         DesktopEnvironment::Hyprland => Some(
@@ -105,7 +110,10 @@ mod tests {
             display: Some(":0".into()),
             ..EnvSnapshot::default()
         });
-        assert_eq!(choose_hotkey_strategy(&x11), LinuxHotkeyStrategy::X11GlobalHotkey);
+        assert_eq!(
+            choose_hotkey_strategy(&x11),
+            LinuxHotkeyStrategy::X11GlobalHotkey
+        );
 
         for desktop in ["KDE", "GNOME", "Hyprland"] {
             let wayland = LinuxSession::detect_from(&EnvSnapshot {
@@ -128,6 +136,9 @@ mod tests {
             swaysock: Some("/run/user/1000/sway.sock".into()),
             ..EnvSnapshot::default()
         });
-        assert_eq!(choose_hotkey_strategy(&sway), LinuxHotkeyStrategy::ExternalOnly);
+        assert_eq!(
+            choose_hotkey_strategy(&sway),
+            LinuxHotkeyStrategy::ExternalOnly
+        );
     }
 }

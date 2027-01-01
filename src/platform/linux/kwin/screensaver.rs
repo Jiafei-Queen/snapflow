@@ -54,8 +54,13 @@ impl ScreenLockProbe {
             self.connection = Some(connection);
         }
         let connection = self.connection.as_ref().expect("lock probe connection");
-        let proxy = Proxy::new(connection, SCREENSAVER_BUS, SCREENSAVER_PATH, SCREENSAVER_IFACE)
-            .map_err(|error| KWinError::unavailable(format!("ScreenSaver proxy: {error}")))?;
+        let proxy = Proxy::new(
+            connection,
+            SCREENSAVER_BUS,
+            SCREENSAVER_PATH,
+            SCREENSAVER_IFACE,
+        )
+        .map_err(|error| KWinError::unavailable(format!("ScreenSaver proxy: {error}")))?;
         let reply = proxy
             .call_method("GetActive", &())
             .map_err(|error| KWinError::unavailable(format!("ScreenSaver.GetActive: {error}")))?;

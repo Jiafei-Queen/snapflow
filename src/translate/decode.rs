@@ -402,7 +402,8 @@ fn step_item_beams(
                 let pos = item
                     .finished
                     .partition_point(|hyp| hyp.norm_score > norm_score);
-                item.finished.insert(pos, FinishedHyp { norm_score, tokens });
+                item.finished
+                    .insert(pos, FinishedHyp { norm_score, tokens });
                 if item.finished.len() > beam_size {
                     item.finished.truncate(beam_size);
                 }
@@ -556,7 +557,9 @@ pub(super) fn beam_decode_batch_kv(
         let cur_enc_kv = if step == 0 {
             take_present_kv(&mut outputs, &kv_spec.present_enc_k, &kv_spec.present_enc_v)?
         } else {
-            enc_kv.take().expect("encoder KV cache initialized at step 0")
+            enc_kv
+                .take()
+                .expect("encoder KV cache initialized at step 0")
         };
         drop(outputs);
 
@@ -830,7 +833,10 @@ mod tests {
         assert_eq!(trailing_repeat_period(&[1, 2, 3, 2, 3]), None);
         assert_eq!(trailing_repeat_period(&[1, 2, 3, 2, 3, 2, 3]), Some(2));
         assert_eq!(trailing_repeat_period(&[1, 2, 3, 1, 2, 3]), None);
-        assert_eq!(trailing_repeat_period(&[1, 2, 3, 1, 2, 3, 1, 2, 3]), Some(3));
+        assert_eq!(
+            trailing_repeat_period(&[1, 2, 3, 1, 2, 3, 1, 2, 3]),
+            Some(3)
+        );
         assert_eq!(trailing_repeat_period(&[1, 2, 3, 4]), None);
     }
 

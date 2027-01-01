@@ -42,9 +42,9 @@ impl HudHost for SlintHudHost {
             let _ = self.hud.hide();
             self.active_token = None;
         }
-        let geometry = request.display_bounds.unwrap_or_else(|| {
-            WindowGeometry::new(LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0)
-        });
+        let geometry = request
+            .display_bounds
+            .unwrap_or_else(|| WindowGeometry::new(LogicalRect::new(0.0, 0.0, 1440.0, 900.0), 1.0));
         let kind = to_status_kind(request.kind);
         let layout = status::layout(kind, &request.message);
         let (x, y) = status::bottom_center(geometry.bounds, layout.width, layout.height);

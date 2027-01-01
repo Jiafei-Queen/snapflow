@@ -251,7 +251,9 @@ impl SlintOverlayHost {
     }
 
     fn overlay(&self) -> &Overlay {
-        self.overlay.as_ref().expect("overlay component initialized")
+        self.overlay
+            .as_ref()
+            .expect("overlay component initialized")
     }
 
     fn create_overlay_component(&mut self) -> Result<(), OverlayError> {
@@ -270,27 +272,25 @@ impl SlintOverlayHost {
     }
 
     fn wire_callbacks(&self) {
-        let emit_pointer = |state: &Rc<RefCell<SharedOverlayState>>,
-                            phase: PointerPhase,
-                            x: f32,
-                            y: f32| {
-            let event = {
-                let state = state.borrow();
-                state.active_generation.map(|generation| {
-                    (
-                        state.sink.clone(),
-                        OverlayEvent::Pointer {
-                            generation,
-                            phase,
-                            position: LogicalPoint::new(f64::from(x), f64::from(y)),
-                        },
-                    )
-                })
+        let emit_pointer =
+            |state: &Rc<RefCell<SharedOverlayState>>, phase: PointerPhase, x: f32, y: f32| {
+                let event = {
+                    let state = state.borrow();
+                    state.active_generation.map(|generation| {
+                        (
+                            state.sink.clone(),
+                            OverlayEvent::Pointer {
+                                generation,
+                                phase,
+                                position: LogicalPoint::new(f64::from(x), f64::from(y)),
+                            },
+                        )
+                    })
+                };
+                if let Some((sink, event)) = event {
+                    sink(event);
+                }
             };
-            if let Some((sink, event)) = event {
-                sink(event);
-            }
-        };
 
         self.overlay().on_pointer_down({
             let state = self.state.clone();

@@ -345,7 +345,6 @@ impl App {
         }
     }
 
-
     pub(super) fn console_refresh_checks(&mut self) {
         self.model_download_error = None;
         self.refresh_checks();
@@ -663,7 +662,9 @@ impl App {
                 } else if self.model_download.is_some() {
                     self.sync_console();
                 } else if self.model_overridden {
-                    self.set_toast("模型仍未就绪：请确认 SNAPFLOW_MODEL_DIR 指向有效模型目录后重新检查");
+                    self.set_toast(
+                        "模型仍未就绪：请确认 SNAPFLOW_MODEL_DIR 指向有效模型目录后重新检查",
+                    );
                 } else {
                     self.start_active_model_download();
                 }
@@ -759,5 +760,4 @@ impl App {
         self.sync_console();
         self.console_window.invoke_grab_focus();
     }
-
 }

@@ -44,7 +44,10 @@ impl InstanceCommand {
     fn parse(value: &str) -> Option<Self> {
         let trimmed = value.trim_matches(['\r', '\n']);
         let (verb, target) = match trimmed.split_once('\t') {
-            Some((verb, rest)) => (verb.trim(), Some(sanitize_display_target(rest.to_string())?)),
+            Some((verb, rest)) => (
+                verb.trim(),
+                Some(sanitize_display_target(rest.to_string())?),
+            ),
             None => (trimmed.trim(), None),
         };
         match (verb, target) {
@@ -670,11 +673,7 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             InstanceCommand::Quit
         );
-        send_to(
-            &path,
-            InstanceCommand::CaptureTranslate { display: None },
-        )
-        .unwrap();
+        send_to(&path, InstanceCommand::CaptureTranslate { display: None }).unwrap();
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             InstanceCommand::CaptureTranslate { display: None }
@@ -710,7 +709,10 @@ mod tests {
         );
         assert_eq!(InstanceCommand::parse("capture-clipboard\t\n"), None);
         assert_eq!(InstanceCommand::parse("show-console\tDP-1\n"), None);
-        assert_eq!(InstanceCommand::parse("quit\n"), Some(InstanceCommand::Quit));
+        assert_eq!(
+            InstanceCommand::parse("quit\n"),
+            Some(InstanceCommand::Quit)
+        );
         assert_eq!(InstanceCommand::parse("quit\tDP-1\n"), None);
 
         drop(guard);

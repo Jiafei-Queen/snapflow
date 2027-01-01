@@ -66,11 +66,7 @@ impl OptionSpec {
         }
     }
 
-    const fn value_opt(
-        long: &'static str,
-        value: &'static str,
-        description: &'static str,
-    ) -> Self {
+    const fn value_opt(long: &'static str, value: &'static str, description: &'static str) -> Self {
         Self {
             short: None,
             long,
@@ -340,9 +336,18 @@ fn render_desktop(out: &mut String, style: Style) {
     write_usage(out, style, "snapflow desktop", "<COMMAND>");
 
     let commands = [
-        ("start", "Start the desktop app (opens console per settings)"),
-        ("console", "Open the console (starts the app if not running)"),
-        ("background", "Run in the background and listen for global hotkeys"),
+        (
+            "start",
+            "Start the desktop app (opens console per settings)",
+        ),
+        (
+            "console",
+            "Open the console (starts the app if not running)",
+        ),
+        (
+            "background",
+            "Run in the background and listen for global hotkeys",
+        ),
         ("stop", "Stop the running desktop instance"),
         ("capture", "Trigger interactive screen capture"),
     ];
@@ -545,9 +550,18 @@ mod tests {
         for &topic in ALL_TOPICS {
             let plain = render_help(topic, Style::plain());
             let ansi = render_help(topic, Style::ansi());
-            assert!(!plain.contains('\x1b'), "plain help for {topic:?} leaked ANSI");
-            assert!(ansi.contains("\x1b[1;32m"), "ansi help for {topic:?} missing bold header");
-            assert!(ansi.contains("\x1b[1;36m"), "ansi help for {topic:?} missing bold literal");
+            assert!(
+                !plain.contains('\x1b'),
+                "plain help for {topic:?} leaked ANSI"
+            );
+            assert!(
+                ansi.contains("\x1b[1;32m"),
+                "ansi help for {topic:?} missing bold header"
+            );
+            assert!(
+                ansi.contains("\x1b[1;36m"),
+                "ansi help for {topic:?} missing bold literal"
+            );
             assert_eq!(
                 strip_ansi(&ansi),
                 plain,

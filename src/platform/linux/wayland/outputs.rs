@@ -64,10 +64,7 @@ impl OutputTransform {
     fn swaps_axes(self) -> bool {
         matches!(
             self,
-            Self::Rotate90
-                | Self::Rotate270
-                | Self::Flipped90
-                | Self::Flipped270
+            Self::Rotate90 | Self::Rotate270 | Self::Flipped90 | Self::Flipped270
         )
     }
 }
@@ -170,9 +167,9 @@ fn raw_to_output(raw: RawOutput) -> Result<WaylandOutput, WaylandOutputError> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| WaylandOutputError::Failed("output did not advertise a name".into()))?;
-    let (x, y) = raw
-        .logical_position
-        .ok_or_else(|| WaylandOutputError::Failed(format!("output {name} missing logical_position")))?;
+    let (x, y) = raw.logical_position.ok_or_else(|| {
+        WaylandOutputError::Failed(format!("output {name} missing logical_position"))
+    })?;
     let (width, height) = raw
         .logical_size
         .ok_or_else(|| WaylandOutputError::Failed(format!("output {name} missing logical_size")))?;
@@ -202,7 +199,12 @@ fn raw_to_output(raw: RawOutput) -> Result<WaylandOutput, WaylandOutputError> {
     Ok(WaylandOutput {
         name,
         description: raw.description,
-        logical_bounds: LogicalRect::new(f64::from(x), f64::from(y), f64::from(width), f64::from(height)),
+        logical_bounds: LogicalRect::new(
+            f64::from(x),
+            f64::from(y),
+            f64::from(width),
+            f64::from(height),
+        ),
         scale,
         mode: raw.mode,
         transform: raw.transform,
@@ -376,9 +378,9 @@ pub fn enumerate_outputs() -> Result<Vec<WaylandOutput>, WaylandOutputError> {
         wayland_client::ConnectError::NoCompositor => WaylandOutputError::Unavailable(
             "WAYLAND_DISPLAY is not set or no Wayland compositor is reachable".into(),
         ),
-        wayland_client::ConnectError::NoWaylandLib => WaylandOutputError::Unavailable(
-            "libwayland-client is not available".into(),
-        ),
+        wayland_client::ConnectError::NoWaylandLib => {
+            WaylandOutputError::Unavailable("libwayland-client is not available".into())
+        }
         other => WaylandOutputError::Unavailable(format!(
             "cannot connect to Wayland compositor: {other}"
         )),
@@ -388,9 +390,9 @@ pub fn enumerate_outputs() -> Result<Vec<WaylandOutput>, WaylandOutputError> {
     let qh = queue.handle();
     let registry = conn.display().get_registry(&qh, ());
     let mut state = EnumerateState::default();
-    queue
-        .roundtrip(&mut state)
-        .map_err(|error| WaylandOutputError::Failed(format!("initial registry roundtrip: {error}")))?;
+    queue.roundtrip(&mut state).map_err(|error| {
+        WaylandOutputError::Failed(format!("initial registry roundtrip: {error}"))
+    })?;
 
     let manager_entry = state
         .globals
@@ -403,8 +405,7 @@ pub fn enumerate_outputs() -> Result<Vec<WaylandOutput>, WaylandOutputError> {
         })?;
     let manager_version = manager_entry.version.clamp(1, 3);
     state.manager_version = manager_version;
-    let manager: ZxdgOutputManagerV1 =
-        registry.bind(manager_entry.name, manager_version, &qh, ());
+    let manager: ZxdgOutputManagerV1 = registry.bind(manager_entry.name, manager_version, &qh, ());
 
     let output_globals: Vec<(u32, u32)> = state
         .globals
@@ -465,7 +466,14 @@ pub fn enumerate_outputs() -> Result<Vec<WaylandOutput>, WaylandOutputError> {
 mod tests {
     use super::*;
 
-    fn raw(name: &str, logical: (i32, i32), size: (i32, i32), mode: Option<(u32, u32)>, scale: i32, transform: OutputTransform) -> RawOutput {
+    fn raw(
+        name: &str,
+        logical: (i32, i32),
+        size: (i32, i32),
+        mode: Option<(u32, u32)>,
+        scale: i32,
+        transform: OutputTransform,
+    ) -> RawOutput {
         RawOutput {
             name: Some(name.into()),
             description: None,
@@ -496,7 +504,10 @@ mod tests {
         ))
         .unwrap();
         assert!((output.scale - 1.5).abs() < 0.001);
-        assert_eq!(output.logical_bounds, LogicalRect::new(0.0, 0.0, 2560.0, 1440.0));
+        assert_eq!(
+            output.logical_bounds,
+            LogicalRect::new(0.0, 0.0, 2560.0, 1440.0)
+        );
         let info = output.to_display_info();
         assert_eq!(info.pixel_size, None);
         assert_eq!(info.name.as_deref(), Some("DP-1"));
@@ -515,7 +526,10 @@ mod tests {
         ))
         .unwrap();
         assert!((output.scale - 1.0).abs() < 0.001);
-        assert_eq!(output.logical_bounds, LogicalRect::new(-1080.0, 0.0, 1080.0, 1920.0));
+        assert_eq!(
+            output.logical_bounds,
+            LogicalRect::new(-1080.0, 0.0, 1080.0, 1920.0)
+        );
     }
 
     #[test]
@@ -551,6 +565,9 @@ mod tests {
             OutputTransform::Normal,
         ))
         .unwrap();
-        assert_eq!(left.logical_bounds, LogicalRect::new(-1920.0, 100.0, 1920.0, 1080.0));
+        assert_eq!(
+            left.logical_bounds,
+            LogicalRect::new(-1920.0, 100.0, 1920.0, 1080.0)
+        );
     }
 }

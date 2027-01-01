@@ -131,7 +131,9 @@ pub fn create_hotkey_service(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        Ok(Box::new(hotkeys::ManagedHotkeyService::new(sink, bindings)?))
+        Ok(Box::new(hotkeys::ManagedHotkeyService::new(
+            sink, bindings,
+        )?))
     }
 }
 

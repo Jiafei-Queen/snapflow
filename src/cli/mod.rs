@@ -82,10 +82,9 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
                     launch::cmd_stop()
                 }
                 #[cfg(feature = "desktop")]
-                "desktop capture" => launch::cmd_capture(
-                    process_started,
-                    launch::parse_capture_options(rest_iter)?,
-                ),
+                "desktop capture" => {
+                    launch::cmd_capture(process_started, launch::parse_capture_options(rest_iter)?)
+                }
                 "ocr" => ocr::cmd_ocr(ocr::parse_options(rest_iter)?),
                 "translate" => translate::cmd_translate(translate::parse_options(rest_iter)?),
                 "models" => models::cmd_models(rest_iter),
@@ -252,10 +251,9 @@ fn resolve_desktop_dispatch(rest: &[String]) -> Result<Dispatch<'_>, Box<dyn std
         "stop" => Ok(Dispatch::Command("desktop stop", sub_rest)),
         "capture" if has_help_flag(sub_rest) => Ok(Dispatch::Help(HelpTopic::DesktopCapture)),
         "capture" => Ok(Dispatch::Command("desktop capture", sub_rest)),
-        other => Err(format!(
-            "Unknown desktop subcommand: {other}; run `snapflow desktop --help`"
-        )
-        .into()),
+        other => Err(
+            format!("Unknown desktop subcommand: {other}; run `snapflow desktop --help`").into(),
+        ),
     }
 }
 
@@ -371,10 +369,7 @@ mod tests {
         let bad_version = to_args(&["-v", "extra"]);
         assert!(resolve_dispatch(&bad_version, false).is_err());
 
-        for (raw, expected) in [
-            (&["ocr"][..], "ocr"),
-            (&["translate"][..], "translate"),
-        ] {
+        for (raw, expected) in [(&["ocr"][..], "ocr"), (&["translate"][..], "translate")] {
             let args = to_args(raw);
             assert_eq!(
                 resolve_dispatch(&args, false).unwrap(),
@@ -446,8 +441,14 @@ mod tests {
             (&["desktop", "start", "-h"][..], HelpTopic::DesktopStart),
             (&["desktop", "help", "start"][..], HelpTopic::DesktopStart),
             (&["help", "desktop", "start"][..], HelpTopic::DesktopStart),
-            (&["desktop", "console", "--help"][..], HelpTopic::DesktopConsole),
-            (&["desktop", "background", "-h"][..], HelpTopic::DesktopBackground),
+            (
+                &["desktop", "console", "--help"][..],
+                HelpTopic::DesktopConsole,
+            ),
+            (
+                &["desktop", "background", "-h"][..],
+                HelpTopic::DesktopBackground,
+            ),
             (&["desktop", "stop", "--help"][..], HelpTopic::DesktopStop),
             (&["help", "desktop", "stop"][..], HelpTopic::DesktopStop),
             (

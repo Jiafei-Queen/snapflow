@@ -31,8 +31,13 @@ thread_local! {
 
 pub fn prepare_app() -> Result<(), WindowError> {
     let session = LinuxSession::detect();
-    diag::log_info("window", &format!("prepare_app session={}", session.summary()));
-    if session.is_wayland() && session.desktop == crate::platform::linux::session::DesktopEnvironment::Kde {
+    diag::log_info(
+        "window",
+        &format!("prepare_app session={}", session.summary()),
+    );
+    if session.is_wayland()
+        && session.desktop == crate::platform::linux::session::DesktopEnvironment::Kde
+    {
         register_window_activator(Some(Box::new(kde_activate_window)));
         register_hidden_sync_barrier(Some(Box::new(kde_sync_hidden_windows)));
         register_prepare_hide_windows(Some(Box::new(kde_prepare_hide_own_windows)));
@@ -50,12 +55,15 @@ fn kde_activate_window(
         .with_winit_window(|winit_window| winit_window.title())
         .unwrap_or_default();
     if !title.trim().is_empty() {
-        match crate::platform::linux::kwin::window::activate_own_window(std::process::id(), &title) {
+        match crate::platform::linux::kwin::window::activate_own_window(std::process::id(), &title)
+        {
             Ok(()) => return Ok(()),
             Err(error) => {
                 diag::log_info(
                     "window",
-                    &format!("KDE window activation for {title:?} failed ({error}); falling back to winit focus"),
+                    &format!(
+                        "KDE window activation for {title:?} failed ({error}); falling back to winit focus"
+                    ),
                 );
             }
         }
@@ -110,11 +118,7 @@ pub fn register_prepare_hide_windows(hook: Option<PrepareHideWindowsFn>) {
 
 /// 通知平台即将隐藏自身普通窗口。
 pub fn prepare_hide_own_windows() -> Result<(), WindowError> {
-    let hook_result = PREPARE_HIDE_WINDOWS.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|hook| hook())
-    });
+    let hook_result = PREPARE_HIDE_WINDOWS.with(|slot| slot.borrow().as_ref().map(|hook| hook()));
     match hook_result {
         Some(result) => result,
         None => Ok(()),
@@ -158,18 +162,19 @@ pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
 /// 则调用并确认结果；否则记录诊断限制并交由上层保持窗口隐藏至覆盖层会话结束。
 pub fn sync_hidden_windows() -> Result<(), WindowError> {
     let started = std::time::Instant::now();
-    let barrier_result = HIDDEN_SYNC_BARRIER.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|barrier| barrier())
-    });
+    let barrier_result =
+        HIDDEN_SYNC_BARRIER.with(|slot| slot.borrow().as_ref().map(|barrier| barrier()));
     match barrier_result {
         Some(Ok(confirmed)) => {
             diag::log_call(
                 "window",
                 "sync_hidden_windows",
                 started.elapsed(),
-                if confirmed { "confirmed" } else { "unconfirmed-hold" },
+                if confirmed {
+                    "confirmed"
+                } else {
+                    "unconfirmed-hold"
+                },
             );
             Ok(())
         }
@@ -259,8 +264,7 @@ fn kde_prepare_hide_own_windows() -> Result<(), WindowError> {
     use crate::platform::linux::kwin::window::build_prepare_hide_script;
 
     let started = Instant::now();
-    let bridge = KWinBridge::shared()
-        .map_err(|error| WindowError::failed(error.to_string()))?;
+    let bridge = KWinBridge::shared().map_err(|error| WindowError::failed(error.to_string()))?;
     let script = build_prepare_hide_script(std::process::id(), APP_ID);
     let value = bridge
         .run_script(script, Duration::from_millis(1000))
@@ -282,11 +286,11 @@ fn kde_prepare_hide_own_windows() -> Result<(), WindowError> {
 /// 但在 KWin 处理完成前仍可能出现在 stackingOrder 中。这里通过 KWin 脚本确认
 /// 已没有可见的 SnapFlow 自身窗口；超时则返回 `Ok(false)` 保持窗口隐藏到会话结束。
 fn kde_sync_hidden_windows() -> Result<bool, WindowError> {
+    use crate::platform::contract::APP_ID;
     use crate::platform::linux::kwin::bridge::KWinBridge;
     use crate::platform::linux::kwin::window::{
         build_hidden_windows_check_script, hidden_windows_confirmed,
     };
-    use crate::platform::contract::APP_ID;
 
     let deadline = Instant::now() + Duration::from_millis(600);
     loop {

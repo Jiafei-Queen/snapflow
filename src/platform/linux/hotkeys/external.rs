@@ -208,16 +208,28 @@ mod tests {
     fn external_snippets_quote_spaces_include_both_actions_and_run_hint() {
         let exe = Path::new("/opt/My SnapFlow/snapflow");
         let hypr = build_external_guide(&DesktopEnvironment::Hyprland, exe, None);
-        assert!(hypr.clipboard_command.contains("'/opt/My SnapFlow/snapflow' desktop capture --action clipboard"));
-        assert!(hypr.translate_command.contains("'/opt/My SnapFlow/snapflow' desktop capture --action translate"));
+        assert!(
+            hypr.clipboard_command
+                .contains("'/opt/My SnapFlow/snapflow' desktop capture --action clipboard")
+        );
+        assert!(
+            hypr.translate_command
+                .contains("'/opt/My SnapFlow/snapflow' desktop capture --action translate")
+        );
         assert!(hypr.config_snippet.contains("bind = ALT SHIFT, S, exec,"));
         assert!(hypr.config_snippet.contains("bind = ALT SHIFT, T, exec,"));
-        assert!(hypr.config_snippet.contains("exec-once = '/opt/My SnapFlow/snapflow' desktop start"));
+        assert!(
+            hypr.config_snippet
+                .contains("exec-once = '/opt/My SnapFlow/snapflow' desktop start")
+        );
 
         let sway = build_external_guide(&DesktopEnvironment::Sway, exe, None);
         assert!(sway.config_snippet.contains("bindsym Mod1+Shift+s exec"));
         assert!(sway.config_snippet.contains("bindsym Mod1+Shift+t exec"));
-        assert!(sway.config_snippet.contains("exec '/opt/My SnapFlow/snapflow' desktop start"));
+        assert!(
+            sway.config_snippet
+                .contains("exec '/opt/My SnapFlow/snapflow' desktop start")
+        );
     }
 
     #[test]

@@ -170,9 +170,8 @@ fn worker_loop(
     while let Ok(request) = requests.recv() {
         match request {
             WorkerRequest::Capture { generation, target } => {
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
-                    capture_once(backend.as_mut(), target)
-                }));
+                let outcome =
+                    catch_unwind(AssertUnwindSafe(|| capture_once(backend.as_mut(), target)));
                 let outcome = match outcome {
                     Ok(outcome) => outcome,
                     Err(payload) => {
@@ -200,9 +199,8 @@ fn worker_loop(
                         let _ = reply.send(result);
                     }
                     Err(payload) => {
-                        let _ = reply.send(Err(CaptureError::BackendPanicked(panic_message(
-                            payload,
-                        ))));
+                        let _ =
+                            reply.send(Err(CaptureError::BackendPanicked(panic_message(payload))));
                         break;
                     }
                 }
@@ -394,9 +392,7 @@ mod tests {
             CaptureError::DisplayNotFound(DisplayId(99))
         ));
 
-        let generation = worker
-            .submit(CaptureTarget::Named("DP-2".into()))
-            .unwrap();
+        let generation = worker.submit(CaptureTarget::Named("DP-2".into())).unwrap();
         let captured = worker
             .wait_for(generation, Duration::from_secs(1))
             .unwrap()
@@ -564,10 +560,7 @@ mod tests {
             self.inner.capabilities()
         }
 
-        fn resolve_target(
-            &mut self,
-            target: CaptureTarget,
-        ) -> Result<DisplayInfo, CaptureError> {
+        fn resolve_target(&mut self, target: CaptureTarget) -> Result<DisplayInfo, CaptureError> {
             self.inner.resolve_target(target)
         }
 

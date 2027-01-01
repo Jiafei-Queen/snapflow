@@ -19,8 +19,8 @@ use crate::capture::{
 use crate::platform::linux::diag;
 use crate::platform::linux::kwin::KWinError;
 use crate::platform::linux::kwin::bridge::{DEFAULT_SCRIPT_TIMEOUT, KWinBridge};
-use crate::platform::linux::kwin::screenshot::ScreenShot2Metadata;
 use crate::platform::linux::kwin::screensaver::ScreenLockProbe;
+use crate::platform::linux::kwin::screenshot::ScreenShot2Metadata;
 use crate::platform::linux::wayland::{self, display_id_from_name};
 
 /// 只读查询全局逻辑光标位置。
@@ -99,8 +99,8 @@ fn default_scale() -> f32 {
 }
 
 pub fn parse_cursor_reply(value: serde_json::Value) -> Result<LogicalPoint, CaptureError> {
-    let reply: CursorReply = serde_json::from_value(value)
-        .map_err(|error| CaptureError::CaptureFailed {
+    let reply: CursorReply =
+        serde_json::from_value(value).map_err(|error| CaptureError::CaptureFailed {
             display: DisplayId(0),
             message: format!("invalid KWin cursor reply: {error}"),
         })?;
@@ -192,13 +192,18 @@ impl KdeCaptureBackend {
                 .map(wayland::WaylandOutput::to_display_info)
                 .collect()),
             Ok(_) => {
-                diag::log_info("kde", "Wayland output enumeration was empty; falling back to KWin screens");
+                diag::log_info(
+                    "kde",
+                    "Wayland output enumeration was empty; falling back to KWin screens",
+                );
                 self.query_kwin_screens()
             }
             Err(error) => {
                 diag::log_info(
                     "kde",
-                    &format!("Wayland output enumeration unavailable ({error}); falling back to KWin screens"),
+                    &format!(
+                        "Wayland output enumeration unavailable ({error}); falling back to KWin screens"
+                    ),
                 );
                 self.query_kwin_screens()
             }
@@ -227,9 +232,9 @@ impl CaptureBackend for KdeCaptureBackend {
                 .cloned()
                 .ok_or(CaptureError::DisplayNameNotFound(name)),
             CaptureTarget::Auto => {
-                let cursor = self
-                    .cursor_position()?
-                    .ok_or_else(|| CaptureError::Unavailable("cursor position unavailable".into()))?;
+                let cursor = self.cursor_position()?.ok_or_else(|| {
+                    CaptureError::Unavailable("cursor position unavailable".into())
+                })?;
                 display_at(&displays, cursor)
                     .cloned()
                     .ok_or(CaptureError::CursorOutsideDisplays {
@@ -262,10 +267,13 @@ impl CaptureBackend for KdeCaptureBackend {
             .into_iter()
             .find(|candidate| candidate.id == display)
             .ok_or(CaptureError::DisplayNotFound(display))?;
-        let output_name = info.name.clone().ok_or_else(|| CaptureError::CaptureFailed {
-            display,
-            message: "display has no KWin output name".into(),
-        })?;
+        let output_name = info
+            .name
+            .clone()
+            .ok_or_else(|| CaptureError::CaptureFailed {
+                display,
+                message: "display has no KWin output name".into(),
+            })?;
 
         let (read_fd, write_fd) = create_pipe()?;
         let (reader_tx, reader_rx) = mpsc::channel();
@@ -286,18 +294,18 @@ impl CaptureBackend for KdeCaptureBackend {
                 ))
             })?;
 
-        let metadata = match self.bridge.capture_screen(
-            output_name.clone(),
-            write_fd,
-            DEFAULT_SCRIPT_TIMEOUT,
-        ) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                // 写端已随命令释放，读取线程会在 EOF 后自行结束。
-                let _ = reader;
-                return Err(kwin_error_to_capture_with_stage(error, "KWin ScreenShot2"));
-            }
-        };
+        let metadata =
+            match self
+                .bridge
+                .capture_screen(output_name.clone(), write_fd, DEFAULT_SCRIPT_TIMEOUT)
+            {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    // 写端已随命令释放，读取线程会在 EOF 后自行结束。
+                    let _ = reader;
+                    return Err(kwin_error_to_capture_with_stage(error, "KWin ScreenShot2"));
+                }
+            };
         if let Some(captured_screen) = metadata.screen.as_deref()
             && captured_screen != output_name
         {
@@ -449,10 +457,8 @@ pub fn shot_to_frame(
         )));
     }
 
-    let is_bgra = layout.bytes_per_pixel == 4
-        && layout.blue == 0
-        && layout.green == 1
-        && layout.red == 2;
+    let is_bgra =
+        layout.bytes_per_pixel == 4 && layout.blue == 0 && layout.green == 1 && layout.red == 2;
     let (data, frame_stride) = if is_bgra {
         // 已匹配 BGRA 通道顺序：原地保留 stride，仅把 alpha 强制为不透明。
         let mut data = data;
@@ -583,8 +589,7 @@ mod tests {
     fn rgb32_bgra_is_preserved_with_source_stride_and_opaque_alpha() {
         // 2x2 像素，stride 12 含 4 字节行尾填充；每像素 [B,G,R,X]。
         let data = vec![
-            1, 2, 3, 0, 4, 5, 6, 0, 0, 0, 0, 0,
-            7, 8, 9, 0, 10, 11, 12, 0, 0, 0, 0, 0,
+            1, 2, 3, 0, 4, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 0, 10, 11, 12, 0, 0, 0, 0, 0,
         ];
         let frame = shot_to_frame(DisplayId(5), &metadata(2, 2, 12, 4), data).unwrap();
         assert_eq!(frame.stride, 12);
@@ -612,10 +617,7 @@ mod tests {
     #[test]
     fn rgb888_24bpp_is_converted_with_padded_source_stride() {
         // 2x2，stride 8（每行 6 字节数据 + 2 字节填充），格式 Format_BGR888(29)。
-        let data = vec![
-            1, 2, 3, 4, 5, 6, 9, 9,
-            7, 8, 9, 10, 11, 12, 9, 9,
-        ];
+        let data = vec![1, 2, 3, 4, 5, 6, 9, 9, 7, 8, 9, 10, 11, 12, 9, 9];
         let frame = shot_to_frame(DisplayId(2), &metadata(2, 2, 8, 29), data).unwrap();
         assert_eq!(frame.stride, 8);
         assert_eq!(&frame.data[0..4], &[1, 2, 3, 0xFF]);
@@ -633,28 +635,14 @@ mod tests {
 
     #[test]
     fn rejects_bad_stride_and_byte_count() {
-        let bad_stride = shot_to_frame(
-            DisplayId(1),
-            &metadata(2, 1, 4, 4),
-            vec![0; 8],
-        )
-        .unwrap_err();
+        let bad_stride =
+            shot_to_frame(DisplayId(1), &metadata(2, 1, 4, 4), vec![0; 8]).unwrap_err();
         assert!(matches!(bad_stride, CaptureError::InvalidFrame(_)));
 
-        let short = shot_to_frame(
-            DisplayId(1),
-            &metadata(2, 1, 8, 4),
-            vec![0; 7],
-        )
-        .unwrap_err();
+        let short = shot_to_frame(DisplayId(1), &metadata(2, 1, 8, 4), vec![0; 7]).unwrap_err();
         assert!(matches!(short, CaptureError::InvalidFrame(_)));
 
-        let extra = shot_to_frame(
-            DisplayId(1),
-            &metadata(2, 1, 8, 4),
-            vec![0; 16],
-        )
-        .unwrap_err();
+        let extra = shot_to_frame(DisplayId(1), &metadata(2, 1, 8, 4), vec![0; 16]).unwrap_err();
         assert!(matches!(extra, CaptureError::InvalidFrame(_)));
     }
 }

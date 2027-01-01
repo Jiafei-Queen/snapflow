@@ -117,11 +117,29 @@ mod tests {
 
     #[test]
     fn color_detection_respects_tty_and_standard_env_vars() {
-        assert!(should_color_with(true, None, None, None, Some("xterm-256color")));
-        assert!(!should_color_with(false, None, None, None, Some("xterm-256color")));
+        assert!(should_color_with(
+            true,
+            None,
+            None,
+            None,
+            Some("xterm-256color")
+        ));
+        assert!(!should_color_with(
+            false,
+            None,
+            None,
+            None,
+            Some("xterm-256color")
+        ));
         assert!(!should_color_with(true, Some("1"), Some("1"), None, None));
         assert!(should_color_with(true, Some(""), None, None, None));
-        assert!(should_color_with(false, None, Some("1"), None, Some("dumb")));
+        assert!(should_color_with(
+            false,
+            None,
+            Some("1"),
+            None,
+            Some("dumb")
+        ));
         assert!(!should_color_with(false, None, Some("0"), None, None));
         assert!(!should_color_with(true, None, None, Some("0"), None));
         assert!(!should_color_with(true, None, None, None, Some("dumb")));

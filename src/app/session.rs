@@ -46,7 +46,6 @@ pub(super) struct OcrWait {
     pub(super) action: HotkeyAction,
 }
 
-
 #[derive(Default)]
 pub(super) struct SessionDiag {
     pub(super) triggered_at: Option<Instant>,
@@ -60,7 +59,6 @@ pub(super) struct SessionDiag {
     pub(super) ocr: OcrTimings,
     pub(super) clipboard_at: Option<Instant>,
 }
-
 
 impl App {
     pub(super) fn refresh_capture_readiness(&mut self) -> Readiness {
@@ -91,7 +89,6 @@ impl App {
             }
         }
     }
-
 
     pub(super) fn handle_hotkey_event(&mut self, event: HotkeyEvent) {
         match event {
@@ -215,9 +212,7 @@ impl App {
     }
 
     pub(super) fn complete_start_capture(&mut self, generation: u64, sync_hidden: bool) {
-        if sync_hidden
-            && let Err(error) = self.window_host.sync_hidden_windows()
-        {
+        if sync_hidden && let Err(error) = self.window_host.sync_hidden_windows() {
             eprintln!("Warning: failed to synchronize hidden windows before capture: {error}");
         }
 
@@ -668,13 +663,7 @@ impl App {
                         self.restore_hidden_windows(ready.generation, true);
                         let message = "翻译失败：缺少裁剪图像数据";
                         self.last_result = Some(format!("上次结果：{message}"));
-                        self.show_status(
-                            HudKind::Error,
-                            message,
-                            1,
-                            ERROR_HUD_HOLD,
-                            Some(bounds),
-                        );
+                        self.show_status(HudKind::Error, message, 1, ERROR_HUD_HOLD, Some(bounds));
                     }
                 }
             },
@@ -767,7 +756,6 @@ impl App {
         });
     }
 
-
     pub(super) fn log_diag(&self, outcome: &str) {
         if !self.diag_enabled {
             return;
@@ -832,4 +820,3 @@ pub(super) fn rgba_to_image(width: u32, height: u32, data: &[u8]) -> Image {
     bytes[..copy_len].copy_from_slice(&data[..copy_len]);
     Image::from_rgba8(buffer)
 }
-

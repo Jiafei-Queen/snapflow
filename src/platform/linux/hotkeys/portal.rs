@@ -15,8 +15,8 @@ use zbus::{MatchRule, message::Type as MessageType};
 
 use crate::hotkey::{HotkeyAction, HotkeyBindings, Key, KeyChord};
 use crate::platform::contract::{
-    APP_ID, CapturedHotkey, HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyError,
-    HotkeyEvent, HotkeyEventSink, HotkeyMode, HotkeyService,
+    APP_ID, CapturedHotkey, HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyError, HotkeyEvent,
+    HotkeyEventSink, HotkeyMode, HotkeyService,
 };
 use crate::platform::linux::diag;
 use crate::platform::linux::session::DesktopEnvironment;
@@ -160,17 +160,29 @@ impl PortalHotkeyService {
                 let result = create_portal_session();
                 let _ = init_tx.send(result);
             })
-            .map_err(|error| HotkeyError::failed(format!("failed to spawn portal probe: {error}")))?;
+            .map_err(|error| {
+                HotkeyError::failed(format!("failed to spawn portal probe: {error}"))
+            })?;
 
         let (conn, version, session_handle, existing_effective) =
             match init_rx.recv_timeout(PROBE_TIMEOUT) {
                 Ok(Ok(info)) => info,
                 Ok(Err(error)) => {
-                    diag::log_call("portal", "GlobalShortcuts.CreateSession", started.elapsed(), "unavailable");
+                    diag::log_call(
+                        "portal",
+                        "GlobalShortcuts.CreateSession",
+                        started.elapsed(),
+                        "unavailable",
+                    );
                     return Err(error);
                 }
                 Err(_) => {
-                    diag::log_call("portal", "GlobalShortcuts.CreateSession", started.elapsed(), "timeout");
+                    diag::log_call(
+                        "portal",
+                        "GlobalShortcuts.CreateSession",
+                        started.elapsed(),
+                        "timeout",
+                    );
                     return Err(HotkeyError::unavailable(
                         "xdg-desktop-portal GlobalShortcuts timed out during session setup",
                     ));
@@ -184,10 +196,13 @@ impl PortalHotkeyService {
             &format!("ok v{version}"),
         );
 
-        let initial_effective = existing_effective.clone().unwrap_or_else(|| HotkeyDisplayBindings {
-            ocr_to_clipboard: "等待桌面确认…".into(),
-            ocr_to_translate: "等待桌面确认…".into(),
-        });
+        let initial_effective =
+            existing_effective
+                .clone()
+                .unwrap_or_else(|| HotkeyDisplayBindings {
+                    ocr_to_clipboard: "等待桌面确认…".into(),
+                    ocr_to_translate: "等待桌面确认…".into(),
+                });
         let paused = Arc::new(AtomicBool::new(false));
         let effective = Arc::new(Mutex::new(initial_effective.clone()));
 
@@ -321,12 +336,7 @@ fn register_host_app_id(conn: &Connection) {
         Ok(())
     })();
     match result {
-        Ok(()) => diag::log_call(
-            "portal",
-            "host.Registry.Register",
-            started.elapsed(),
-            "ok",
-        ),
+        Ok(()) => diag::log_call("portal", "host.Registry.Register", started.elapsed(), "ok"),
         Err(error) => diag::log_info(
             "portal",
             &format!(
@@ -336,17 +346,25 @@ fn register_host_app_id(conn: &Connection) {
     }
 }
 
-fn create_portal_session()
--> Result<(Connection, u32, OwnedObjectPath, Option<HotkeyDisplayBindings>), HotkeyError> {
+fn create_portal_session() -> Result<
+    (
+        Connection,
+        u32,
+        OwnedObjectPath,
+        Option<HotkeyDisplayBindings>,
+    ),
+    HotkeyError,
+> {
     let conn = Connection::session().map_err(|error| {
         HotkeyError::unavailable(format!("cannot connect to session D-Bus: {error}"))
     })?;
     // 从终端直接启动时 xdg-desktop-portal 无法从 systemd/desktop 启动上下文推导 app id，
     // 需要在同一连接上先注册宿主 app id，否则 GlobalShortcuts.CreateSession 返回 NotAllowed。
     register_host_app_id(&conn);
-    let portal = Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, GLOBAL_SHORTCUTS_IFACE).map_err(
-        |error| HotkeyError::unavailable(format!("GlobalShortcuts portal proxy failed: {error}")),
-    )?;
+    let portal =
+        Proxy::new(&conn, PORTAL_BUS, PORTAL_PATH, GLOBAL_SHORTCUTS_IFACE).map_err(|error| {
+            HotkeyError::unavailable(format!("GlobalShortcuts portal proxy failed: {error}"))
+        })?;
     let version: u32 = portal.get_property("version").map_err(|error| {
         HotkeyError::unavailable(format!(
             "xdg-desktop-portal GlobalShortcuts interface not available: {error}"
@@ -387,7 +405,9 @@ fn create_portal_session()
     match PortalResponseCode::from(code) {
         PortalResponseCode::Success => {}
         PortalResponseCode::Cancelled => {
-            return Err(HotkeyError::cancelled("user cancelled GlobalShortcuts session"));
+            return Err(HotkeyError::cancelled(
+                "user cancelled GlobalShortcuts session",
+            ));
         }
         PortalResponseCode::Other(other) => {
             return Err(HotkeyError::unavailable(format!(
@@ -396,7 +416,9 @@ fn create_portal_session()
         }
     }
     let session_handle = extract_session_handle(&results)?;
-    let existing = list_shortcuts(&conn, &portal, &session_handle).ok().flatten();
+    let existing = list_shortcuts(&conn, &portal, &session_handle)
+        .ok()
+        .flatten();
     Ok((conn, version, session_handle, existing))
 }
 
@@ -504,7 +526,12 @@ fn bind_shortcuts(
         .map_err(|error| HotkeyError::failed(format!("invalid BindShortcuts response: {error}")))?;
     match PortalResponseCode::from(code) {
         PortalResponseCode::Success => {
-            diag::log_call("portal", "GlobalShortcuts.BindShortcuts", started.elapsed(), "ok");
+            diag::log_call(
+                "portal",
+                "GlobalShortcuts.BindShortcuts",
+                started.elapsed(),
+                "ok",
+            );
             let entries = extract_shortcuts_from_results(&results);
             Ok(Some(parse_effective_shortcuts(&entries)))
         }
@@ -555,9 +582,7 @@ fn extract_shortcuts_from_results(
     let Some(value) = results.get("shortcuts") else {
         return Vec::new();
     };
-    let Ok(raw) =
-        Vec::<(String, HashMap<String, OwnedValue>)>::try_from(value.clone())
-    else {
+    let Ok(raw) = Vec::<(String, HashMap<String, OwnedValue>)>::try_from(value.clone()) else {
         return Vec::new();
     };
     raw.into_iter()
@@ -614,12 +639,9 @@ fn spawn_command_worker(
                         }
                     }
                     WorkerCommand::Close => {
-                        if let Ok(session) = Proxy::new(
-                            &conn,
-                            PORTAL_BUS,
-                            session_handle.as_str(),
-                            SESSION_IFACE,
-                        ) {
+                        if let Ok(session) =
+                            Proxy::new(&conn, PORTAL_BUS, session_handle.as_str(), SESSION_IFACE)
+                        {
                             let _ = session.call_method("Close", &());
                         }
                         break;
@@ -645,8 +667,9 @@ fn spawn_signal_listener(
         .path(PORTAL_PATH)
         .map_err(|error| HotkeyError::failed(error.to_string()))?
         .build();
-    let stream = MessageIterator::for_match_rule(rule, &conn, None)
-        .map_err(|error| HotkeyError::failed(format!("portal signal subscription failed: {error}")))?;
+    let stream = MessageIterator::for_match_rule(rule, &conn, None).map_err(|error| {
+        HotkeyError::failed(format!("portal signal subscription failed: {error}"))
+    })?;
 
     thread::Builder::new()
         .name("snapflow-portal-signals".into())
@@ -661,9 +684,8 @@ fn spawn_signal_listener(
                 };
                 match member.as_str() {
                     "Activated" => {
-                        let Ok((handle, shortcut_id, _timestamp, options)) = message
-                            .body()
-                            .deserialize::<(
+                        let Ok((handle, shortcut_id, _timestamp, options)) =
+                            message.body().deserialize::<(
                                 OwnedObjectPath,
                                 String,
                                 u64,
@@ -696,13 +718,11 @@ fn spawn_signal_listener(
                         });
                     }
                     "ShortcutsChanged" => {
-                        let Ok((handle, raw_shortcuts)) = message
-                            .body()
-                            .deserialize::<(
-                                OwnedObjectPath,
-                                Vec<(String, HashMap<String, OwnedValue>)>,
-                            )>()
-                        else {
+                        let Ok((handle, raw_shortcuts)) = message.body().deserialize::<(
+                            OwnedObjectPath,
+                            Vec<(String, HashMap<String, OwnedValue>)>,
+                        )>(
+                        ) else {
                             continue;
                         };
                         if handle != session_handle {
@@ -729,7 +749,9 @@ fn spawn_signal_listener(
             }
         })
         .map(|_| ())
-        .map_err(|error| HotkeyError::failed(format!("failed to start portal signal thread: {error}")))
+        .map_err(|error| {
+            HotkeyError::failed(format!("failed to start portal signal thread: {error}"))
+        })
 }
 
 #[cfg(test)]
@@ -777,8 +799,14 @@ mod tests {
         assert_eq!(PortalResponseCode::from(0), PortalResponseCode::Success);
         assert_eq!(PortalResponseCode::from(1), PortalResponseCode::Cancelled);
         assert_eq!(PortalResponseCode::from(2), PortalResponseCode::Other(2));
-        assert_eq!(action_from_id(ACTION_CLIPBOARD_ID), Some(HotkeyAction::OcrToClipboard));
-        assert_eq!(action_from_id(ACTION_TRANSLATE_ID), Some(HotkeyAction::OcrToTranslate));
+        assert_eq!(
+            action_from_id(ACTION_CLIPBOARD_ID),
+            Some(HotkeyAction::OcrToClipboard)
+        );
+        assert_eq!(
+            action_from_id(ACTION_TRANSLATE_ID),
+            Some(HotkeyAction::OcrToTranslate)
+        );
         assert_eq!(action_from_id("unknown"), None);
     }
 

@@ -197,8 +197,9 @@ impl SlintWindowRuntime {
         let _guard = self.state.borrow();
         #[cfg(target_os = "macos")]
         {
-            let callback =
-                move |result: Result<(), LegacyWindowError>| on_presented(result.map_err(map_window_error));
+            let callback = move |result: Result<(), LegacyWindowError>| {
+                on_presented(result.map_err(map_window_error))
+            };
             match kind {
                 PresentationKind::Dialog => {
                     crate::platform::macos::window::queue_dialog_presentation(window, callback)
@@ -217,8 +218,9 @@ impl SlintWindowRuntime {
         }
         #[cfg(target_os = "windows")]
         {
-            let callback =
-                move |result: Result<(), LegacyWindowError>| on_presented(result.map_err(map_window_error));
+            let callback = move |result: Result<(), LegacyWindowError>| {
+                on_presented(result.map_err(map_window_error))
+            };
             match kind {
                 PresentationKind::Dialog => {
                     crate::platform::windows::window::queue_dialog_presentation(window, callback)
@@ -244,7 +246,8 @@ impl SlintWindowRuntime {
                     let cancelled = Rc::new(std::cell::Cell::new(false));
                     {
                         let mut state = self.state.borrow_mut();
-                        if let Some(previous) = state.fallback_present_cancel.replace(cancelled.clone())
+                        if let Some(previous) =
+                            state.fallback_present_cancel.replace(cancelled.clone())
                         {
                             previous.set(true);
                         }

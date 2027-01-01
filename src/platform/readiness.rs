@@ -131,7 +131,10 @@ mod tests {
     #[test]
     fn non_macos_windows_readiness_is_unavailable_not_macos_permission() {
         let mut service = create_readiness_service();
-        assert!(matches!(service.screen_capture(), Readiness::Unavailable(_)));
+        assert!(matches!(
+            service.screen_capture(),
+            Readiness::Unavailable(_)
+        ));
         assert!(service.requirements().is_empty());
     }
 

@@ -121,9 +121,7 @@ try {{
                 );
             }
             _ => {
-                eprintln!(
-                    "usage: kwin_probe [move-window <pid> <title> <x> <y> <width> <height>]"
-                );
+                eprintln!("usage: kwin_probe [move-window <pid> <title> <x> <y> <width> <height>]");
                 std::process::exit(2);
             }
         }

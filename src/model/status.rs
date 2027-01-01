@@ -166,7 +166,10 @@ mod tests {
         let dir = temp_dir("missing");
         let status = ModelStatus::inspect(&dir.join("absent"));
         assert!(matches!(status, ModelStatus::Missing(_)));
-        assert_eq!(status.summary_en(), "not installed: manifest.json not found");
+        assert_eq!(
+            status.summary_en(),
+            "not installed: manifest.json not found"
+        );
         assert!(!status.is_ready());
         fs::remove_dir_all(&dir).unwrap();
     }

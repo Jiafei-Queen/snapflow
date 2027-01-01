@@ -29,13 +29,13 @@ use crate::console::{ConsolePage, ModelStatus, OnboardingStep};
 use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
 use crate::model::store as model_store;
 use crate::pipeline::{OcrWorker, default_model_dir};
+use crate::platform;
 use crate::platform::contract::{
     APP_ID, AppWindowHost, ClipboardService, DisplaySnapshot, ExternalHotkeyGuide,
     HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyService, HudHost, OverlayHost, Readiness,
     ReadinessService, TrayAction, TrayService,
 };
 use crate::platform::instance::{self, InstanceCommand};
-use crate::platform;
 use crate::translate::{
     Language, TranslateWorker, catalog as translate_catalog, store as translate_store,
 };
@@ -129,7 +129,12 @@ pub fn run_capture(
     process_started: Instant,
     force_gpu: bool,
 ) -> Result<i32, Box<dyn std::error::Error>> {
-    run_capture_with(process_started, HotkeyAction::OcrToClipboard, None, force_gpu)
+    run_capture_with(
+        process_started,
+        HotkeyAction::OcrToClipboard,
+        None,
+        force_gpu,
+    )
 }
 
 pub fn run_capture_with(

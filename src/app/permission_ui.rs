@@ -3,9 +3,7 @@
 use slint::ComponentHandle;
 
 use crate::capture::LogicalRect;
-use crate::platform::contract::{
-    PresentationKind, SetupRequirement, WindowGeometry, WindowRole,
-};
+use crate::platform::contract::{PresentationKind, SetupRequirement, WindowGeometry, WindowRole};
 
 use super::events::AppEvent;
 use super::permission::{
@@ -180,5 +178,4 @@ impl App {
         self.permission_visible = false;
         self.permission = None;
     }
-
 }

@@ -98,20 +98,14 @@ impl KdeOverlayPlatform {
 
 impl SlintOverlayPlatform for KdeOverlayPlatform {
     fn initial_cursor_position(&self, display: &DisplayInfo) -> Option<(f32, f32)> {
-        let bridge = self
-            .bridge
-            .clone()
-            .or_else(|| KWinBridge::shared().ok())?;
+        let bridge = self.bridge.clone().or_else(|| KWinBridge::shared().ok())?;
         let value = bridge
             .run_script(CURSOR_POSITION_SCRIPT, OVERLAY_SCRIPT_TIMEOUT)
             .ok()?;
         let cursor = parse_cursor_reply(value).ok()?;
         let bounds = display.logical_bounds;
         if bounds.contains(cursor) {
-            Some((
-                (cursor.x - bounds.x) as f32,
-                (cursor.y - bounds.y) as f32,
-            ))
+            Some(((cursor.x - bounds.x) as f32, (cursor.y - bounds.y) as f32))
         } else {
             None
         }
@@ -200,8 +194,7 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                         );
                     }
                     self.window_ready = true;
-                    self.activation_deadline =
-                        Some(Instant::now() + ACTIVATION_TIMEOUT);
+                    self.activation_deadline = Some(Instant::now() + ACTIVATION_TIMEOUT);
                 }
                 None => {
                     if Instant::now() >= ready_deadline {
@@ -288,9 +281,7 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                 }
                 winit::event::WindowEvent::Focused(false) => {
                     let was_active = activated_for_event.swap(false, Ordering::SeqCst);
-                    if was_active
-                        && let Ok(callback) = on_lost.lock()
-                    {
+                    if was_active && let Ok(callback) = on_lost.lock() {
                         (callback)();
                     }
                 }
@@ -311,24 +302,28 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                 && let Some(previous_window_id) = self.previous_window_id.take()
             {
                 let restore = build_restore_focus_script(&previous_window_id);
-                if let Err(error) = bridge
-                    .run_script(restore, OVERLAY_SCRIPT_TIMEOUT)
-                    .and_then(|value| {
-                        let restored = value
-                            .get("restored")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false);
-                        if restored {
-                            diag::log_info("overlay", "restored previous focus window");
-                            Ok(())
-                        } else {
-                            Err(crate::platform::linux::kwin::KWinError::failed(
-                                "previous active window is no longer available",
-                            ))
-                        }
-                    })
+                if let Err(error) =
+                    bridge
+                        .run_script(restore, OVERLAY_SCRIPT_TIMEOUT)
+                        .and_then(|value| {
+                            let restored = value
+                                .get("restored")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            if restored {
+                                diag::log_info("overlay", "restored previous focus window");
+                                Ok(())
+                            } else {
+                                Err(crate::platform::linux::kwin::KWinError::failed(
+                                    "previous active window is no longer available",
+                                ))
+                            }
+                        })
                 {
-                    diag::log_info("overlay", &format!("restore previous focus skipped: {error}"));
+                    diag::log_info(
+                        "overlay",
+                        &format!("restore previous focus skipped: {error}"),
+                    );
                 }
             }
             let cleanup = build_cleanup_overlay_script(pid, WindowRole::Overlay.title(), APP_ID);

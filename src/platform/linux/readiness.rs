@@ -18,11 +18,11 @@ pub fn screen_capture_readiness(
                 DesktopIdentityStatus::Missing
                 | DesktopIdentityStatus::MissingRestrictedInterface
                 | DesktopIdentityStatus::ExecMismatch { .. }
-                | DesktopIdentityStatus::Unreadable(_) => Readiness::NeedsSetup(
-                    SetupRequirement::DesktopIntegration {
+                | DesktopIdentityStatus::Unreadable(_) => {
+                    Readiness::NeedsSetup(SetupRequirement::DesktopIntegration {
                         desktop_id: desktop::DESKTOP_ID.to_string(),
-                    },
-                ),
+                    })
+                }
             },
             DesktopEnvironment::Other(name) => Readiness::Unavailable(format!(
                 "该 Wayland 合成器尚未支持：{name}（当前已支持：KDE Plasma Wayland）"
@@ -67,9 +67,7 @@ impl ReadinessService for LinuxReadiness {
         if self.session.is_wayland() || self.session.is_x11() {
             Readiness::Ready
         } else {
-            Readiness::Unavailable(
-                "未检测到受支持的图形会话，无法注册全局快捷键".into(),
-            )
+            Readiness::Unavailable("未检测到受支持的图形会话，无法注册全局快捷键".into())
         }
     }
 
@@ -82,11 +80,11 @@ impl ReadinessService for LinuxReadiness {
 
     fn begin_setup(&mut self, requirement: SetupRequirement) -> Result<(), SetupError> {
         match requirement {
-            SetupRequirement::DesktopIntegration { desktop_id } => Err(SetupError::unsupported(
-                format!(
+            SetupRequirement::DesktopIntegration { desktop_id } => {
+                Err(SetupError::unsupported(format!(
                     "请运行 ./mach dev linux-install --bin <snapflow 可执行文件路径> 安装或更新 {desktop_id}；AppImage 请改用 .deb 安装或用户级安装的非 AppImage 二进制"
-                ),
-            )),
+                )))
+            }
             other => Err(SetupError::unsupported(format!(
                 "不支持在当前 Linux 会话执行此设置流程：{other:?}"
             ))),

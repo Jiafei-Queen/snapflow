@@ -407,7 +407,10 @@ mod tests {
         // 物理坐标匹配应精确命中右屏。
         let resolved = resolve_monitor_at(&records, 2600, 100).unwrap();
         assert_eq!(resolved.id, DisplayId(2));
-        assert_eq!(resolve_monitor_at(&records, 100, 100).unwrap().id, DisplayId(1));
+        assert_eq!(
+            resolve_monitor_at(&records, 100, 100).unwrap().id,
+            DisplayId(1)
+        );
         assert!(resolve_monitor_at(&records, 5000, 100).is_none());
     }
 }

@@ -9,8 +9,8 @@
 pub mod bridge;
 pub mod capture;
 pub mod desktop;
-pub mod screenshot;
 pub mod screensaver;
+pub mod screenshot;
 pub mod script;
 pub mod window;
 
@@ -109,7 +109,9 @@ mod tests {
     #[test]
     fn classifies_dbus_timeout_denied_and_unavailable_names() {
         assert!(is_timeout_method_name("org.freedesktop.DBus.Error.NoReply"));
-        assert!(is_timeout_method_name("org.freedesktop.DBus.Error.TimedOut"));
+        assert!(is_timeout_method_name(
+            "org.freedesktop.DBus.Error.TimedOut"
+        ));
         assert!(is_timeout_method_name("org.kde.Custom.Timeout"));
         assert!(!is_timeout_method_name("org.kde.Custom.Failed"));
 

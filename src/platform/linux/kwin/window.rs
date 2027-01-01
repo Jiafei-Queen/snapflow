@@ -238,8 +238,9 @@ pub struct OverlayActivationReply {
 }
 
 pub fn parse_activation_reply(value: Value) -> Result<OverlayActivationReply, OverlayError> {
-    let raw: RawActivation = serde_json::from_value(value)
-        .map_err(|error| OverlayError::failed(format!("invalid KWin overlay activation reply: {error}")))?;
+    let raw: RawActivation = serde_json::from_value(value).map_err(|error| {
+        OverlayError::failed(format!("invalid KWin overlay activation reply: {error}"))
+    })?;
     Ok(OverlayActivationReply {
         found: raw.found,
         ok: raw.ok,
@@ -333,13 +334,13 @@ try {{
 
 /// 通过 KWin 桥激活一个已知角色的 SnapFlow 自己的普通窗口。
 pub fn activate_own_window(pid: u32, title: &str) -> Result<(), KWinError> {
-    use crate::platform::linux::kwin::bridge::KWinBridge;
     use crate::platform::contract::APP_ID;
+    use crate::platform::linux::kwin::bridge::KWinBridge;
     let bridge = KWinBridge::shared()?;
     let script = build_activate_window_script(pid, APP_ID, title);
     let value = bridge.run_script(script, std::time::Duration::from_millis(1000))?;
-    let reply = parse_activation_reply(value)
-        .map_err(|error| KWinError::failed(error.to_string()))?;
+    let reply =
+        parse_activation_reply(value).map_err(|error| KWinError::failed(error.to_string()))?;
     if !reply.found {
         return Err(KWinError::failed(format!(
             "SnapFlow window '{title}' was not found by KWin"
@@ -594,9 +595,12 @@ mod tests {
         assert!(script.contains("Number(window.pid) !== __snapflowPid"));
         assert!(script.contains("window.deleted || window.minimized"));
         assert!(script.contains("visibleCount: __snapflowVisible.length"));
-        assert!(hidden_windows_confirmed(&serde_json::json!({"visibleCount": 0})));
-        assert!(!hidden_windows_confirmed(&serde_json::json!({"visibleCount": 1})));
+        assert!(hidden_windows_confirmed(
+            &serde_json::json!({"visibleCount": 0})
+        ));
+        assert!(!hidden_windows_confirmed(
+            &serde_json::json!({"visibleCount": 1})
+        ));
         assert!(!hidden_windows_confirmed(&serde_json::json!({})));
     }
-
 }

@@ -107,10 +107,7 @@ impl NotificationTransport for ZbusNotificationTransport {
         let actions: Vec<&str> = Vec::new();
         let mut hints: HashMap<&str, Value<'_>> = HashMap::new();
         hints.insert("urgency", Value::U8(payload.urgency));
-        hints.insert(
-            "desktop-entry",
-            Value::from(payload.desktop_entry.as_str()),
-        );
+        hints.insert("desktop-entry", Value::from(payload.desktop_entry.as_str()));
         let reply = proxy
             .call_method(
                 "Notify",
@@ -225,7 +222,9 @@ impl LinuxNotificationHudHost {
                 }
             })
             .map_err(|error| {
-                HudError::failed(format!("failed to start notification worker thread: {error}"))
+                HudError::failed(format!(
+                    "failed to start notification worker thread: {error}"
+                ))
             })?;
         Ok(Self { commands: tx })
     }
@@ -409,10 +408,8 @@ mod tests {
             fail_unavailable: true,
             ..FakeNotifyState::default()
         }));
-        let mut host = LinuxNotificationHudHost::with_transport(Box::new(FakeTransport {
-            state,
-        }))
-        .unwrap();
+        let mut host =
+            LinuxNotificationHudHost::with_transport(Box::new(FakeTransport { state })).unwrap();
         let err = host
             .show(HudRequest {
                 token: 1,

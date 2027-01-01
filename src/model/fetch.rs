@@ -132,7 +132,9 @@ fn download_text(agent: &ureq::Agent, url: &str, name: &str) -> Result<String, M
         .limit(MAX_YAML_BYTES)
         .read_to_string()
         .map_err(|error| {
-            ModelError::Network(format!("{name} ({url}): failed to read response text: {error}"))
+            ModelError::Network(format!(
+                "{name} ({url}): failed to read response text: {error}"
+            ))
         })
 }
 
@@ -227,12 +229,19 @@ fn parse_scale(text: &str) -> Result<f64, ModelError> {
     if let Some((left, right)) = raw.split_once('/') {
         let left = left.trim_end_matches('.');
         let right = right.trim_end_matches('.');
-        let numerator: f64 = if left.is_empty() { 1.0 } else { left.parse().map_err(|_| {
-            ModelError::Source(format!("invalid scale: {raw}"))
-        })? };
-        let denominator: f64 = if right.is_empty() { 1.0 } else { right.parse().map_err(|_| {
-            ModelError::Source(format!("invalid scale: {raw}"))
-        })? };
+        let numerator: f64 = if left.is_empty() {
+            1.0
+        } else {
+            left.parse()
+                .map_err(|_| ModelError::Source(format!("invalid scale: {raw}")))?
+        };
+        let denominator: f64 = if right.is_empty() {
+            1.0
+        } else {
+            right
+                .parse()
+                .map_err(|_| ModelError::Source(format!("invalid scale: {raw}")))?
+        };
         if denominator == 0.0 {
             return Err(ModelError::Source(format!("invalid scale: {raw}")));
         }
@@ -243,8 +252,7 @@ fn parse_scale(text: &str) -> Result<f64, ModelError> {
 }
 
 fn parse_rec_shape(text: &str) -> Result<Vec<i64>, ModelError> {
-    let pattern =
-        Regex::new(r"RecResizeImg:\s*\n\s+image_shape:\s*\n((?:\s*-\s*\d+\s*\n)+)")?;
+    let pattern = Regex::new(r"RecResizeImg:\s*\n\s+image_shape:\s*\n((?:\s*-\s*\d+\s*\n)+)")?;
     let Some(captures) = pattern.captures(text) else {
         return Ok(vec![3, 48, 320]);
     };
@@ -252,7 +260,10 @@ fn parse_rec_shape(text: &str) -> Result<Vec<i64>, ModelError> {
     let mut shape = Vec::new();
     for capture in number.captures_iter(&captures[1]) {
         shape.push(capture[1].parse::<i64>().map_err(|_| {
-            ModelError::Source(format!("invalid RecResizeImg.image_shape: {}", &captures[1]))
+            ModelError::Source(format!(
+                "invalid RecResizeImg.image_shape: {}",
+                &captures[1]
+            ))
         })?);
     }
     Ok(shape)
@@ -266,9 +277,7 @@ pub fn build_manifest(
 ) -> Result<Value, ModelError> {
     let post = parse_postprocess(det_text)?;
     let number = |key: &str, default: f64| -> f64 {
-        post.get(key)
-            .and_then(Value::as_f64)
-            .unwrap_or(default)
+        post.get(key).and_then(Value::as_f64).unwrap_or(default)
     };
     let mean = parse_float_list(det_text, "mean").unwrap_or_else(|| vec![0.485, 0.456, 0.406]);
     let std = parse_float_list(det_text, "std").unwrap_or_else(|| vec![0.229, 0.224, 0.225]);
@@ -544,11 +553,18 @@ PreProcess:
     fn failed_install_leaves_no_partial_model() {
         let det = fixture_yml("det");
         let rec = fixture_yml("rec");
-        let server = TestServer::spawn(det, rec, Some("/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.yml"));
+        let server = TestServer::spawn(
+            det,
+            rec,
+            Some("/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/main/inference.yml"),
+        );
         let root = temp_dir("failed");
         let spec = super::super::catalog::resolve("small").unwrap();
         let error = install_with_base(spec, &root, false, &server.base, |_| {}).unwrap_err();
-        assert!(matches!(error, ModelError::Network(_)), "unexpected error: {error:?}");
+        assert!(
+            matches!(error, ModelError::Network(_)),
+            "unexpected error: {error:?}"
+        );
         assert!(!root.join("pp-ocrv6-small").exists());
         assert!(!root.join(".staging").exists());
         fs::remove_dir_all(&root).unwrap();

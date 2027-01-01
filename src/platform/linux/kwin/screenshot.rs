@@ -32,8 +32,10 @@ pub fn call_capture_screen(
     output_name: &str,
     pipe_fd: OwnedFd,
 ) -> Result<ScreenShot2Metadata, KWinError> {
-    let proxy = Proxy::new(connection, KWIN_BUS, SCREENSHOT2_PATH, SCREENSHOT2_IFACE)
-        .map_err(|error| KWinError::unavailable(format!("KWin ScreenShot2 unavailable: {error}")))?;
+    let proxy =
+        Proxy::new(connection, KWIN_BUS, SCREENSHOT2_PATH, SCREENSHOT2_IFACE).map_err(|error| {
+            KWinError::unavailable(format!("KWin ScreenShot2 unavailable: {error}"))
+        })?;
 
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("include-cursor", Value::from(false));
@@ -59,8 +61,9 @@ pub fn parse_metadata(
     let image_type = results
         .get("type")
         .ok_or_else(|| KWinError::failed("ScreenShot2 reply missing type"))?;
-    let image_type = String::try_from(image_type.clone())
-        .map_err(|error| KWinError::failed(format!("ScreenShot2 reply type is not a string: {error}")))?;
+    let image_type = String::try_from(image_type.clone()).map_err(|error| {
+        KWinError::failed(format!("ScreenShot2 reply type is not a string: {error}"))
+    })?;
     if image_type != "raw" {
         return Err(KWinError::unsupported(format!(
             "ScreenShot2 returned image type '{image_type}' instead of 'raw'"
@@ -93,10 +96,7 @@ pub fn parse_metadata(
     })
 }
 
-fn required_u32(
-    results: &HashMap<String, OwnedValue>,
-    key: &str,
-) -> Result<u32, KWinError> {
+fn required_u32(results: &HashMap<String, OwnedValue>, key: &str) -> Result<u32, KWinError> {
     let value = results
         .get(key)
         .ok_or_else(|| KWinError::failed(format!("ScreenShot2 reply missing {key}")))?;
@@ -199,7 +199,10 @@ mod tests {
             "type".into(),
             OwnedValue::try_from(Value::from("png")).unwrap(),
         );
-        assert!(matches!(parse_metadata(results), Err(KWinError::Unsupported(_))));
+        assert!(matches!(
+            parse_metadata(results),
+            Err(KWinError::Unsupported(_))
+        ));
 
         let mut missing = base_results();
         missing.remove("stride");
@@ -226,6 +229,9 @@ mod tests {
             std::io::ErrorKind::TimedOut,
             "timed out",
         )));
-        assert!(matches!(classify_screenshot_error(error), KWinError::Timeout(_)));
+        assert!(matches!(
+            classify_screenshot_error(error),
+            KWinError::Timeout(_)
+        ));
     }
 }

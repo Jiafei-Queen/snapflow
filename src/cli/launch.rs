@@ -80,10 +80,9 @@ fn parse_action_value(value: &str) -> Result<HotkeyAction, Box<dyn std::error::E
     match value {
         "clipboard" => Ok(HotkeyAction::OcrToClipboard),
         "translate" => Ok(HotkeyAction::OcrToTranslate),
-        other => Err(format!(
-            "invalid --action `{other}`; expected `clipboard` or `translate`"
-        )
-        .into()),
+        other => {
+            Err(format!("invalid --action `{other}`; expected `clipboard` or `translate`").into())
+        }
     }
 }
 
@@ -232,8 +231,7 @@ mod tests {
                 .is_err()
         );
         assert!(
-            parse_capture_options(["--display".to_string(), "  ".to_string()].into_iter())
-                .is_err()
+            parse_capture_options(["--display".to_string(), "  ".to_string()].into_iter()).is_err()
         );
         assert!(
             parse_capture_options(["--display".to_string(), "DP-1\n".to_string()].into_iter())

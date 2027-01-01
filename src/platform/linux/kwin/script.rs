@@ -50,9 +50,9 @@ pub fn build_script(bus_name: &str, tag: &str, body: &str) -> String {
 pub fn parse_callback_payload(payload: &str) -> Result<Value, KWinError> {
     let parsed: Value = serde_json::from_str(payload)
         .map_err(|error| KWinError::failed(format!("invalid KWin callback JSON: {error}")))?;
-    let object = parsed.as_object().ok_or_else(|| {
-        KWinError::failed("KWin callback payload is not a JSON object")
-    })?;
+    let object = parsed
+        .as_object()
+        .ok_or_else(|| KWinError::failed("KWin callback payload is not a JSON object"))?;
     let ok = object
         .get("ok")
         .and_then(Value::as_bool)

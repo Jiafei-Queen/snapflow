@@ -114,7 +114,9 @@ pub enum PointerPhase {
 #[derive(Clone, Debug, PartialEq)]
 pub enum OverlayEvent {
     /// 首帧已上屏（包括 Slint 首次 AfterRendering）且激活尝试完成。
-    Presented { generation: u64 },
+    Presented {
+        generation: u64,
+    },
     Pointer {
         generation: u64,
         phase: PointerPhase,
@@ -125,7 +127,9 @@ pub enum OverlayEvent {
         key: OverlayKey,
         shift: bool,
     },
-    FocusLost { generation: u64 },
+    FocusLost {
+        generation: u64,
+    },
     Failed {
         generation: u64,
         error: OverlayError,

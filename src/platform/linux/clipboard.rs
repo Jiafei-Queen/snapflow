@@ -400,8 +400,14 @@ fn install_owner_signal_handlers() {
     OWNER_STOP.store(false, Ordering::SeqCst);
     // SAFETY: `handle_owner_signal` 仅执行异步信号安全的原子写。
     unsafe {
-        libc::signal(libc::SIGTERM, handle_owner_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handle_owner_signal as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGTERM,
+            handle_owner_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            handle_owner_signal as *const () as libc::sighandler_t,
+        );
     }
 }
 
@@ -656,8 +662,10 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_owner_options(["--timeout-secs".into(), "30".into(), "--dry-run".into()].into_iter())
-                .unwrap(),
+            parse_owner_options(
+                ["--timeout-secs".into(), "30".into(), "--dry-run".into()].into_iter()
+            )
+            .unwrap(),
             ClipboardOwnerOptions {
                 timeout_secs: 30,
                 dry_run: true,

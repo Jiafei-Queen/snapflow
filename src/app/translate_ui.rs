@@ -32,7 +32,6 @@ pub(super) struct TranslateSession {
     pub(super) ready: bool,
 }
 
-
 impl App {
     pub(super) fn show_translation_pending(
         &mut self,
@@ -330,7 +329,6 @@ impl App {
             }
         }
     }
-
 }
 
 fn selection_logical_rect(display: &DisplayInfo, rect: PixelRect) -> LogicalRect {
@@ -383,7 +381,6 @@ fn build_translate_items(
         })
         .collect()
 }
-
 
 #[cfg(test)]
 mod tests {

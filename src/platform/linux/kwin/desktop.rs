@@ -246,10 +246,7 @@ mod tests {
 
     #[test]
     fn ignores_exec_from_desktop_action_sections() {
-        let mut text = entry(
-            "/usr/bin/snapflow",
-            Some("org.kde.KWin.ScreenShot2"),
-        );
+        let mut text = entry("/usr/bin/snapflow", Some("org.kde.KWin.ScreenShot2"));
         text.push_str("\n[Desktop Action Capture]\nExec=/opt/other/snapflow --capture\n");
         assert_eq!(
             evaluate_desktop_entry(&text, Path::new("/usr/bin/snapflow")),

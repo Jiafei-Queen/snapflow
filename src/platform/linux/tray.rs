@@ -21,10 +21,16 @@ const SYMBOLIC_32: &[u8] = include_bytes!("../../../assets/icons/tray/linux/symb
 const SYMBOLIC_48: &[u8] = include_bytes!("../../../assets/icons/tray/linux/symbolic/48.png");
 
 static TRAY_PIXMAPS: LazyLock<Vec<ksni::Icon>> = LazyLock::new(|| {
-    [SYMBOLIC_16, SYMBOLIC_22, SYMBOLIC_24, SYMBOLIC_32, SYMBOLIC_48]
-        .into_iter()
-        .filter_map(|bytes| decode_png_to_argb32(bytes).ok())
-        .collect()
+    [
+        SYMBOLIC_16,
+        SYMBOLIC_22,
+        SYMBOLIC_24,
+        SYMBOLIC_32,
+        SYMBOLIC_48,
+    ]
+    .into_iter()
+    .filter_map(|bytes| decode_png_to_argb32(bytes).ok())
+    .collect()
 });
 
 /// 保证同一进程最多只有一个活跃 SNI 托盘对象；重建或重复安装前先清理旧对象。
@@ -49,7 +55,11 @@ fn decode_png_to_argb32(bytes: &[u8]) -> Result<ksni::Icon, String> {
 }
 
 fn pause_menu_label(paused: bool) -> &'static str {
-    if paused { "恢复热键" } else { "暂停热键" }
+    if paused {
+        "恢复热键"
+    } else {
+        "暂停热键"
+    }
 }
 
 fn tooltip_for_paused(paused: bool) -> &'static str {

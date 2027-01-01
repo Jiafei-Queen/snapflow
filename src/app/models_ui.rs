@@ -8,9 +8,9 @@ use crate::model::store::{self as model_store, Inventory};
 use crate::translate::{Language, catalog as translate_catalog, store as translate_store};
 use crate::ui::ModelItem;
 
+use super::App;
 use super::events::AppEvent;
 use super::model_inspector::{ModelInspectionRequest, ModelInspectionResult};
-use super::App;
 
 pub(super) struct ModelDownloadState {
     pub(super) info: ModelDownloadInfo,
@@ -21,7 +21,6 @@ pub(super) struct TranslateModelDownloadState {
     pub(super) pair: String,
     pub(super) info: ModelDownloadInfo,
 }
-
 
 impl App {
     pub(super) fn refresh_models(&mut self) {
@@ -227,7 +226,11 @@ impl App {
         }
     }
 
-    pub(super) fn handle_model_download_finished(&mut self, tier: String, outcome: Result<PathBuf, String>) {
+    pub(super) fn handle_model_download_finished(
+        &mut self,
+        tier: String,
+        outcome: Result<PathBuf, String>,
+    ) {
         let Some(state) = self.model_download.take() else {
             return;
         };
@@ -450,7 +453,11 @@ impl App {
         }
     }
 
-    pub(super) fn handle_translate_model_download_progress(&mut self, pair: String, info: ModelDownloadInfo) {
+    pub(super) fn handle_translate_model_download_progress(
+        &mut self,
+        pair: String,
+        info: ModelDownloadInfo,
+    ) {
         if let Some(state) = &mut self.translate_model_download
             && state.pair == pair
         {
@@ -560,7 +567,6 @@ impl App {
         };
         self.set_toast(format!("翻译目标语言已设为 {label}"));
     }
-
 }
 
 fn quick_dir_status(path: &std::path::Path) -> ModelStatus {
@@ -602,7 +608,6 @@ fn build_model_items(
         })
         .collect()
 }
-
 
 fn build_translate_model_items(
     root: &std::path::Path,
@@ -659,7 +664,6 @@ fn build_translate_model_items(
     };
     (items, all_ready, summary)
 }
-
 
 #[cfg(test)]
 mod tests {

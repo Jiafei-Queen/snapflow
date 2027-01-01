@@ -70,7 +70,14 @@ impl App {
         self.console_window.invoke_grab_focus();
     }
 
-    pub(super) fn hotkey_key_input(&mut self, token: &str, alt: bool, ctrl: bool, shift: bool, meta: bool) {
+    pub(super) fn hotkey_key_input(
+        &mut self,
+        token: &str,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+        meta: bool,
+    ) {
         let Some(action) = self.hotkey_capture else {
             return;
         };
@@ -203,5 +210,4 @@ impl App {
             }
         }
     }
-
 }

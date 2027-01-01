@@ -55,7 +55,8 @@ impl CaptureService {
     ) -> Result<Self, CaptureError> {
         let capabilities = worker.capabilities();
         let (commands, command_rx) = mpsc::channel();
-        let initial_displays = Arc::new((Mutex::new(InitialDisplayState::default()), Condvar::new()));
+        let initial_displays =
+            Arc::new((Mutex::new(InitialDisplayState::default()), Condvar::new()));
         let initial_for_thread = initial_displays.clone();
         let thread = thread::Builder::new()
             .name("snapflow-capture".into())
@@ -190,9 +191,9 @@ fn prepare_capture(
 ) -> Result<PreparedCapture, CaptureError> {
     let swizzle_started = Instant::now();
     let pixels = match pixel_format {
-        OverlayPixelFormat::Rgba8 => {
-            OverlayPixels::Rgba(Arc::new(RgbaDisplayFrame::from_bgra_frame(&captured.frame)?))
-        }
+        OverlayPixelFormat::Rgba8 => OverlayPixels::Rgba(Arc::new(
+            RgbaDisplayFrame::from_bgra_frame(&captured.frame)?,
+        )),
     };
     Ok(PreparedCapture {
         display: captured.display,
@@ -221,10 +222,7 @@ mod tests {
             }
         }
 
-        fn resolve_target(
-            &mut self,
-            _target: CaptureTarget,
-        ) -> Result<DisplayInfo, CaptureError> {
+        fn resolve_target(&mut self, _target: CaptureTarget) -> Result<DisplayInfo, CaptureError> {
             Err(CaptureError::Unavailable("not used in test".into()))
         }
 
@@ -252,7 +250,10 @@ mod tests {
         };
         let worker = CaptureWorker::spawn(Box::new(backend)).unwrap();
         let (event_tx, _event_rx) = mpsc::channel();
-        let sink = EventSink::new(event_tx, crate::app::events::WakeHandle::with_scheduler(|_| {}));
+        let sink = EventSink::new(
+            event_tx,
+            crate::app::events::WakeHandle::with_scheduler(|_| {}),
+        );
         let mut service =
             CaptureService::spawn_with_worker(worker, sink, OverlayPixelFormat::Rgba8).unwrap();
         service.close();

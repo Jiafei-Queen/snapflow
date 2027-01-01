@@ -83,7 +83,12 @@ impl SessionBus {
             .map_err(|error| classify_bus_error(error, "connect to session D-Bus"))?
             .name(bus_name.clone())
             .map_err(|error| classify_bus_error(error, "request KWin bridge bus name"))?
-            .serve_at(CALLBACK_PATH, CallbackObject { sender: callback_tx })
+            .serve_at(
+                CALLBACK_PATH,
+                CallbackObject {
+                    sender: callback_tx,
+                },
+            )
             .map_err(|error| KWinError::failed(format!("export KWin callback object: {error}")))?
             .method_timeout(DEFAULT_SCRIPT_TIMEOUT)
             .build()
@@ -96,9 +101,8 @@ impl SessionBus {
     }
 
     fn scripting_proxy(&self) -> Result<Proxy<'_>, KWinError> {
-        Proxy::new(&self.connection, KWIN_BUS, SCRIPTING_PATH, SCRIPTING_IFACE).map_err(
-            |error| classify_bus_error(error, "create KWin Scripting proxy"),
-        )
+        Proxy::new(&self.connection, KWIN_BUS, SCRIPTING_PATH, SCRIPTING_IFACE)
+            .map_err(|error| classify_bus_error(error, "create KWin Scripting proxy"))
     }
 
     fn call_with_classification<T>(
@@ -292,7 +296,11 @@ impl KWinBridge {
     }
 
     /// 提交一段返回 JSON 可序列化值的 JS 表达式；串行执行并带独立超时。
-    pub fn run_script(&self, body: impl Into<String>, timeout: Duration) -> Result<Value, KWinError> {
+    pub fn run_script(
+        &self,
+        body: impl Into<String>,
+        timeout: Duration,
+    ) -> Result<Value, KWinError> {
         let (reply_tx, reply_rx) = mpsc::channel();
         let command = BridgeCommand::Run {
             body: body.into(),
@@ -385,7 +393,10 @@ impl ScriptDir {
             .and_then(|()| file.flush())
             .map_err(|error| {
                 let _ = fs::remove_file(&path);
-                KWinError::failed(format!("cannot write KWin script {}: {error}", path.display()))
+                KWinError::failed(format!(
+                    "cannot write KWin script {}: {error}",
+                    path.display()
+                ))
             })?;
         Ok(path)
     }
@@ -625,10 +636,7 @@ mod tests {
                 }
                 CallbackMode::StaleThenError => {
                     // 第一条 tag 不匹配必须丢弃；下一次调用再返回错误结果。
-                    let mut queue = self
-                        .stale_budget
-                        .take()
-                        .unwrap_or(1);
+                    let mut queue = self.stale_budget.take().unwrap_or(1);
                     if queue > 0 {
                         queue -= 1;
                         self.stale_budget = Some(queue);
@@ -667,7 +675,9 @@ mod tests {
 
     fn worker_with_dir<B: KWinBus>(bus: B, dir: &Path) -> BridgeWorker<B> {
         let mut worker = BridgeWorker::new(bus);
-        worker.scripts = Some(ScriptDir { path: dir.to_path_buf() });
+        worker.scripts = Some(ScriptDir {
+            path: dir.to_path_buf(),
+        });
         worker
     }
 
@@ -675,7 +685,9 @@ mod tests {
     fn worker_returns_callback_result_and_cleans_up() {
         let dir = temp_dir_for_test();
         let mut worker = worker_with_dir(FakeBus::new(CallbackMode::Success), &dir);
-        let result = worker.execute("return 7;", Duration::from_millis(500)).unwrap();
+        let result = worker
+            .execute("return 7;", Duration::from_millis(500))
+            .unwrap();
         assert_eq!(result, serde_json::json!(7));
         assert_eq!(worker.bus.ran, vec![1]);
         assert_eq!(worker.bus.unloaded.len(), 1);
@@ -704,7 +716,9 @@ mod tests {
         let mut bus = FakeBus::new(CallbackMode::Success);
         bus.load_results.push_back(Ok(-1));
         let mut worker = worker_with_dir(bus, &dir);
-        let result = worker.execute("return 7;", Duration::from_millis(500)).unwrap();
+        let result = worker
+            .execute("return 7;", Duration::from_millis(500))
+            .unwrap();
         assert_eq!(result, serde_json::json!(7));
         assert_eq!(worker.bus.loaded_scripts.len(), 2);
         // 第一次 -1 触发一次卸载，随后成功加载；请求结束后再卸载一次。
@@ -761,8 +775,14 @@ mod tests {
         {
             let scripts = ScriptDir { path: dir.clone() };
             let path = scripts.write_script("a.js", "return 1;").unwrap();
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-            assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
         assert!(!dir.exists());
     }

@@ -143,9 +143,7 @@ pub(super) fn parse_options(
             }
             "--json" => json = true,
             "--model" => {
-                let value = args
-                    .next()
-                    .ok_or("--model requires a directory argument")?;
+                let value = args.next().ok_or("--model requires a directory argument")?;
                 model = Some(parse_non_empty_path("--model", &value)?);
             }
             "--ocr-model" => {
@@ -204,7 +202,10 @@ pub(super) fn parse_options(
     })
 }
 
-fn set_mode(slot: &mut Option<InputMode>, next: InputMode) -> Result<(), Box<dyn std::error::Error>> {
+fn set_mode(
+    slot: &mut Option<InputMode>,
+    next: InputMode,
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(existing) = *slot
         && existing != next
     {
@@ -601,7 +602,11 @@ fn translate_items(
 ) -> Result<(&'static str, &'static str, Vec<String>), Box<dyn std::error::Error>> {
     let Some(plan) = plan_translation(from, to, default_target, sample_text) else {
         let target_code = to.unwrap_or(default_target).code();
-        return Ok(("auto", target_code, items.iter().map(|s| (*s).to_string()).collect()));
+        return Ok((
+            "auto",
+            target_code,
+            items.iter().map(|s| (*s).to_string()).collect(),
+        ));
     };
 
     let mut results: Vec<String> = items.iter().map(|s| (*s).to_string()).collect();
@@ -783,7 +788,10 @@ mod tests {
         assert!(text.json);
         assert_eq!(
             text.inputs,
-            vec![InputSource::File(PathBuf::from("a.txt")), InputSource::Stdin]
+            vec![
+                InputSource::File(PathBuf::from("a.txt")),
+                InputSource::Stdin
+            ]
         );
 
         let image = parse(&[
@@ -877,7 +885,12 @@ mod tests {
 
         // 仅指定 --to：保持目标语言，不反向翻转
         assert_eq!(
-            plan_translation(SourceLanguage::Auto, Some(Language::Zh), Language::En, "你好"),
+            plan_translation(
+                SourceLanguage::Auto,
+                Some(Language::Zh),
+                Language::En,
+                "你好"
+            ),
             Some(TranslationPlan::IntoTarget(Language::Zh))
         );
 
@@ -923,9 +936,11 @@ mod tests {
         let parsed: Value = serde_json::from_str(&single).unwrap();
         assert!(parsed.is_object());
 
-        let multi =
-            format_json_output(vec![json!({"translation": "一"}), json!({"translation": "二"})])
-                .unwrap();
+        let multi = format_json_output(vec![
+            json!({"translation": "一"}),
+            json!({"translation": "二"}),
+        ])
+        .unwrap();
         let parsed: Value = serde_json::from_str(&multi).unwrap();
         assert!(parsed.is_array());
         assert_eq!(parsed.as_array().unwrap().len(), 2);
