@@ -9,11 +9,13 @@ SnapFlow 是桌面截图工具，在完成框选后提供 OCR 与翻译，并允
 | 平台 | 最低版本 | 屏幕采集 | 推理后端 | 分发形式 |
 |------|----------|----------|----------|----------|
 | macOS | 14.0 | ScreenCaptureKit（SCScreenshotManager） | CoreML / CPU | 签名并公证的 .app、dmg |
-| Linux Wayland | KWin（首发）；其他合成器后续评估 | KWin 脚本 + ScreenShot2 | CPU / CUDA | AppImage、deb |
-| Linux X11 | 当前主流发行版 | XShm | CPU / CUDA | AppImage、deb |
+| Linux Wayland | KWin（首发）；其他合成器后续评估 | KWin 脚本 + ScreenShot2 | CPU / CUDA | `.deb`（当前）；RPM、Arch 包（后续） |
+| Linux X11 | 当前主流发行版 | XShm | CPU / CUDA | `.deb`（当前）；RPM、Arch 包（后续） |
 | Windows | 10 2004 | GDI BitBlt（后续可升级 WGC） | CPU（DirectML 待评估） | msi、便携版 zip |
 
 实施顺序为 macOS → KWin Wayland → Linux X11 → Windows。
+
+Linux 当前仅提供 `.deb`；RPM 与 Arch 的 `.pkg.tar.zst` 是后续支持目标，尚未实现。AppImage 暂不计划支持。
 
 设计优先级依次为：
 

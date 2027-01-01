@@ -8,6 +8,7 @@
 - 不包含 Plasma 5；不实现 layer-shell 或自定义渲染器，首版覆盖层使用 Slint + winit 的 xdg-toplevel。
 - 采集只使用 `org.kde.KWin.ScreenShot2` 原始帧，不使用 spectacle，不使用门户 Screenshot/ScreenCast，不写 PNG 中间文件。
 - 当前代码实现不依赖 `primary` 显示器概念；目标显示器按输出名称/光标所在输出解析。
+- 分发形式：当前正式支持并验证 Debian `.deb`；RPM 与 Arch 的 `pkg.tar.zst` 属于后续支持目标，尚未实现；AppImage 暂不计划支持。
 
 ### 真机验证记录
 
@@ -24,8 +25,7 @@
 | `capture-frame --list` 输出名称/逻辑几何/已知物理尺寸/缩放 | 已验证：1.0/1.25/1.5 缩放下列出 `HDMI-A-1`、`DisplayId`、光标逻辑坐标、逻辑几何、缩放；物理尺寸在采集前显示“待采集确定”，采集后回填 2560×1440 |
 | `capture-frame` 原始帧与 PNG | 已验证：PNG 2560×1440 RGBA，alpha 恒 255，stride 10240；颜色/文字方向正确；未包含系统光标；无效显示名/ID 返回明确错误 |
 | 开发二进制与 `snapflow.desktop` 桌面身份 | 已验证：安装脚本与 `desktop-file-validate` 通过，`--request-permission` 判定 Ready；缺失桌面文件或 `Exec` 不匹配时 readiness 返回 `NeedsSetup(DesktopIntegration)` |
-| 终端直接调用 `ScreenShot2` 的拒绝路径 | 安装 `.deb` 后桌面文件使用 `Exec=snapflow` 时 KWin 6.7.4 返回 `NoAuthorized`（KWin 对 `Exec` 首参数做绝对路径 canonical 比较，不解析 `PATH`）；改为 `Exec=/usr/bin/snapflow` 后满足身份检查。禁用该限制仍需按 AppImage/桌面身份策略验证 |
-| AppImage 受限接口授权 | 未验证：未构建/运行 AppImage |
+| 终端直接调用 `ScreenShot2` 的拒绝路径 | 安装 `.deb` 后桌面文件使用 `Exec=snapflow` 时 KWin 6.7.4 返回 `NoAuthorized`（KWin 对 `Exec` 首参数做绝对路径 canonical 比较，不解析 `PATH`）；改为 `Exec=/usr/bin/snapflow` 后满足身份检查。其他桌面文件身份策略不在当前范围内 |
 | 多显示器与热插拔 | 未验证：测试机只有一个 HDMI-A-1 输出 |
 | 125%/150% 分数缩放 | 已验证：125% 时逻辑 2048×1152、scale 1.25、物理 2560×1440；150% 时逻辑 1707×960、scale 1.499707、物理 2560×1440；两种缩放下框选 OCR 三行测试文本均正确写入剪贴板 |
 | xdg-toplevel 全屏/焦点/覆盖范围 | 已验证：覆盖窗口逻辑几何分别覆盖 2560×1440、2048×1152、1707×960，`fullScreen`/`keepAbove` 生效，几何包含底部面板区域；`workspace.activeWindow` 为 `SnapFlow Overlay` |
@@ -109,7 +109,7 @@ src/platform/linux/
 - 受限接口需要已安装的 `snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`。
 - `desktop::check_desktop_identity()` 按 XDG 数据目录顺序查找桌面文件，检查受限接口声明以及 `Exec` 首个参数是否为绝对路径并匹配当前可执行文件（支持引号与反斜杠转义；KWin 不解析 `PATH` 中的裸命令；仅解析 `[Desktop Entry]` 段，忽略 `[Desktop Action ...]` 中的 `Exec`）。
 - KDE Wayland 下身份不满足时 `Readiness` 返回 `NeedsSetup(DesktopIntegration)`，控制台/提示引导运行 `tools/package/linux-install-user.sh --bin <snapflow 路径>`。
-- AppImage 的真实进程路径通常位于 `/tmp/.mount_*`，与桌面文件 `Exec` 不一致时同样显示需要桌面集成；若真实环境仍被 KWin 拒绝，错误分类为 `Denied` 并提示安装 `.deb` 或用户级桌面集成，不假定“安装桌面文件即可用”。
+- 就绪检查要求真实可执行路径与桌面文件 `Exec` 一致；AppImage 等位于临时挂载路径的便携分发形式不满足该身份规则，当前暂不计划支持。
 
 ## 覆盖层
 
@@ -145,7 +145,7 @@ src/platform/linux/
 ## 已知限制与待验证项
 
 - 多显示器、不同输出混合缩放、热插拔与负坐标布局尚未在真实多屏设备上验证（本机只有单输出）。
-- AppImage 受限接口授权尚未验证；终端直接调用在 KWin 6.7.4 上即使缺少 `.desktop`/`Exec` 不匹配也成功，但就绪检查仍要求桌面身份，且不能假定 AppImage 打包后同样被允许。
+- Linux 当前只提供并验证 `.deb`；RPM 与 Arch 的 `pkg.tar.zst` 属于后续支持目标，尚未实现或验证。AppImage 暂不计划支持，因此不再作为受限接口授权验证项。
 - `skipsCloseAnimation` 属性在 KWin 6.7.4 上验证有效；其他 Plasma 6.x 版本需复验（脚本对不存在/不可写属性会跳过并仍执行隐藏屏障，但关闭动画可能使自身窗口残影进入极短时间内的截屏）。
 - 覆盖层每次呈现使用 xdg-toplevel 并在 KDE 平台额外等待 50ms 事件循环以创建/映射新窗口；目标版本上尚未做低端 GPU 的逐帧动画/首帧采集，当前实测延迟见上表；只有真实设备显示不达标时才评估 layer-shell 或自定义渲染器。
 - 无驻留实例时，一次性剪贴板属主进程在剪贴板被其他应用替换后会释放旧内容源并让新内容可读，但进程本身会驻留到 600s 超时退出；常驻模式不存在该问题。

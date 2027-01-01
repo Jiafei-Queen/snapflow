@@ -65,13 +65,15 @@ tools/package/macos.sh
 
 脚本会构建 release 并生成 `dist/SnapFlow.app`（图标、`Info.plist`、ad-hoc 签名）。正式签名与公证步骤见 [macOS 应用打包](docs/distribution/macos.md)。
 
-## 打包（Linux Debian）
+## 打包（Linux）
+
+当前已支持 Debian 包：
 
 ```bash
 tools/package/linux-deb.sh
 ```
 
-脚本会构建 release 并生成 `dist/snapflow_<版本>_<架构>.deb`（二进制、桌面文件、图标与文档）。说明见 [Linux 打包](docs/distribution/linux.md)。
+脚本会构建 release 并生成 `dist/snapflow_<版本>_<架构>.deb`（二进制、桌面文件、图标与文档）。RPM 与 Arch 的 `pkg.tar.zst` 属于后续支持目标，目前尚未实现；AppImage 暂不计划支持。说明见 [Linux 打包](docs/distribution/linux.md)。
 
 ## 文档
 
