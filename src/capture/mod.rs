@@ -300,6 +300,9 @@ pub enum CaptureError {
     #[error("capture backend unavailable: {0}")]
     Unavailable(String),
 
+    #[error("屏幕已锁定，解锁后才能采集")]
+    SessionLocked,
+
     #[error("capture backend exited unexpectedly: {0}")]
     BackendPanicked(String),
 }

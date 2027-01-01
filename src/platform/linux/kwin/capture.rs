@@ -20,6 +20,7 @@ use crate::platform::linux::diag;
 use crate::platform::linux::kwin::KWinError;
 use crate::platform::linux::kwin::bridge::{DEFAULT_SCRIPT_TIMEOUT, KWinBridge};
 use crate::platform::linux::kwin::screenshot::ScreenShot2Metadata;
+use crate::platform::linux::kwin::screensaver::ScreenLockProbe;
 use crate::platform::linux::wayland::{self, display_id_from_name};
 
 /// 只读查询全局逻辑光标位置。
@@ -164,12 +165,16 @@ pub fn parse_screens_reply(value: serde_json::Value) -> Result<Vec<DisplayInfo>,
 /// 持有桥的命令发送端，不直接保存 zbus 对象；采集线程独占此后端。
 pub struct KdeCaptureBackend {
     bridge: KWinBridge,
+    screen_lock: ScreenLockProbe,
 }
 
 impl KdeCaptureBackend {
     pub fn connect() -> Result<Self, CaptureError> {
         let bridge = KWinBridge::shared().map_err(kwin_error_to_capture)?;
-        Ok(Self { bridge })
+        Ok(Self {
+            bridge,
+            screen_lock: ScreenLockProbe::new(),
+        })
     }
 
     fn query_kwin_screens(&self) -> Result<Vec<DisplayInfo>, CaptureError> {
@@ -248,6 +253,10 @@ impl CaptureBackend for KdeCaptureBackend {
     }
 
     fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError> {
+        if self.screen_lock.is_locked() {
+            diag::log_info("kde", "capture rejected while session is locked");
+            return Err(CaptureError::SessionLocked);
+        }
         let displays = self.list_displays()?;
         let info = displays
             .into_iter()
