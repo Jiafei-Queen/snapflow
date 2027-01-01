@@ -26,7 +26,7 @@
 - [x] 全局热键：`snapflow run` 常驻监听、Vim 键位配置（XDG/APPDATA）、OCR 到剪贴板与 OCR 到翻译窗口。
 - [x] 翻译后端（本地 Opus-MT ONNX、中英双向路由）与翻译窗口译文展示（底图修复 + 叠字、卡片回退、选区旁定位）。
 - [x] 统一模型 CLI：`models list/install/uninstall` 同时管理 OCR 与翻译模型，使用 `<type>:<name>:<version>` 模型 id。
-- [x] macOS `.app` 组装脚本与图标打包（`tools/package/macos.sh`，ad-hoc 签名）。
+- [x] macOS `.app` 组装与图标打包（`./mach package macos`，ad-hoc 签名）。
 - [ ] macOS 正式签名、公证与 dmg 分发，让权限稳定归属 SnapFlow 而非宿主终端。
 - [ ] macOS 多显示器与分数缩放验收；权限卡打开系统设置后的返回路径优化。
 - [ ] KWin Wayland：KWin 脚本查询光标输出 + `ScreenShot2.CaptureScreen`，`.desktop` 权限声明；overlay 先试全屏 toplevel，不可靠则评估 layer-shell；快捷键与端到端闭环。

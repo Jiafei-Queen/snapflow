@@ -1,24 +1,24 @@
 # macOS 应用打包
 
-`tools/package/macos.sh` 将 release 二进制和图标组装为 `dist/SnapFlow.app`。脚本只依赖 macOS 自带的 `codesign`、`plutil` 和 Cargo，产物不需要预先安装图标生成工具。
+`./mach package macos` 将 release 二进制和图标组装为 `dist/SnapFlow.app`。命令只依赖 macOS 自带的 `codesign`、`plutil`、Python 3 和 Cargo，产物不需要预先安装图标生成工具。
 
 ## 用法
 
 ```bash
 # 构建 release 并组装 ad-hoc 签名的 .app
-tools/package/macos.sh
+./mach package macos
 
 # 复用已有的 target/release/snapflow
-tools/package/macos.sh --no-build
+./mach package macos --no-build
 
 # 指定输出目录
-tools/package/macos.sh --out /tmp/snapflow-dist
+./mach package macos --out /tmp/snapflow-dist
 
 # 使用 Developer ID 正式签名（hardened runtime + timestamp）
-SNAPFLOW_SIGN_IDENTITY="Developer ID Application: ..." tools/package/macos.sh
+SNAPFLOW_SIGN_IDENTITY="Developer ID Application: ..." ./mach package macos
 ```
 
-`--identity IDENTITY` 与 `SNAPFLOW_SIGN_IDENTITY` 等价；`SNAPFLOW_BUILD_NUMBER` 可覆盖 `CFBundleVersion`（默认与包版本一致）。
+`--identity IDENTITY` 与 `SNAPFLOW_SIGN_IDENTITY` 等价；`--build-number` 或 `SNAPFLOW_BUILD_NUMBER` 可覆盖 `CFBundleVersion`（默认与包版本一致）。
 
 ## 产物结构
 

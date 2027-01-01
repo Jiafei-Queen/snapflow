@@ -8,9 +8,9 @@ SHA-256 of `(file name + NUL + file bytes)` for each file in the listed order.
 The DLLs are ignored by git. Fetch or repair them before building Windows targets:
 
 ```bash
-python3 tools/fetch_ort_runtime.py            # both architectures
-python3 tools/fetch_ort_runtime.py --arch x86_64
-python3 tools/fetch_ort_runtime.py --force    # re-download even if valid
+./mach fetch ort                # both architectures
+./mach fetch ort --arch x86_64
+./mach fetch ort --force        # re-download even if valid
 ```
 
 The script pins all hashes below and requires `7z`/`7zz`/`7za` on `PATH` to unpack

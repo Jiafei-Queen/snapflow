@@ -28,7 +28,7 @@
 
 ## 各平台用法
 
-- **macOS**：`tools/package/macos.sh` 将 `app/macos/SnapFlow.icns` 安装为 `Contents/Resources/AppIcon.icns`；托盘使用 `tray/macos/tray-template@2x.png`，显示尺寸 18 pt 并设为 template image。
+- **macOS**：`./mach package macos` 将 `app/macos/SnapFlow.icns` 安装为 `Contents/Resources/AppIcon.icns`；托盘使用 `tray/macos/tray-template@2x.png`，显示尺寸 18 pt 并设为 template image。
 - **Windows**：App 图标供 exe 资源嵌入；托盘按 `SystemUsesLightTheme` 在 `tray-light.ico`（深色任务栏）与 `tray-dark.ico`（浅色任务栏）之间选择。
 - **Linux**：App 图标安装到 hicolor 主题对应尺寸目录；托盘按桌面主题选用彩色或 `snapflow-symbolic` 单色图标。
 
@@ -37,7 +37,7 @@
 母版变更后在 macOS 上运行：
 
 ```bash
-tools/icons/generate-icons.sh
+./mach assets icons
 ```
 
 依赖 `rsvg-convert`（librsvg）、ImageMagick（`magick`）和 `iconutil`（仅 macOS 提供 `.icns` 生成）。脚本会重建本目录下 `app/` 与 `tray/` 的全部产物，输出目录可用 `--out` 覆盖。

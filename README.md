@@ -46,27 +46,31 @@ cargo run --release -- desktop stop
 
 macOS 首次采集需要屏幕录制权限，可在控制台首次引导或首次触发截屏的权限说明卡中发起申请。授权后重新运行或重启应用，必要时重启终端。从终端运行时，权限归属于宿主终端；以 `SnapFlow.app` 启动后归属于 SnapFlow 自身。macOS 15+ 在使用 ScreenCaptureKit 直接采集时仍可能显示系统确认或周期性重新确认，无法由应用侧关闭。
 
-## 打包（macOS）
+## 构建、测试与打包
+
+仓库根目录提供统一的跨平台入口 `./mach`（Windows 为 `mach.bat`），详见[构建系统（mach）](docs/development/mach.md)：
 
 ```bash
-tools/package/macos.sh
+# 检查本机工具链、打包工具与 Windows ORT 状态
+./mach doctor
+
+# 构建与测试
+./mach build --release
+./mach test
+
+# macOS 应用打包（生成 dist/SnapFlow.app，正式签名与公证见文档）
+./mach package macos
+
+# Linux Debian 包（生成 dist/snapflow_<版本>_<架构>.deb）
+./mach package deb
 ```
 
-脚本会构建 release 并生成 `dist/SnapFlow.app`（图标、`Info.plist`、ad-hoc 签名）。正式签名与公证步骤见 [macOS 应用打包](docs/distribution/macos.md)。
-
-## 打包（Linux）
-
-当前已支持 Debian 包：
-
-```bash
-tools/package/linux-deb.sh
-```
-
-脚本会构建 release 并生成 `dist/snapflow_<版本>_<架构>.deb`（二进制、桌面文件、图标与文档）。RPM 与 Arch 的 `pkg.tar.zst` 属于后续支持目标，目前尚未实现；AppImage 暂不计划支持。说明见 [Linux 打包](docs/distribution/linux.md)。
+macOS 正式签名与公证步骤见 [macOS 应用打包](docs/distribution/macos.md)；Linux `.deb` 打包与后续 RPM / Arch 规划见 [Linux 打包](docs/distribution/linux.md)。
 
 ## 文档
 
 - [架构设计](docs/architecture.md)
+- [构建系统（mach）](docs/development/mach.md)
 - [OCR 设计](docs/ocr/design.md)
 - [模型下载与管理](docs/models/design.md)
 - [控制台](docs/ui/console.md)

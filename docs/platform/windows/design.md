@@ -120,10 +120,10 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 编译检查（macOS 主机，先拉取 x64 运行时 DLL）：
 
 ```sh
-python3 tools/fetch_ort_runtime.py --arch x86_64
-cargo check --target x86_64-pc-windows-msvc
+./mach fetch ort --arch x86_64
+./mach check --target x86_64-pc-windows-msvc
 # 或本机装有 MinGW / LLVM 时做完整类型检查
-cargo check --target x86_64-pc-windows-gnullvm
+./mach check --target x86_64-pc-windows-gnullvm
 ```
 
 `.cargo/config.toml` 为所有 Windows GNU / GNULLVM 目标添加了 `-C target-feature=+crt-static`。这两个工具链默认可能动态链接 `libunwind.dll` 或 `libgcc_s_*.dll`；交互式终端中工具链 bin 目录通常在 `PATH` 里所以能运行，但通过注册表 Run 登录自启时 `PATH` 不包含 MSYS2 / LLVM 目录，会弹出缺少 `libunwind.dll` 的系统错误。静态链接后 exe 只依赖 Windows 系统 DLL；如怀疑仍有运行时依赖，可用 `llvm-readobj --needed-libs` 或 `objdump -p` 检查导入表，不应出现 `libunwind.dll`、`libgcc_s*.dll`、`libwinpthread*.dll`。

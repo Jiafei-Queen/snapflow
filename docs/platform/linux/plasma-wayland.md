@@ -17,7 +17,7 @@
 - 内核：`7.3.11+deb14-amd64`
 - 会话：Wayland / KDE，Plasma `6.7.4`，KWin `6.7.4`，`xdg-desktop-portal-kde 6.7.4-1+b1`，`xdg-desktop-portal 1.22.1+ds-1`
 - D-Bus 接口：`org.kde.KWin.ScreenShot2` Version `5`；`GlobalShortcuts` version `2`
-- 测试方式：终端启动 `target/debug/snapflow`，使用 `tools/package/linux-install-user.sh --bin ...` 安装用户级桌面文件；UI 驱动使用本机 uinput 测试输入（不属于产品代码）
+- 测试方式：终端启动 `target/debug/snapflow`，使用 `./mach dev linux-install --bin ...` 安装用户级桌面文件；UI 驱动使用本机 uinput 测试输入（不属于产品代码）
 
 | 项目 | 状态与结果 |
 |---|---|
@@ -108,7 +108,7 @@ src/platform/linux/
 
 - 受限接口需要已安装的 `snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`。
 - `desktop::check_desktop_identity()` 按 XDG 数据目录顺序查找桌面文件，检查受限接口声明以及 `Exec` 首个参数是否为绝对路径并匹配当前可执行文件（支持引号与反斜杠转义；KWin 不解析 `PATH` 中的裸命令；仅解析 `[Desktop Entry]` 段，忽略 `[Desktop Action ...]` 中的 `Exec`）。
-- KDE Wayland 下身份不满足时 `Readiness` 返回 `NeedsSetup(DesktopIntegration)`，控制台/提示引导运行 `tools/package/linux-install-user.sh --bin <snapflow 路径>`。
+- KDE Wayland 下身份不满足时 `Readiness` 返回 `NeedsSetup(DesktopIntegration)`，控制台/提示引导运行 `./mach dev linux-install --bin <snapflow 路径>`。
 - 就绪检查要求真实可执行路径与桌面文件 `Exec` 一致；AppImage 等位于临时挂载路径的便携分发形式不满足该身份规则，当前暂不计划支持。
 
 ## 覆盖层
@@ -171,7 +171,7 @@ src/platform/linux/
 
 ## 真机冒烟步骤（复验用）
 
-1. `cargo build` 后运行 `tools/package/linux-install-user.sh --bin <snapflow 路径>`，确认 `desktop-file-validate` 通过且桌面文件中包含受限接口声明。
+1. `./mach build` 后运行 `./mach dev linux-install --bin <snapflow 路径>`，确认 `desktop-file-validate` 通过且桌面文件中包含受限接口声明。
 2. 运行：
    ```text
    snapflow capture-frame --list

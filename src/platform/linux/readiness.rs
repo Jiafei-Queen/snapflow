@@ -84,7 +84,7 @@ impl ReadinessService for LinuxReadiness {
         match requirement {
             SetupRequirement::DesktopIntegration { desktop_id } => Err(SetupError::unsupported(
                 format!(
-                    "请运行 tools/package/linux-install-user.sh --bin <snapflow 可执行文件路径> 安装或更新 {desktop_id}；AppImage 请改用 .deb 安装或用户级安装的非 AppImage 二进制"
+                    "请运行 ./mach dev linux-install --bin <snapflow 可执行文件路径> 安装或更新 {desktop_id}；AppImage 请改用 .deb 安装或用户级安装的非 AppImage 二进制"
                 ),
             )),
             other => Err(SetupError::unsupported(format!(

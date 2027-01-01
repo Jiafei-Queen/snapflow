@@ -27,10 +27,10 @@
 
 - `ui/theme.slint` 通过 `import` 内嵌 `ui/fonts/YuanSoraSC-Regular.otf` 与 `ui/fonts/YuanSoraSC-SemiBold.otf`（纯静态 CFF，族名统一为 `YuanSora SC`，随二进制分发，跨机器一致；Slint 启动时以内存字节注册进 fontique）。超出子集的生僻字自动回退系统字体。
 - 源字体为 `YuanSoraSCVF.otf`（自改的 Sora 西文 + 黑体中文混合可变字体，`wght` 100–800，CFF2，`fsType=0` 允许嵌入）。
-- 用 `tools/subset_fonts.py` 生成子集：先按字符集子集化（保留 CFF hinting 参数），再实例化 `wght=400` 与 `600` 为静态 CFF（`static=True, downgradeCFF2=True`）并规范 `name` 表。每个文件约 212 KiB，合计约 423 KiB。
+- 用 `./mach assets fonts` 生成子集：先按字符集子集化（保留 CFF hinting 参数），再实例化 `wght=400` 与 `600` 为静态 CFF（`static=True, downgradeCFF2=True`）并规范 `name` 表。每个文件约 212 KiB，合计约 423 KiB。
 - **修改界面文案引入新汉字后需重新生成子集**（子集字符取自 `src/**/*.rs` 与 `ui/**/*.slint` 的全部字符，外加 ASCII 和常用全角标点）：
   ```bash
-  uv run --offline --with fonttools python3 tools/subset_fonts.py
+  ./mach assets fonts --offline
   # 本机未缓存 fontTools 时去掉 --offline 首次拉取
   ```
 

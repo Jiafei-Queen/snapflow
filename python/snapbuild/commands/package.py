@@ -1,0 +1,394 @@
+"""`mach package` subcommands: macOS .app bundle and Debian .deb package."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
+
+from snapbuild.common import (
+    REPO_ROOT,
+    MachError,
+    host_os,
+    read_cargo_version,
+    require_tool,
+    run,
+)
+
+APP_NAME = "SnapFlow"
+BIN_NAME = "snapflow"
+PACKAGE_NAME = "snapflow"
+BUNDLE_ID = "org.jiafeiown.snapflow"
+MIN_MACOS = "14.0"
+SUMMARY = "Screenshot OCR and translation tool"
+DESCRIPTION = (
+    "SnapFlow captures a screen region, runs local OCR, copies recognized text "
+    "to the clipboard, and translates selected text in a result window."
+)
+DEFAULT_DEB_MAINTAINER = "Jiafei <cxkctrl1303@hotmail.com>"
+LINUX_ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
+DEBIAN_VERSION_RE = re.compile(r"^[0-9][A-Za-z0-9.+:~-]*$")
+
+
+def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    parser = subparsers.add_parser(
+        "package",
+        help="Assemble distributable packages into dist/",
+    )
+    pkg_sub = parser.add_subparsers(dest="package_target", metavar="<TARGET>")
+
+    macos_parser = pkg_sub.add_parser(
+        "macos",
+        help="Assemble dist/SnapFlow.app from the release binary and icon assets",
+    )
+    macos_parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="Reuse existing target/release/snapflow without running cargo build",
+    )
+    macos_parser.add_argument(
+        "--out",
+        type=Path,
+        default=REPO_ROOT / "dist",
+        help="Output directory for SnapFlow.app (default: dist/)",
+    )
+    macos_parser.add_argument(
+        "--identity",
+        default=None,
+        help="Developer ID signing identity (defaults to SNAPFLOW_SIGN_IDENTITY or ad-hoc)",
+    )
+    macos_parser.add_argument(
+        "--build-number",
+        default=None,
+        help="CFBundleVersion override (defaults to SNAPFLOW_BUILD_NUMBER or Cargo version)",
+    )
+    macos_parser.set_defaults(handler=cmd_package_macos)
+
+    deb_parser = pkg_sub.add_parser(
+        "deb",
+        help="Build a Debian .deb package from the release binary and desktop assets",
+    )
+    deb_parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="Reuse existing target/release/snapflow without running cargo build",
+    )
+    deb_parser.add_argument(
+        "--out",
+        type=Path,
+        default=REPO_ROOT / "dist",
+        help="Output directory for the .deb package (default: dist/)",
+    )
+    deb_parser.add_argument(
+        "--version",
+        default=None,
+        help="Override package version (default: Cargo.toml version)",
+    )
+    deb_parser.add_argument(
+        "--maintainer",
+        default=None,
+        help="Maintainer field override (defaults to SNAPFLOW_DEB_MAINTAINER)",
+    )
+    deb_parser.set_defaults(handler=cmd_package_deb)
+
+    parser.set_defaults(handler=lambda _args: _print_help(parser))
+
+
+def _print_help(parser: argparse.ArgumentParser) -> int:
+    parser.print_help()
+    return 2
+
+
+def _render_macos_plist(version: str, build_number: str) -> str:
+    # LSUIElement keeps SnapFlow out of the Dock; the console is opened from the
+    # menu bar item, matching the runtime Accessory activation policy.
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>{APP_NAME}</string>
+  <key>CFBundleExecutable</key>
+  <string>{BIN_NAME}</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>{BUNDLE_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>{APP_NAME}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>{version}</string>
+  <key>CFBundleVersion</key>
+  <string>{build_number}</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.productivity</string>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>SNAPFLOW_DESKTOP_LAUNCH</key>
+    <string>1</string>
+  </dict>
+  <key>LSMinimumSystemVersion</key>
+  <string>{MIN_MACOS}</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+"""
+
+
+def cmd_package_macos(args: argparse.Namespace) -> int:
+    if host_os() != "macos":
+        raise MachError("macOS app bundles can only be assembled on macOS")
+    require_tool("codesign")
+    require_tool("plutil")
+
+    version = read_cargo_version()
+    build_number = (
+        args.build_number or os.environ.get("SNAPFLOW_BUILD_NUMBER") or version
+    )
+    sign_identity = args.identity or os.environ.get("SNAPFLOW_SIGN_IDENTITY") or ""
+
+    if not args.no_build:
+        require_tool("cargo", "install Rust from https://rustup.rs")
+        run(["cargo", "build", "--release"])
+
+    binary = REPO_ROOT / "target" / "release" / BIN_NAME
+    icon = REPO_ROOT / "assets" / "icons" / "app" / "macos" / "SnapFlow.icns"
+    if not (binary.is_file() and os.access(binary, os.X_OK)):
+        raise MachError(
+            f"release binary not found: {binary} (run without --no-build)"
+        )
+    if not icon.is_file():
+        raise MachError(f"icon not found: {icon}")
+
+    out_dir = args.out.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    app_dir = out_dir / f"{APP_NAME}.app"
+    if app_dir.exists():
+        shutil.rmtree(app_dir)
+
+    macos_dir = app_dir / "Contents" / "MacOS"
+    resources_dir = app_dir / "Contents" / "Resources"
+    macos_dir.mkdir(parents=True, exist_ok=True)
+    resources_dir.mkdir(parents=True, exist_ok=True)
+
+    shutil.copy2(binary, macos_dir / BIN_NAME)
+    shutil.copy2(icon, resources_dir / "AppIcon.icns")
+
+    plist_path = app_dir / "Contents" / "Info.plist"
+    plist_path.write_text(_render_macos_plist(version, build_number), encoding="utf-8")
+    run(["plutil", "-lint", plist_path], capture=True, echo=False)
+
+    if sign_identity:
+        run(
+            [
+                "codesign",
+                "--force",
+                "--options",
+                "runtime",
+                "--timestamp",
+                "--sign",
+                sign_identity,
+                app_dir,
+            ]
+        )
+    else:
+        run(["codesign", "--force", "--sign", "-", app_dir])
+        print(
+            "note: ad-hoc signed; macOS may reset screen recording permission after a rebuild"
+        )
+    run(["codesign", "--verify", "--strict", app_dir])
+
+    print(f"built {app_dir} ({BUNDLE_ID} {version})")
+    return 0
+
+
+def _install_file(source: Path, destination: Path, mode: int) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    os.chmod(destination, mode)
+
+
+def _dir_size_kib(root: Path) -> int:
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for filename in filenames:
+            path = Path(dirpath) / filename
+            if not path.is_symlink():
+                total += path.stat().st_size
+    return max(1, (total + 1023) // 1024)
+
+
+def cmd_package_deb(args: argparse.Namespace) -> int:
+    if host_os() != "linux":
+        raise MachError("Debian packages can only be assembled on Linux")
+    require_tool("dpkg-deb")
+    require_tool("dpkg-shlibdeps")
+    require_tool("dpkg")
+
+    version = args.version or read_cargo_version()
+    if not DEBIAN_VERSION_RE.match(version):
+        raise MachError(f"invalid Debian version: {version}")
+    maintainer = (
+        args.maintainer
+        or os.environ.get("SNAPFLOW_DEB_MAINTAINER")
+        or DEFAULT_DEB_MAINTAINER
+    )
+    arch = run(["dpkg", "--print-architecture"], capture=True, echo=False).stdout.strip()
+    if not arch:
+        raise MachError("failed to determine Debian architecture via dpkg")
+
+    if not args.no_build:
+        require_tool("cargo", "install Rust from https://rustup.rs")
+        run(["cargo", "build", "--release"])
+
+    binary = REPO_ROOT / "target" / "release" / BIN_NAME
+    if not (binary.is_file() and os.access(binary, os.X_OK)):
+        raise MachError(
+            f"release binary not found: {binary} (run without --no-build)"
+        )
+
+    desktop_src = REPO_ROOT / "assets" / "linux" / "snapflow.desktop"
+    svg_light = REPO_ROOT / "assets" / "icons" / "src" / "snapflow-light.svg"
+    svg_symbolic = REPO_ROOT / "assets" / "icons" / "src" / "snapflow-tray-template.svg"
+    readme_src = REPO_ROOT / "README.md"
+
+    required_assets = [desktop_src, svg_light, svg_symbolic, readme_src]
+    required_assets.extend(
+        REPO_ROOT / "assets" / "icons" / "app" / "linux" / f"{size}.png"
+        for size in LINUX_ICON_SIZES
+    )
+    for asset in required_assets:
+        if not asset.is_file():
+            raise MachError(f"required asset not found: {asset}")
+
+    old_umask = os.umask(0o022)
+    try:
+        with tempfile.TemporaryDirectory(prefix="snapflow-deb.") as temp_dir:
+            work = Path(temp_dir)
+            pkg_root = work / "root"
+            shlib_work = work / "shlibdeps"
+
+            _install_file(binary, pkg_root / "usr" / "bin" / BIN_NAME, 0o755)
+            desktop_dest = (
+                pkg_root / "usr" / "share" / "applications" / "snapflow.desktop"
+            )
+            _install_file(desktop_src, desktop_dest, 0o644)
+            if shutil.which("desktop-file-validate"):
+                run(["desktop-file-validate", desktop_dest], echo=False)
+
+            for size in LINUX_ICON_SIZES:
+                _install_file(
+                    REPO_ROOT / "assets" / "icons" / "app" / "linux" / f"{size}.png",
+                    pkg_root
+                    / "usr"
+                    / "share"
+                    / "icons"
+                    / "hicolor"
+                    / f"{size}x{size}"
+                    / "apps"
+                    / "snapflow.png",
+                    0o644,
+                )
+            _install_file(
+                svg_light,
+                pkg_root
+                / "usr"
+                / "share"
+                / "icons"
+                / "hicolor"
+                / "scalable"
+                / "apps"
+                / "snapflow.svg",
+                0o644,
+            )
+            _install_file(
+                svg_symbolic,
+                pkg_root
+                / "usr"
+                / "share"
+                / "icons"
+                / "hicolor"
+                / "symbolic"
+                / "apps"
+                / "snapflow-symbolic.svg",
+                0o644,
+            )
+            _install_file(
+                readme_src,
+                pkg_root / "usr" / "share" / "doc" / "snapflow" / "README.md",
+                0o644,
+            )
+
+            shlib_bin = shlib_work / "debian" / PACKAGE_NAME / "usr" / "bin" / BIN_NAME
+            _install_file(binary, shlib_bin, 0o755)
+            (shlib_work / "debian" / "control").write_text(
+                f"""Source: {PACKAGE_NAME}
+Section: utils
+Priority: optional
+Maintainer: {maintainer}
+
+Package: {PACKAGE_NAME}
+Architecture: {arch}
+Description: {SUMMARY}
+ {DESCRIPTION}
+""",
+                encoding="utf-8",
+            )
+            shlib_res = run(
+                ["dpkg-shlibdeps", "-O", f"debian/{PACKAGE_NAME}/usr/bin/{BIN_NAME}"],
+                cwd=shlib_work,
+                capture=True,
+                echo=False,
+            )
+            shlib_deps = ""
+            for line in shlib_res.stdout.splitlines():
+                if line.startswith("shlibs:Depends="):
+                    shlib_deps = line.split("=", 1)[1].strip()
+                    break
+            if not shlib_deps:
+                raise MachError("failed to determine shared library dependencies")
+
+            debian_dir = pkg_root / "DEBIAN"
+            debian_dir.mkdir(parents=True, exist_ok=True)
+            installed_size = _dir_size_kib(pkg_root / "usr")
+            (debian_dir / "control").write_text(
+                f"""Package: {PACKAGE_NAME}
+Version: {version}
+Section: utils
+Priority: optional
+Architecture: {arch}
+Maintainer: {maintainer}
+Installed-Size: {installed_size}
+Depends: {shlib_deps}
+Recommends: xdg-desktop-portal, xdg-desktop-portal-kde
+Description: {SUMMARY}
+ {DESCRIPTION}
+""",
+                encoding="utf-8",
+            )
+
+            out_dir = args.out.resolve()
+            out_dir.mkdir(parents=True, exist_ok=True)
+            deb_path = out_dir / f"{PACKAGE_NAME}_{version}_{arch}.deb"
+            run(
+                ["dpkg-deb", "--root-owner-group", "-Zxz", "--build", pkg_root, deb_path],
+                capture=True,
+                echo=False,
+            )
+    finally:
+        os.umask(old_umask)
+
+    print(f"built {deb_path} ({PACKAGE_NAME} {version} {arch})")
+    return 0

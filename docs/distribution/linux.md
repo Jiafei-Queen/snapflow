@@ -2,25 +2,25 @@
 
 ## 支持范围
 
-- 当前支持：Debian 系 `.deb`，由 `tools/package/linux-deb.sh` 构建。
+- 当前支持：Debian 系 `.deb`，由 `./mach package deb` 构建。
 - 后续支持目标（尚未实现）：RPM（Fedora、openSUSE 等使用 Plasma 6 的发行版）与 Arch Linux `pkg.tar.zst`（Arch、Manjaro 等使用 Plasma 6 的发行版）。两者计划同样安装到 `/usr/bin/snapflow` 并复用同一套桌面文件与图标，保持 KWin 桌面身份检查一致。
 - 暂不计划：AppImage。SnapFlow 需要常驻进程、登录自启动和稳定的桌面身份，KWin `ScreenShot2` 受限接口也要求可执行文件路径与桌面文件 `Exec` 一致；AppImage 的临时挂载路径与这些需求不匹配，且当前依赖主要由系统桌面栈提供，打包自带依赖的收益有限。
 
 ## Debian 包
 
-`tools/package/linux-deb.sh` 将 release 二进制、桌面文件、hicolor 图标与文档组装为 Debian 包。脚本只依赖 Debian 自带的 `dpkg-deb`、`dpkg-shlibdeps` 和 Cargo，不依赖 `fakeroot` 或 `dpkg-buildpackage`。
+`./mach package deb` 将 release 二进制、桌面文件、hicolor 图标与文档组装为 Debian 包。命令只依赖 Debian 自带的 `dpkg-deb`、`dpkg-shlibdeps`、Python 3 和 Cargo，不依赖 `fakeroot` 或 `dpkg-buildpackage`。
 
 ## 用法
 
 ```bash
 # 构建 release 并生成 dist/snapflow_0.1.0_amd64.deb
-tools/package/linux-deb.sh
+./mach package deb
 
 # 复用已有的 target/release/snapflow
-tools/package/linux-deb.sh --no-build
+./mach package deb --no-build
 
 # 指定输出目录或包版本
-tools/package/linux-deb.sh --out /tmp/snapflow-dist --version 0.1.0
+./mach package deb --out /tmp/snapflow-dist --version 0.1.0
 ```
 
 `SNAPFLOW_DEB_MAINTAINER` 可覆盖 control 文件中的 `Maintainer` 字段；默认使用仓库维护者。

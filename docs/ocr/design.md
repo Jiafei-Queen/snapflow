@@ -347,7 +347,7 @@ for t in 0..T:
   charset.txt
 ```
 
-默认模型根目录是 `config.toml` 所在目录的 `models`，当前模型由 `[models] active` 选择；`SNAPFLOW_MODEL_DIR` 设置时只加载指定目录。详见[模型下载与管理](../models/design.md)。开发期仍可用 `tools/fetch_ocr_models.py` 生成兼容目录用于对照。
+默认模型根目录是 `config.toml` 所在目录的 `models`，当前模型由 `[models] active` 选择；`SNAPFLOW_MODEL_DIR` 设置时只加载指定目录。详见[模型下载与管理](../models/design.md)。开发期仍可用 `./mach fetch models` 生成兼容目录用于对照。
 
 字符表必须随模型一起版本化。官方 ONNX 没有 `character` 元数据，不能依赖运行时从模型读取。
 
