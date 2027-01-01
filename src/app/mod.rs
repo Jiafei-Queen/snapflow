@@ -359,6 +359,7 @@ fn run(
     }
     let loop_result = slint::run_event_loop_until_quit();
     let exit_code = app.borrow().exit_code;
+    app.borrow_mut().capture_service.close();
     loop_result.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
     Ok(exit_code)
 }

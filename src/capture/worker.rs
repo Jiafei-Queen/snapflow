@@ -44,9 +44,10 @@ enum WorkerRequest {
 
 pub struct CaptureWorker {
     capabilities: CaptureCapabilities,
-    requests: Sender<WorkerRequest>,
+    requests: Option<Sender<WorkerRequest>>,
     results: Receiver<CaptureResult>,
     next_generation: u64,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl CaptureWorker {
@@ -54,7 +55,7 @@ impl CaptureWorker {
         let capabilities = backend.capabilities();
         let (request_tx, request_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("snapflow-capture".into())
             .spawn(move || worker_loop(backend, request_rx, result_tx))
             .map_err(|error| {
@@ -62,9 +63,10 @@ impl CaptureWorker {
             })?;
         Ok(Self {
             capabilities,
-            requests: request_tx,
+            requests: Some(request_tx),
             results: result_rx,
             next_generation: 1,
+            thread: Some(thread),
         })
     }
 
@@ -72,10 +74,25 @@ impl CaptureWorker {
         self.capabilities
     }
 
+    pub fn close(&mut self) {
+        self.requests.take();
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+
+    fn request_sender(&self) -> Result<&Sender<WorkerRequest>, CaptureError> {
+        self.requests
+            .as_ref()
+            .ok_or_else(|| CaptureError::Unavailable("capture thread exited".into()))
+    }
+
     pub fn submit(&mut self, target: CaptureTarget) -> Result<u64, CaptureError> {
         let generation = self.next_generation;
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
-        self.requests
+        self.request_sender()?
             .send(WorkerRequest::Capture { generation, target })
             .map_err(|_| CaptureError::Unavailable("capture thread exited".into()))?;
         Ok(generation)
@@ -83,7 +100,7 @@ impl CaptureWorker {
 
     pub fn displays(&self, timeout: Duration) -> Result<Vec<DisplayInfo>, CaptureError> {
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.requests
+        self.request_sender()?
             .send(WorkerRequest::Displays { reply: reply_tx })
             .map_err(|_| CaptureError::Unavailable("capture thread exited".into()))?;
         match reply_rx.recv_timeout(timeout) {
@@ -136,6 +153,12 @@ impl CaptureWorker {
                 return Ok(result);
             }
         }
+    }
+}
+
+impl Drop for CaptureWorker {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -529,5 +552,61 @@ mod tests {
         assert!(
             matches!(error, CaptureError::BackendPanicked(message) if message.contains("模拟后端崩溃"))
         );
+    }
+
+    struct DropTrackingBackend {
+        inner: FakeCapture,
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl CaptureBackend for DropTrackingBackend {
+        fn capabilities(&self) -> CaptureCapabilities {
+            self.inner.capabilities()
+        }
+
+        fn resolve_target(
+            &mut self,
+            target: CaptureTarget,
+        ) -> Result<DisplayInfo, CaptureError> {
+            self.inner.resolve_target(target)
+        }
+
+        fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
+            self.inner.displays()
+        }
+
+        fn capture(&mut self, display: DisplayId) -> Result<Frame, CaptureError> {
+            self.inner.capture(display)
+        }
+
+        fn cursor_position(&mut self) -> Result<Option<LogicalPoint>, CaptureError> {
+            self.inner.cursor_position()
+        }
+    }
+
+    impl Drop for DropTrackingBackend {
+        fn drop(&mut self) {
+            self.dropped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn drop_closes_worker_channel_and_joins_backend_thread() {
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let backend = DropTrackingBackend {
+            inner: FakeCapture::new(two_displays(), LogicalPoint::new(10.0, 10.0)),
+            dropped: dropped.clone(),
+        };
+        let mut worker = CaptureWorker::spawn(Box::new(backend)).unwrap();
+        worker.close();
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(matches!(
+            worker.submit_auto(),
+            Err(CaptureError::Unavailable(_))
+        ));
+        // close 幂等，随后 Drop 再次调用不得死锁。
+        worker.close();
+        drop(worker);
     }
 }

@@ -33,8 +33,9 @@ struct InitialDisplayState {
 
 pub struct CaptureService {
     capabilities: CaptureCapabilities,
-    commands: Sender<Command>,
+    commands: Option<Sender<Command>>,
     initial_displays: Arc<(Mutex<InitialDisplayState>, Condvar)>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl CaptureService {
@@ -44,11 +45,19 @@ impl CaptureService {
     ) -> Result<Self, CaptureError> {
         let backend = platform::create_capture_backend()?;
         let worker = CaptureWorker::spawn(backend)?;
+        Self::spawn_with_worker(worker, sink, pixel_format)
+    }
+
+    fn spawn_with_worker(
+        worker: CaptureWorker,
+        sink: Arc<EventSink>,
+        pixel_format: OverlayPixelFormat,
+    ) -> Result<Self, CaptureError> {
         let capabilities = worker.capabilities();
         let (commands, command_rx) = mpsc::channel();
         let initial_displays = Arc::new((Mutex::new(InitialDisplayState::default()), Condvar::new()));
         let initial_for_thread = initial_displays.clone();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("snapflow-capture".into())
             .spawn(move || service_loop(worker, pixel_format, command_rx, sink, initial_for_thread))
             .map_err(|error| {
@@ -58,8 +67,9 @@ impl CaptureService {
             })?;
         let service = Self {
             capabilities,
-            commands,
+            commands: Some(commands),
             initial_displays,
+            thread: Some(thread),
         };
         service.refresh_displays();
         Ok(service)
@@ -69,15 +79,28 @@ impl CaptureService {
         self.capabilities
     }
 
+    pub fn close(&mut self) {
+        self.commands.take();
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+
     pub fn trigger(&self, generation: u64, target: CaptureTarget) -> Result<(), CaptureError> {
         self.commands
+            .as_ref()
+            .ok_or_else(|| CaptureError::Unavailable("capture service thread exited".into()))?
             .send(Command::Capture { generation, target })
             .map_err(|_| CaptureError::Unavailable("capture service thread exited".into()))
     }
 
     /// 异步请求刷新显示器快照，不阻塞调用线程。
     pub fn refresh_displays(&self) {
-        let _ = self.commands.send(Command::RefreshDisplays);
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(Command::RefreshDisplays);
+        }
     }
 
     /// 在冷启动尚未收到首份 `DisplaySnapshot` 事件时，短暂等待初始快照查询完成。
@@ -101,6 +124,12 @@ impl CaptureService {
             }
         }
         state.snapshot.clone()
+    }
+}
+
+impl Drop for CaptureService {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -173,4 +202,65 @@ fn prepare_capture(
         swizzle: swizzle_started.elapsed(),
         prepared_at: Instant::now(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{CaptureBackend, DisplayId, DisplayInfo, Frame};
+
+    struct DropTrackingBackend {
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl CaptureBackend for DropTrackingBackend {
+        fn capabilities(&self) -> CaptureCapabilities {
+            CaptureCapabilities {
+                cursor_target: false,
+                excludes_own_windows: false,
+            }
+        }
+
+        fn resolve_target(
+            &mut self,
+            _target: CaptureTarget,
+        ) -> Result<DisplayInfo, CaptureError> {
+            Err(CaptureError::Unavailable("not used in test".into()))
+        }
+
+        fn displays(&mut self) -> Result<Vec<DisplayInfo>, CaptureError> {
+            Ok(Vec::new())
+        }
+
+        fn capture(&mut self, _display: DisplayId) -> Result<Frame, CaptureError> {
+            Err(CaptureError::Unavailable("not used in test".into()))
+        }
+    }
+
+    impl Drop for DropTrackingBackend {
+        fn drop(&mut self) {
+            self.dropped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn close_joins_service_and_worker_threads_before_returning() {
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let backend = DropTrackingBackend {
+            dropped: dropped.clone(),
+        };
+        let worker = CaptureWorker::spawn(Box::new(backend)).unwrap();
+        let (event_tx, _event_rx) = mpsc::channel();
+        let sink = EventSink::new(event_tx, crate::app::events::WakeHandle::with_scheduler(|_| {}));
+        let mut service =
+            CaptureService::spawn_with_worker(worker, sink, OverlayPixelFormat::Rgba8).unwrap();
+        service.close();
+        assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(matches!(
+            service.trigger(1, CaptureTarget::Auto),
+            Err(CaptureError::Unavailable(_))
+        ));
+        service.close();
+    }
 }
