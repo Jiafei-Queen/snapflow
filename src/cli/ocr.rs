@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use snapflow::image::ImageRef;
-use snapflow::ocr::{OcrEngine, OcrEngineOptions, OcrOutput};
+use snapflow::ocr::{OcrDeviceOverride, OcrEngine, OcrEngineOptions, OcrOutput};
 
 pub(super) struct Options {
     model: Option<PathBuf>,
     json: bool,
     no_verify: bool,
     threads: Option<usize>,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
     files: Vec<PathBuf>,
 }
 
@@ -23,7 +23,7 @@ pub(super) fn parse_options(
         json: false,
         no_verify: false,
         threads: None,
-        force_gpu: false,
+        ocr_device: OcrDeviceOverride::Config,
         files: Vec::new(),
     };
 
@@ -32,7 +32,8 @@ pub(super) fn parse_options(
         match arg.as_str() {
             "--json" => options.json = true,
             "--no-verify" => options.no_verify = true,
-            "--force-gpu" => options.force_gpu = true,
+            "--force-gpu" => options.ocr_device.apply(OcrDeviceOverride::ForceGpu)?,
+            "--force-cpu" => options.ocr_device.apply(OcrDeviceOverride::ForceCpu)?,
             "--threads" => {
                 let value = args.next().ok_or("--threads requires a number")?;
                 let threads: usize = value.parse()?;
@@ -83,13 +84,14 @@ fn open_engine(
         Some(path) => path.clone(),
         None => snapflow::model::store::active_dir_from_environment()?,
     };
+    let force_gpu = super::resolve_ocr_use_gpu(options.ocr_device)?;
     let engine = OcrEngine::open_with_options(
         env,
         &model_dir,
         OcrEngineOptions {
             verify: !options.no_verify,
             threads: options.threads,
-            force_gpu: options.force_gpu,
+            force_gpu,
         },
     )?;
     Ok(engine)
@@ -161,12 +163,27 @@ mod tests {
     }
 
     #[test]
-    fn force_gpu_defaults_to_false() {
-        assert!(!parse(&["image.png"]).force_gpu);
+    fn ocr_device_defaults_to_config() {
+        assert_eq!(parse(&["image.png"]).ocr_device, OcrDeviceOverride::Config);
     }
 
     #[test]
-    fn force_gpu_flag_enables_coreml_backend() {
-        assert!(parse(&["image.png", "--force-gpu"]).force_gpu);
+    fn force_gpu_and_force_cpu_flags_override_config_and_conflict() {
+        assert_eq!(
+            parse(&["image.png", "--force-gpu"]).ocr_device,
+            OcrDeviceOverride::ForceGpu
+        );
+        assert_eq!(
+            parse(&["image.png", "--force-cpu"]).ocr_device,
+            OcrDeviceOverride::ForceCpu
+        );
+        assert!(
+            parse_options(
+                ["image.png", "--force-gpu", "--force-cpu"]
+                    .into_iter()
+                    .map(String::from)
+            )
+            .is_err()
+        );
     }
 }

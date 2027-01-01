@@ -13,6 +13,7 @@ use std::io::Write as _;
 use std::time::Instant;
 
 use help::HelpTopic;
+use snapflow::ocr::OcrDeviceOverride;
 
 #[cfg(feature = "desktop")]
 const DESKTOP_LAUNCH_ENV: &str = "SNAPFLOW_DESKTOP_LAUNCH";
@@ -27,9 +28,23 @@ enum Dispatch<'a> {
     Version,
     #[cfg(feature = "desktop")]
     DesktopStart {
-        force_gpu: bool,
+        ocr_device: OcrDeviceOverride,
     },
     Command(&'a str, &'a [String]),
+}
+
+pub(super) fn resolve_ocr_use_gpu(
+    device: OcrDeviceOverride,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    match device {
+        OcrDeviceOverride::ForceGpu => Ok(true),
+        OcrDeviceOverride::ForceCpu => Ok(false),
+        OcrDeviceOverride::Config => match snapflow::config::load() {
+            Ok(config) => Ok(config.general.ocr_use_gpu),
+            Err(snapflow::config::ConfigError::NoConfigDir) => Ok(false),
+            Err(error) => Err(error.into()),
+        },
+    }
 }
 
 pub(crate) fn print_error(error: &dyn Display) {
@@ -57,24 +72,24 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
             Ok(())
         }
         #[cfg(feature = "desktop")]
-        Dispatch::DesktopStart { force_gpu } => launch::cmd_start(process_started, force_gpu),
+        Dispatch::DesktopStart { ocr_device } => launch::cmd_start(process_started, ocr_device),
         Dispatch::Command(command, rest) => {
             let rest_iter = rest.iter().cloned();
             match command {
                 #[cfg(feature = "desktop")]
                 "desktop start" => launch::cmd_start(
                     process_started,
-                    launch::parse_force_gpu(rest_iter, "desktop start")?,
+                    launch::parse_ocr_device_override(rest_iter, "desktop start")?,
                 ),
                 #[cfg(feature = "desktop")]
                 "desktop console" => launch::cmd_console(
                     process_started,
-                    launch::parse_force_gpu(rest_iter, "desktop console")?,
+                    launch::parse_ocr_device_override(rest_iter, "desktop console")?,
                 ),
                 #[cfg(feature = "desktop")]
                 "desktop background" => launch::cmd_background(
                     process_started,
-                    launch::parse_force_gpu(rest_iter, "desktop background")?,
+                    launch::parse_ocr_device_override(rest_iter, "desktop background")?,
                 ),
                 #[cfg(feature = "desktop")]
                 "desktop stop" => {
@@ -176,7 +191,9 @@ fn resolve_dispatch(
     let Some((first, rest)) = args.split_first() else {
         #[cfg(feature = "desktop")]
         if desktop_launch_env {
-            return Ok(Dispatch::DesktopStart { force_gpu: false });
+            return Ok(Dispatch::DesktopStart {
+                ocr_device: OcrDeviceOverride::Config,
+            });
         }
         return Ok(Dispatch::MissingSubcommand {
             topic: HelpTopic::Root,
@@ -306,7 +323,9 @@ mod tests {
         {
             assert_eq!(
                 resolve_dispatch(&empty, true).unwrap(),
-                Dispatch::DesktopStart { force_gpu: false }
+                Dispatch::DesktopStart {
+                    ocr_device: OcrDeviceOverride::Config,
+                }
             );
 
             let desktop = to_args(&["desktop"]);
@@ -479,6 +498,7 @@ mod tests {
     fn rejects_removed_and_unknown_commands_options_and_help_topics() {
         for raw in [
             &["--force-gpu"][..],
+            &["--force-cpu"][..],
             &["--unknown"][..],
             &["console"][..],
             &["run"][..],

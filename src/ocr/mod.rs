@@ -24,6 +24,72 @@ use std::path::{Path, PathBuf};
 
 use ort::session::builder::{AutoDevicePolicy, SessionBuilder};
 
+/// CLI 层对 OCR 推理设备的覆盖选项；默认遵循配置文件中的 `[general] ocr_use_gpu`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OcrDeviceOverride {
+    #[default]
+    Config,
+    ForceGpu,
+    ForceCpu,
+}
+
+impl OcrDeviceOverride {
+    /// 记录 CLI 设备覆盖项；同时指定 `--force-gpu` 与 `--force-cpu` 时报错。
+    pub fn apply(&mut self, next: Self) -> Result<(), &'static str> {
+        match (*self, next) {
+            (Self::ForceGpu, Self::ForceCpu) | (Self::ForceCpu, Self::ForceGpu) => {
+                Err("--force-gpu and --force-cpu cannot be used together")
+            }
+            _ => {
+                *self = next;
+                Ok(())
+            }
+        }
+    }
+
+    /// 结合配置文件默认值解析最终是否启用 GPU 推理。
+    pub const fn resolve(self, config_use_gpu: bool) -> bool {
+        match self {
+            Self::Config => config_use_gpu,
+            Self::ForceGpu => true,
+            Self::ForceCpu => false,
+        }
+    }
+}
+
+/// 返回当前构建启用的 GPU 推理后端名称；未编译任何 GPU 执行提供者时返回 `None`。
+pub const fn gpu_backend_label() -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        Some("CoreML")
+    }
+    #[cfg(all(target_os = "windows", feature = "directml"))]
+    {
+        Some("DirectML")
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        feature = "webgpu",
+        not(all(target_os = "windows", feature = "directml"))
+    ))]
+    {
+        Some("WebGPU")
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "webgpu"),
+        not(all(target_os = "windows", feature = "directml"))
+    ))]
+    {
+        None
+    }
+}
+
+/// 当前构建是否包含可用的 GPU 推理后端。
+pub const fn gpu_supported() -> bool {
+    gpu_backend_label().is_some()
+}
+
 /// 会话级执行配置；macOS 启用 CoreML GPU 时通过静态维度覆盖与编译缓存避免图切分。
 #[cfg(target_os = "macos")]
 pub(crate) struct CoremlSessionConfig<'a> {
@@ -177,3 +243,29 @@ pub struct OcrOutput {
 
 /// 对外重导出，pipeline 不需要直接依赖 `crate::image`。
 pub use crate::image::ImageRef;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ocr_device_override_resolves_and_rejects_conflicts() {
+        assert!(!OcrDeviceOverride::Config.resolve(false));
+        assert!(OcrDeviceOverride::Config.resolve(true));
+        assert!(OcrDeviceOverride::ForceGpu.resolve(false));
+        assert!(OcrDeviceOverride::ForceGpu.resolve(true));
+        assert!(!OcrDeviceOverride::ForceCpu.resolve(false));
+        assert!(!OcrDeviceOverride::ForceCpu.resolve(true));
+
+        let mut value = OcrDeviceOverride::Config;
+        value.apply(OcrDeviceOverride::ForceGpu).unwrap();
+        value.apply(OcrDeviceOverride::ForceGpu).unwrap();
+        assert_eq!(value, OcrDeviceOverride::ForceGpu);
+        assert!(value.apply(OcrDeviceOverride::ForceCpu).is_err());
+
+        let mut cpu = OcrDeviceOverride::Config;
+        cpu.apply(OcrDeviceOverride::ForceCpu).unwrap();
+        assert!(cpu.apply(OcrDeviceOverride::ForceGpu).is_err());
+        assert_eq!(gpu_supported(), gpu_backend_label().is_some());
+    }
+}

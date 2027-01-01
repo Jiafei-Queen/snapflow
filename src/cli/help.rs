@@ -94,7 +94,11 @@ const OPT_HELP: OptionSpec = OptionSpec::short_flag("-h", "--help", "Print help"
 const OPT_VERSION: OptionSpec = OptionSpec::short_flag("-v", "--version", "Print version");
 const OPT_FORCE_GPU: OptionSpec = OptionSpec::flag(
     "--force-gpu",
-    "Use GPU execution provider when available (CoreML on macOS, DirectML/WebGPU via Cargo features)",
+    "Force GPU OCR execution provider (CoreML on macOS, DirectML/WebGPU via Cargo features)",
+);
+const OPT_FORCE_CPU: OptionSpec = OptionSpec::flag(
+    "--force-cpu",
+    "Force CPU OCR execution provider (overrides [general] ocr_use_gpu)",
 );
 
 pub(super) fn render_version(style: Style) -> String {
@@ -125,7 +129,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             "snapflow desktop start",
             "[OPTIONS]",
             &[],
-            &[OPT_FORCE_GPU, OPT_HELP],
+            &[OPT_FORCE_GPU, OPT_FORCE_CPU, OPT_HELP],
         ),
         #[cfg(feature = "desktop")]
         HelpTopic::DesktopConsole => render_simple(
@@ -135,7 +139,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             "snapflow desktop console",
             "[OPTIONS]",
             &[],
-            &[OPT_FORCE_GPU, OPT_HELP],
+            &[OPT_FORCE_GPU, OPT_FORCE_CPU, OPT_HELP],
         ),
         #[cfg(feature = "desktop")]
         HelpTopic::DesktopBackground => render_simple(
@@ -145,7 +149,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             "snapflow desktop background",
             "[OPTIONS]",
             &[],
-            &[OPT_FORCE_GPU, OPT_HELP],
+            &[OPT_FORCE_GPU, OPT_FORCE_CPU, OPT_HELP],
         ),
         #[cfg(feature = "desktop")]
         HelpTopic::DesktopStop => render_simple(
@@ -173,6 +177,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
                 ),
                 OptionSpec::value_opt("--display", "<TARGET>", "Target display name or ID"),
                 OPT_FORCE_GPU,
+                OPT_FORCE_CPU,
                 OPT_HELP,
             ],
         ),
@@ -189,6 +194,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
                 OptionSpec::flag("--no-verify", "Skip model file hash verification"),
                 OptionSpec::value_opt("--threads", "<N>", "Number of inference threads"),
                 OPT_FORCE_GPU,
+                OPT_FORCE_CPU,
                 OPT_HELP,
             ],
         ),
@@ -236,7 +242,11 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
                 OptionSpec::value_opt("--threads", "<N>", "Number of inference threads"),
                 OptionSpec::flag(
                     "--force-gpu",
-                    "Use GPU execution provider for OCR when available (with --image)",
+                    "Force GPU execution provider for OCR (with --image)",
+                ),
+                OptionSpec::flag(
+                    "--force-cpu",
+                    "Force CPU execution provider for OCR (with --image)",
                 ),
                 OPT_HELP,
             ],

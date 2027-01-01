@@ -359,7 +359,7 @@ for t in 0..T:
 
 - `OcrEngine` 在 OCR 线程创建并持有，收到任务时调用 `run`，主线程只发送请求和接收结果。
 - 会话配置：`intra_threads` 默认取逻辑核心数的一半（M4 Max 上为 7），`inter_threads` 为 1，关闭内存模式优化以适配动态输入尺寸；`open_with_threads` 和 CLI 的 `--threads` 可覆盖。
-- 执行提供者默认强制 CPU（`AutoDevicePolicy::PreferCPU`），避免 ORT 默认策略在 macOS 自动注册 CoreML。传入 `--force-gpu` 或 `OcrEngineOptions { force_gpu: true, .. }` 时按平台与 Cargo feature 注册对应 GPU EP：
+- 执行提供者默认强制 CPU（`AutoDevicePolicy::PreferCPU`），避免 ORT 默认策略在 macOS 自动注册 CoreML。可通过配置文件 `[general] ocr_use_gpu = true`（或在控制台“设置”页开启试验性开关）默认启用 GPU 推理，命令行传入 `--force-gpu` / `--force-cpu` 可显式覆盖配置（两者互斥）。当最终启用 GPU（`OcrEngineOptions { force_gpu: true, .. }`）时按平台与 Cargo feature 注册对应 GPU EP：
 
 | 平台 | Cargo feature | 执行提供者与会话配置 | 运行时与缓存要求 |
 |------|---------------|----------------------|------------------|
@@ -524,8 +524,11 @@ LD_LIBRARY_PATH=target/release ./target/release/snapflow ocr screenshot.png --fo
 
 # Windows 使用 WebGPU（Dawn D3D12）
 cargo run --release --features webgpu -- ocr screenshot.png --force-gpu
+
+# 配置中已开启 [general] ocr_use_gpu = true 时，临时强制回退 CPU
+cargo run --release -- ocr screenshot.png --force-cpu
 ```
 
-模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`translate --image` 与 `desktop start/console/background/capture`。
+模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 与 `--force-cpu` 互斥，均可用于 `ocr`、`translate --image` 与 `desktop start/console/background/capture`，优先级高于 `[general] ocr_use_gpu`。
 
 输入图片由 CLI 转为 BGRA8 后交给 `ImageRef`；接入截图流程时直接使用采集缓冲，不需要这层转换。

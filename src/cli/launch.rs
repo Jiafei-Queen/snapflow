@@ -4,26 +4,28 @@ use std::time::Instant;
 
 use snapflow::app::StopOutcome;
 use snapflow::hotkey::HotkeyAction;
+use snapflow::ocr::OcrDeviceOverride;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CaptureOptions {
     pub action: HotkeyAction,
     pub display: Option<String>,
-    pub force_gpu: bool,
+    pub ocr_device: OcrDeviceOverride,
 }
 
-pub(super) fn parse_force_gpu(
+pub(super) fn parse_ocr_device_override(
     args: impl Iterator<Item = String>,
     command: &str,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    let mut force_gpu = false;
+) -> Result<OcrDeviceOverride, Box<dyn std::error::Error>> {
+    let mut device = OcrDeviceOverride::Config;
     for arg in args {
         match arg.as_str() {
-            "--force-gpu" => force_gpu = true,
+            "--force-gpu" => device.apply(OcrDeviceOverride::ForceGpu)?,
+            "--force-cpu" => device.apply(OcrDeviceOverride::ForceCpu)?,
             other => return Err(format!("{command} does not accept arguments: {other}").into()),
         }
     }
-    Ok(force_gpu)
+    Ok(device)
 }
 
 pub(super) fn parse_no_args(
@@ -42,7 +44,7 @@ pub(super) fn parse_capture_options(
     let mut options = CaptureOptions {
         action: HotkeyAction::OcrToClipboard,
         display: None,
-        force_gpu: false,
+        ocr_device: OcrDeviceOverride::Config,
     };
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
@@ -55,7 +57,8 @@ pub(super) fn parse_capture_options(
             continue;
         }
         match arg.as_str() {
-            "--force-gpu" => options.force_gpu = true,
+            "--force-gpu" => options.ocr_device.apply(OcrDeviceOverride::ForceGpu)?,
+            "--force-cpu" => options.ocr_device.apply(OcrDeviceOverride::ForceCpu)?,
             "--action" => {
                 let value = args
                     .next()
@@ -102,9 +105,9 @@ fn parse_display_value(value: &str) -> Result<String, Box<dyn std::error::Error>
 
 pub(super) fn cmd_start(
     process_started: Instant,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let code = snapflow::app::run_gui(process_started, force_gpu)?;
+    let code = snapflow::app::run_gui(process_started, ocr_device)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -113,9 +116,9 @@ pub(super) fn cmd_start(
 
 pub(super) fn cmd_console(
     process_started: Instant,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let code = snapflow::app::run_console(process_started, force_gpu)?;
+    let code = snapflow::app::run_console(process_started, ocr_device)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -124,9 +127,9 @@ pub(super) fn cmd_console(
 
 pub(super) fn cmd_background(
     process_started: Instant,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let code = snapflow::app::run_resident(process_started, force_gpu)?;
+    let code = snapflow::app::run_resident(process_started, ocr_device)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -149,7 +152,7 @@ pub(super) fn cmd_capture(
         process_started,
         options.action,
         options.display,
-        options.force_gpu,
+        options.ocr_device,
     )?;
     if code != 0 {
         std::process::exit(code);
@@ -173,22 +176,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn force_gpu_flag_is_accepted_by_desktop_launch_commands() {
-        assert!(parse_force_gpu(["--force-gpu".to_string()].into_iter(), "desktop start").unwrap());
-        assert!(!parse_force_gpu([].into_iter(), "desktop background").unwrap());
+    fn ocr_device_flags_are_accepted_by_desktop_launch_commands() {
+        assert_eq!(
+            parse_ocr_device_override(["--force-gpu".to_string()].into_iter(), "desktop start")
+                .unwrap(),
+            OcrDeviceOverride::ForceGpu
+        );
+        assert_eq!(
+            parse_ocr_device_override(["--force-cpu".to_string()].into_iter(), "desktop console")
+                .unwrap(),
+            OcrDeviceOverride::ForceCpu
+        );
+        assert_eq!(
+            parse_ocr_device_override([].into_iter(), "desktop background").unwrap(),
+            OcrDeviceOverride::Config
+        );
+        assert!(
+            parse_ocr_device_override(
+                ["--force-gpu".to_string(), "--force-cpu".to_string()].into_iter(),
+                "desktop start",
+            )
+            .is_err()
+        );
         assert!(parse_no_args([].into_iter(), "desktop stop").is_ok());
         assert!(parse_no_args(["--force-gpu".to_string()].into_iter(), "desktop stop").is_err());
+        assert!(parse_no_args(["--force-cpu".to_string()].into_iter(), "desktop stop").is_err());
     }
 
     #[test]
-    fn capture_options_parse_action_display_and_force_gpu() {
+    fn capture_options_parse_action_display_and_ocr_device_flags() {
         let default = parse_capture_options([].into_iter()).unwrap();
         assert_eq!(
             default,
             CaptureOptions {
                 action: HotkeyAction::OcrToClipboard,
                 display: None,
-                force_gpu: false,
+                ocr_device: OcrDeviceOverride::Config,
             }
         );
 
@@ -208,8 +231,18 @@ mod tests {
             CaptureOptions {
                 action: HotkeyAction::OcrToTranslate,
                 display: Some("DP-1".into()),
-                force_gpu: true,
+                ocr_device: OcrDeviceOverride::ForceGpu,
             }
+        );
+
+        let cpu = parse_capture_options(["--force-cpu".to_string()].into_iter()).unwrap();
+        assert_eq!(cpu.ocr_device, OcrDeviceOverride::ForceCpu);
+
+        assert!(
+            parse_capture_options(
+                ["--force-gpu".to_string(), "--force-cpu".to_string()].into_iter()
+            )
+            .is_err()
         );
 
         let equals = parse_capture_options(

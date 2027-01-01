@@ -13,6 +13,7 @@ use crate::console::{
 };
 use crate::hotkey::HotkeyAction;
 use crate::model::store as model_store;
+use crate::ocr::{self, OcrDeviceOverride};
 use crate::platform::contract::{
     HotkeyMode, PresentationKind, Readiness, SetupRequirement, WindowGeometry, WindowRole,
     readiness::describe_requirement,
@@ -310,6 +311,10 @@ impl App {
         console.set_has_hotkey_message(self.hotkey_message.is_some());
         console.set_open_console_on_launch(self.config.general.open_console_on_launch);
         console.set_launch_at_login(self.config.general.launch_at_login);
+        let gpu_supported = ocr::gpu_supported();
+        console.set_ocr_use_gpu(self.config.general.ocr_use_gpu);
+        console.set_ocr_gpu_enabled(gpu_supported || self.config.general.ocr_use_gpu);
+        console.set_ocr_gpu_description(self.ocr_gpu_description().into());
         match autostart::support() {
             autostart::AutostartSupport::Managed => {
                 console.set_autostart_managed(true);
@@ -381,6 +386,7 @@ impl App {
         let model_path = self.model_path.display().to_string();
         let model_status = self.model_status.summary();
         let model_status = model_status.as_str();
+        let ocr_device = self.ocr_device_summary();
         let translate_target = match self.translate_target {
             Language::Zh => "中文（zh）".to_string(),
             Language::En => "English（en）".to_string(),
@@ -412,6 +418,7 @@ impl App {
             permission: &permission,
             model_path: &model_path,
             model_status,
+            ocr_device: &ocr_device,
             translate_target: &translate_target,
             translate_models_root: &translate_models_root,
             translate_models_status: &translate_models_status,
@@ -522,6 +529,97 @@ impl App {
                 self.last_error = Some(message.clone());
                 self.set_toast(message);
             }
+        }
+    }
+
+    pub(super) fn toggle_ocr_use_gpu(&mut self) {
+        let next = !self.config.general.ocr_use_gpu;
+        if next && !ocr::gpu_supported() {
+            self.set_toast(
+                "当前构建未启用 GPU 后端（需 macOS CoreML，或编译时启用 directml / webgpu）",
+            );
+            return;
+        }
+        self.config.general.ocr_use_gpu = next;
+        if let Err(error) = self.save_config() {
+            self.config.general.ocr_use_gpu = !next;
+            let message = format!("保存配置失败：{error}");
+            self.last_error = Some(message.clone());
+            self.set_toast(message);
+            return;
+        }
+        let effective = self.ocr_device_override.resolve(next);
+        if self.ocr_device_override == OcrDeviceOverride::Config
+            && let Err(error) = self.ocr_worker.set_use_gpu(effective)
+        {
+            let message = format!("已保存配置，但切换 OCR 设备失败：{error}");
+            self.last_error = Some(message.clone());
+            self.set_toast(message);
+            return;
+        }
+        match self.ocr_device_override {
+            OcrDeviceOverride::Config => {
+                if next {
+                    let backend = ocr::gpu_backend_label().unwrap_or("GPU");
+                    self.set_toast(format!(
+                        "已开启：默认使用 {backend} GPU 加速 OCR（下次识别生效）"
+                    ));
+                } else {
+                    self.set_toast("已关闭：OCR 将使用 CPU（下次识别生效）");
+                }
+            }
+            OcrDeviceOverride::ForceGpu => {
+                self.set_toast("已保存配置；当前会话由 --force-gpu 覆盖，下次正常启动生效");
+            }
+            OcrDeviceOverride::ForceCpu => {
+                self.set_toast("已保存配置；当前会话由 --force-cpu 覆盖，下次正常启动生效");
+            }
+        }
+    }
+
+    fn ocr_gpu_description(&self) -> String {
+        let Some(backend) = ocr::gpu_backend_label() else {
+            return if self.config.general.ocr_use_gpu {
+                "当前构建未启用 GPU 后端，启用后执行 OCR 会报错（点击可关闭）".into()
+            } else {
+                "当前构建未启用 GPU 后端（需 macOS CoreML，或编译时启用 directml / webgpu）".into()
+            };
+        };
+        match self.ocr_device_override {
+            OcrDeviceOverride::Config => {
+                format!("默认使用 {backend} GPU 加速 OCR；启动参数 --force-cpu 可临时回退 CPU")
+            }
+            OcrDeviceOverride::ForceGpu => {
+                format!("使用 {backend} GPU 加速 OCR（本次启动由 --force-gpu 强制开启）")
+            }
+            OcrDeviceOverride::ForceCpu => {
+                format!("使用 {backend} GPU 加速 OCR（本次启动由 --force-cpu 强制关闭）")
+            }
+        }
+    }
+
+    fn ocr_device_summary(&self) -> String {
+        let config_gpu = self.config.general.ocr_use_gpu;
+        let effective_gpu = self.ocr_device_override.resolve(config_gpu);
+        let backend = ocr::gpu_backend_label();
+        match (effective_gpu, self.ocr_device_override) {
+            (true, OcrDeviceOverride::Config) => match backend {
+                Some(name) => format!("GPU（{name}，配置开启）"),
+                None => "GPU（当前构建未启用后端，配置开启）".into(),
+            },
+            (true, OcrDeviceOverride::ForceGpu) => match backend {
+                Some(name) => format!("GPU（{name}，--force-gpu 覆盖）"),
+                None => "GPU（当前构建未启用后端，--force-gpu 覆盖）".into(),
+            },
+            (false, OcrDeviceOverride::ForceCpu) => {
+                if config_gpu {
+                    "CPU（--force-cpu 覆盖，配置为 GPU）".into()
+                } else {
+                    "CPU（--force-cpu）".into()
+                }
+            }
+            (false, _) => "CPU（默认）".into(),
+            (true, OcrDeviceOverride::ForceCpu) => unreachable!(),
         }
     }
 

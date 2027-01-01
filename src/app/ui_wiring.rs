@@ -298,6 +298,14 @@ fn wire_console_window(app: &Rc<RefCell<App>>, weak: &Weak<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_toggle_ocr_use_gpu({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().toggle_ocr_use_gpu();
+            }
+        }
+    });
     app.borrow().console_window.on_toggle_launch_at_login({
         let weak = weak.clone();
         move || {

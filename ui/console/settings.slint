@@ -5,6 +5,9 @@ import { ToggleRow } from "components.slint";
 export component SettingsPage inherits Rectangle {
     in property <bool> open-console-on-launch: true;
     in property <bool> launch-at-login: false;
+    in property <bool> ocr-use-gpu: false;
+    in property <bool> ocr-gpu-enabled: false;
+    in property <string> ocr-gpu-description: "";
     in property <bool> autostart-managed: true;
     in property <string> autostart-snippet-summary: "";
     in property <string> autostart-snippet: "";
@@ -21,6 +24,7 @@ export component SettingsPage inherits Rectangle {
 
     callback toggle-open-console();
     callback toggle-launch-at-login();
+    callback toggle-ocr-use-gpu();
     callback copy-autostart-snippet();
     callback edit-hotkey(action: int);
     callback cancel-hotkey-edit();
@@ -32,10 +36,10 @@ export component SettingsPage inherits Rectangle {
 
     VerticalLayout {
         x: 28px;
-        y: 22px;
+        y: 16px;
         width: parent.width - 56px;
-        height: parent.height - 44px;
-        spacing: 12px;
+        height: parent.height - 32px;
+        spacing: 8px;
         alignment: start;
 
         Text {
@@ -55,7 +59,7 @@ export component SettingsPage inherits Rectangle {
         }
 
         Rectangle {
-            height: root.autostart-managed ? 118px : 154px;
+            height: root.autostart-managed ? 110px : 146px;
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.accent;
@@ -89,7 +93,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 if !root.autostart-managed : Rectangle {
-                    height: 94px;
+                    height: 90px;
                     background: Theme.clear;
 
                     HorizontalLayout {
@@ -141,6 +145,33 @@ export component SettingsPage inherits Rectangle {
         }
 
         Text {
+            text: "试验性";
+            color: Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        Rectangle {
+            height: 56px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            ToggleRow {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                title: "使用 GPU 加速 OCR";
+                description: root.ocr-gpu-description;
+                checked: root.ocr-use-gpu;
+                enabled: root.ocr-gpu-enabled;
+                toggled => { root.toggle-ocr-use-gpu(); }
+            }
+        }
+
+        Text {
             text: "热键";
             color: Theme.primary;
             font-family: Theme.font-ui;
@@ -149,17 +180,17 @@ export component SettingsPage inherits Rectangle {
         }
 
         if !root.hotkey-external-mode : Rectangle {
-            height: 190px;
+            height: 174px;
             background: Theme.surface;
             border-width: 1px;
             border-color: root.hotkey-capturing != 0 ? Theme.primary : Theme.accent;
 
             VerticalLayout {
                 x: 16px;
-                y: 12px;
+                y: 10px;
                 width: parent.width - 32px;
-                height: parent.height - 24px;
-                spacing: 10px;
+                height: parent.height - 20px;
+                spacing: 8px;
 
                 HorizontalLayout {
                     height: 38px;
@@ -292,7 +323,7 @@ export component SettingsPage inherits Rectangle {
         }
 
         if root.hotkey-external-mode : Rectangle {
-            height: 190px;
+            height: 174px;
             background: Theme.surface;
             border-width: 1px;
             border-color: Theme.accent;

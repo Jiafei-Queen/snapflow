@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::{Value, json};
 use snapflow::image::ImageRef;
-use snapflow::ocr::{OcrEngine, OcrEngineOptions};
+use snapflow::ocr::{OcrDeviceOverride, OcrEngine, OcrEngineOptions};
 use snapflow::translate::segment::{OcrBlock, Segment, group_blocks};
 use snapflow::translate::{
     Language, LocalTranslator, TranslatePair, is_cjk, route, store as translate_store,
@@ -57,7 +57,7 @@ pub(super) struct Options {
     ocr_model: Option<PathBuf>,
     no_verify: bool,
     threads: Option<usize>,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
     inputs: Vec<InputSource>,
 }
 
@@ -73,7 +73,7 @@ pub(super) fn parse_options(
     let mut ocr_model = None;
     let mut no_verify = false;
     let mut threads = None;
-    let mut force_gpu = false;
+    let mut ocr_device = OcrDeviceOverride::Config;
     let mut inputs = Vec::new();
     let mut seen_stdin = false;
     let mut positional_only = false;
@@ -157,7 +157,8 @@ pub(super) fn parse_options(
                 let value = args.next().ok_or("--threads requires a number")?;
                 threads = Some(parse_threads(&value)?);
             }
-            "--force-gpu" => force_gpu = true,
+            "--force-gpu" => ocr_device.apply(OcrDeviceOverride::ForceGpu)?,
+            "--force-cpu" => ocr_device.apply(OcrDeviceOverride::ForceCpu)?,
             other if other.starts_with('-') => {
                 return Err(format!("Unknown argument: {other}").into());
             }
@@ -170,8 +171,14 @@ pub(super) fn parse_options(
         if ocr_model.is_some() {
             return Err("--ocr-model can only be used with --image".into());
         }
-        if force_gpu {
-            return Err("--force-gpu can only be used with --image".into());
+        match ocr_device {
+            OcrDeviceOverride::ForceGpu => {
+                return Err("--force-gpu can only be used with --image".into());
+            }
+            OcrDeviceOverride::ForceCpu => {
+                return Err("--force-cpu can only be used with --image".into());
+            }
+            OcrDeviceOverride::Config => {}
         }
     }
     if let (SourceLanguage::Explicit(src), Some(dst)) = (from, to)
@@ -197,7 +204,7 @@ pub(super) fn parse_options(
         ocr_model,
         no_verify,
         threads,
-        force_gpu,
+        ocr_device,
         inputs,
     })
 }
@@ -357,13 +364,14 @@ fn open_ocr_engine(
         Some(path) => path.clone(),
         None => snapflow::model::store::active_dir_from_environment()?,
     };
+    let force_gpu = super::resolve_ocr_use_gpu(options.ocr_device)?;
     let engine = OcrEngine::open_with_options(
         env,
         &model_dir,
         OcrEngineOptions {
             verify: !options.no_verify,
             threads: options.threads,
-            force_gpu: options.force_gpu,
+            force_gpu,
         },
     )?;
     Ok(engine)
@@ -759,7 +767,7 @@ mod tests {
         assert_eq!(opts.inputs, vec![InputSource::Stdin]);
         assert!(!opts.json);
         assert!(!opts.no_verify);
-        assert!(!opts.force_gpu);
+        assert_eq!(opts.ocr_device, OcrDeviceOverride::Config);
     }
 
     #[test]
@@ -811,12 +819,15 @@ mod tests {
         assert_eq!(image.from, SourceLanguage::Auto);
         assert_eq!(image.to, Some(Language::En));
         assert_eq!(image.ocr_model, Some(PathBuf::from("/tmp/ocr")));
-        assert!(image.force_gpu);
+        assert_eq!(image.ocr_device, OcrDeviceOverride::ForceGpu);
         assert_eq!(image.output, OutputTarget::Stdout);
         assert_eq!(
             image.inputs,
             vec![InputSource::File(PathBuf::from("shot.png"))]
         );
+
+        let image_cpu = parse(&["--image", "--force-cpu", "shot.png"]).unwrap();
+        assert_eq!(image_cpu.ocr_device, OcrDeviceOverride::ForceCpu);
     }
 
     #[test]
@@ -835,6 +846,8 @@ mod tests {
             &["--image", "--text"][..],
             &["--ocr-model", "/tmp/ocr"][..],
             &["--force-gpu"][..],
+            &["--force-cpu"][..],
+            &["--image", "--force-gpu", "--force-cpu"][..],
             &["--from", "zh", "--to", "zh"][..],
             &["--from", "en", "--to", "en"][..],
             &["--from", "ja"][..],

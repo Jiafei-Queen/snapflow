@@ -113,6 +113,7 @@ pub struct DiagnosticsInfo<'a> {
     pub permission: &'a str,
     pub model_path: &'a str,
     pub model_status: &'a str,
+    pub ocr_device: &'a str,
     pub translate_target: &'a str,
     pub translate_models_root: &'a str,
     pub translate_models_status: &'a str,
@@ -130,6 +131,7 @@ pub fn diagnostics_text(info: &DiagnosticsInfo<'_>) -> String {
         format!("屏幕录制权限：{}", info.permission),
         format!("模型目录：{}", info.model_path),
         format!("模型状态：{}", info.model_status),
+        format!("OCR 推理设备：{}", info.ocr_device),
         format!("翻译目标语言：{}", info.translate_target),
         format!("翻译模型目录：{}", info.translate_models_root),
         format!("翻译模型状态：{}", info.translate_models_status),
@@ -510,6 +512,7 @@ mod tests {
             permission: "已授权",
             model_path: "/tmp/model",
             model_status: "已就绪（pp-ocrv6 1.0.0）",
+            ocr_device: "CPU（默认）",
             translate_target: "中文（zh）",
             translate_models_root: "/tmp/models",
             translate_models_status: "en-zh 已就绪；zh-en 未安装",
@@ -519,6 +522,7 @@ mod tests {
             last_error: Some("识别失败"),
         });
         assert!(text.contains("SnapFlow 0.1.0"));
+        assert!(text.contains("OCR 推理设备：CPU（默认）"));
         assert!(text.contains("热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）"));
         assert!(text.contains("翻译目标语言：中文（zh）"));
         assert!(text.contains("翻译模型目录：/tmp/models"));

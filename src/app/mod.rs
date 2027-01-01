@@ -28,6 +28,7 @@ use crate::config::{self, Config};
 use crate::console::{ConsolePage, ModelStatus, OnboardingStep};
 use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
 use crate::model::store as model_store;
+use crate::ocr::OcrDeviceOverride;
 use crate::pipeline::{OcrWorker, default_model_dir};
 use crate::platform;
 use crate::platform::contract::{
@@ -123,17 +124,18 @@ struct AppStartup {
     mode: RunMode,
     config: Config,
     config_path: PathBuf,
+    ocr_device_override: OcrDeviceOverride,
 }
 
 pub fn run_capture(
     process_started: Instant,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     run_capture_with(
         process_started,
         HotkeyAction::OcrToClipboard,
         None,
-        force_gpu,
+        ocr_device,
     )
 }
 
@@ -141,7 +143,7 @@ pub fn run_capture_with(
     process_started: Instant,
     action: HotkeyAction,
     display: Option<String>,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     match instance::send(InstanceCommand::capture(action, display.clone())) {
         Ok(()) => return Ok(0),
@@ -160,7 +162,7 @@ pub fn run_capture_with(
         RunMode::OneShot,
         None,
         Some(OneShotOptions { action, target }),
-        force_gpu,
+        ocr_device,
     )
 }
 
@@ -173,26 +175,26 @@ fn capture_target_from_display(display: Option<String>) -> CaptureTarget {
 
 pub fn run_resident(
     process_started: Instant,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     platform::window::detach_owned_console();
-    launch_desktop(process_started, DesktopLaunch::Headless, force_gpu)
+    launch_desktop(process_started, DesktopLaunch::Headless, ocr_device)
 }
 
 pub fn run_gui(
     process_started: Instant,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     platform::window::detach_owned_console();
-    launch_desktop(process_started, DesktopLaunch::Gui, force_gpu)
+    launch_desktop(process_started, DesktopLaunch::Gui, ocr_device)
 }
 
 pub fn run_console(
     process_started: Instant,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     platform::window::detach_owned_console();
-    launch_desktop(process_started, DesktopLaunch::Console, force_gpu)
+    launch_desktop(process_started, DesktopLaunch::Console, ocr_device)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +230,7 @@ pub fn stop_instance() -> Result<StopOutcome, Box<dyn std::error::Error>> {
 fn launch_desktop(
     process_started: Instant,
     launch: DesktopLaunch,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     if matches!(launch, DesktopLaunch::Headless) && instance::probe()? {
         return Ok(0);
@@ -266,7 +268,7 @@ fn launch_desktop(
             launch,
         }),
         None,
-        force_gpu,
+        ocr_device,
     )
 }
 
@@ -275,7 +277,7 @@ fn run(
     mode: RunMode,
     resident: Option<ResidentOptions>,
     oneshot: Option<OneShotOptions>,
-    force_gpu: bool,
+    ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
     select_backend()?;
     slint::set_xdg_app_id(APP_ID).map_err(slint_error)?;
@@ -304,12 +306,14 @@ fn run(
             options.launch,
             Some(options.bindings),
         ),
-        None => (
-            Config::default(),
-            PathBuf::new(),
-            DesktopLaunch::Headless,
-            None,
-        ),
+        None => {
+            let loaded = match config::load() {
+                Ok(config) => config,
+                Err(config::ConfigError::NoConfigDir) => Config::default(),
+                Err(error) => return Err(error.into()),
+            };
+            (loaded, PathBuf::new(), DesktopLaunch::Headless, None)
+        }
     };
 
     let show_on_existing = matches!(launch, DesktopLaunch::Console)
@@ -344,7 +348,8 @@ fn run(
 
     let capture_service = CaptureService::spawn(sink.clone(), preferred_pixels)?;
     let ocr_sink = sink.clone();
-    let ocr_worker = OcrWorker::spawn(default_model_dir()?, force_gpu, move |ready| {
+    let initial_use_gpu = ocr_device.resolve(config.general.ocr_use_gpu);
+    let ocr_worker = OcrWorker::spawn(default_model_dir()?, initial_use_gpu, move |ready| {
         ocr_sink.emit(AppEvent::OcrReady(ready));
     })?;
     parse_translate_config(&config).map_err(|message| {
@@ -389,6 +394,7 @@ fn run(
             mode,
             config,
             config_path,
+            ocr_device_override: ocr_device,
         },
     )));
     wire_ui(&app);
@@ -515,6 +521,7 @@ struct App {
     pending_activation_token: Option<String>,
     config: Config,
     config_path: PathBuf,
+    ocr_device_override: OcrDeviceOverride,
     hotkeys_paused: bool,
     capture_readiness: Readiness,
     permission_granted: bool,
@@ -617,6 +624,7 @@ impl App {
             pending_activation_token: None,
             config: startup.config,
             config_path: startup.config_path,
+            ocr_device_override: startup.ocr_device_override,
             hotkeys_paused: false,
             capture_readiness,
             permission_granted,

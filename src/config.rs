@@ -33,6 +33,7 @@ pub struct GeneralConfig {
     pub open_console_on_launch: bool,
     pub launch_at_login: bool,
     pub onboarding_completed: bool,
+    pub ocr_use_gpu: bool,
 }
 
 impl Default for GeneralConfig {
@@ -41,6 +42,7 @@ impl Default for GeneralConfig {
             open_console_on_launch: true,
             launch_at_login: false,
             onboarding_completed: false,
+            ocr_use_gpu: false,
         }
     }
 }
@@ -339,6 +341,7 @@ mod tests {
         assert!(config.general.open_console_on_launch);
         assert!(!config.general.launch_at_login);
         assert!(!config.general.onboarding_completed);
+        assert!(!config.general.ocr_use_gpu);
     }
 
     #[test]
@@ -352,6 +355,21 @@ mod tests {
     }
 
     #[test]
+    fn partial_general_section_defaults_ocr_use_gpu_and_parses_true() {
+        let path = temp_config_path("general-ocr-gpu");
+        fs::write(&path, "[general]\nopen_console_on_launch = false\n").unwrap();
+        let config = load_from(&path).unwrap();
+        assert!(!config.general.open_console_on_launch);
+        assert!(!config.general.ocr_use_gpu);
+
+        fs::write(&path, "[general]\nocr_use_gpu = true\n").unwrap();
+        let config = load_from(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(config.general.open_console_on_launch);
+        assert!(config.general.ocr_use_gpu);
+    }
+
+    #[test]
     fn save_roundtrips_general_and_hotkeys_and_creates_parent() {
         let dir = temp_config_path("save-dir");
         let path = dir.join("nested").join("config.toml");
@@ -360,6 +378,7 @@ mod tests {
                 open_console_on_launch: false,
                 launch_at_login: true,
                 onboarding_completed: true,
+                ocr_use_gpu: true,
             },
             hotkeys: HotkeysConfig {
                 ocr_to_clipboard: "<C-S-a>".into(),

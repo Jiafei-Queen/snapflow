@@ -85,20 +85,21 @@ pub struct OcrWorker {
 enum WorkerMessage {
     Job(OcrJob),
     Switch(PathBuf),
+    SetUseGpu(bool),
     Unload(Sender<()>),
 }
 
 impl OcrWorker {
     pub fn spawn(
         model_dir: impl AsRef<Path>,
-        force_gpu: bool,
+        use_gpu: bool,
         on_result: impl Fn(OcrReady) + Send + 'static,
     ) -> Result<Self, PipelineError> {
         let model_dir = model_dir.as_ref().to_path_buf();
         let (messages, message_rx) = mpsc::channel();
         thread::Builder::new()
             .name("snapflow-ocr".into())
-            .spawn(move || worker_loop(model_dir, force_gpu, message_rx, on_result))
+            .spawn(move || worker_loop(model_dir, use_gpu, message_rx, on_result))
             .map_err(|error| PipelineError::Spawn(error.to_string()))?;
         Ok(Self { messages })
     }
@@ -113,6 +114,13 @@ impl OcrWorker {
     pub fn switch_model(&self, model_dir: impl Into<PathBuf>) -> Result<(), PipelineError> {
         self.messages
             .send(WorkerMessage::Switch(model_dir.into()))
+            .map_err(|_| PipelineError::WorkerExited)
+    }
+
+    /// 切换 OCR 推理设备；若有变化则释放当前会话，下一次任务按新配置重新打开模型。
+    pub fn set_use_gpu(&self, use_gpu: bool) -> Result<(), PipelineError> {
+        self.messages
+            .send(WorkerMessage::SetUseGpu(use_gpu))
             .map_err(|_| PipelineError::WorkerExited)
     }
 
@@ -150,7 +158,7 @@ struct Session {
 
 fn worker_loop(
     mut model_dir: PathBuf,
-    force_gpu: bool,
+    mut use_gpu: bool,
     message_rx: Receiver<WorkerMessage>,
     on_result: impl Fn(OcrReady),
 ) {
@@ -160,7 +168,7 @@ fn worker_loop(
             WorkerMessage::Job(job) => {
                 let started = Instant::now();
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    process_job(&mut session, &model_dir, force_gpu, &job)
+                    process_job(&mut session, &model_dir, use_gpu, &job)
                 }));
                 let (outcome, details, timings) = match result {
                     Ok(Ok((outcome, details, model_load, ocr))) => (
@@ -204,6 +212,12 @@ fn worker_loop(
             WorkerMessage::Switch(path) => {
                 model_dir = path;
                 session = None;
+            }
+            WorkerMessage::SetUseGpu(next) => {
+                if use_gpu != next {
+                    use_gpu = next;
+                    session = None;
+                }
             }
             WorkerMessage::Unload(done) => {
                 session = None;
