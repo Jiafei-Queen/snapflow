@@ -38,6 +38,7 @@
 | 剪贴板属主生命周期 | 已验证：常驻实例写剪贴板后空闲仍可读，再次写入替换数据源；无驻留实例时独立属主进程在父进程退出后可读、被其他应用复制后新内容可读；旧的一次性属主进程会驻留到 600s 超时（见已知限制） |
 | 托盘 / 自启动 / 通知 | 托盘 SNI 属性与 DBusMenu 菜单项（打开控制台、OCR 到剪贴板、OCR 到翻译窗口、暂停/恢复热键、退出）通过 `40-tray.sh` 逐项验证；暂停期间热键不触发、恢复后重新生效，退出释放 SNI 总线名与 KWin 临时目录。控制台设置页开启“登录时启动”生成 `~/.config/autostart/snapflow.desktop`（`Exec=<bin> run`，`desktop-file-validate` 通过）。成功、未识别到文字、采集失败三类通知载荷（summary/body/urgency/desktop-entry）通过 `50-notifications.sh` 验证；面板图标的实际鼠标点击弹出菜单仍未人工确认 |
 | 自身窗口关闭动画残影 | 已验证：`60-kwin-compat.sh --iterations 5` 在控制台遮挡 fixture 的场景下截图并框选原文，5/5 次 OCR 均读取到被遮挡的 fixture 文本，未出现控制台关闭动画残影（KWin 6.7.4） |
+| 锁屏/解锁 | 已验证：`30-lock-resume.sh` 通过（11 pass，2 skip：OCR pending 与不执行挂起）。空闲锁屏时 `capture-frame` 返回非零退出码且不生成文件，错误为“屏幕已锁定，解锁后才能采集”；覆盖层显示中锁屏会取消覆盖层且不提交 OCR，解锁后无残留覆盖层，常驻实例存活并恢复触发 |
 | 触发→覆盖可见延迟 | 常驻模式、无自身窗口、debug 构建：capture ready p50 467.8ms / p95 472.9ms（n=10）；Presented p50 530.1ms / p95 534.8ms（n=10） |
 | 确认→剪贴板延迟 | 常驻模式、OCR 模型已缓存、debug 构建：p50 490.7ms / p95 497.2ms（n=5，推理约 412–420ms，剪贴板写入约 4ms）；冷启动首次 OCR 含模型加载约 1.4s，总计约 1.9s |
 
@@ -53,6 +54,7 @@ src/platform/linux/
     bridge.rs             # 独占会话总线连接的串行脚本桥线程
     script.rs             # JS 模板、转义、回调 JSON 解析
     screenshot.rs         # ScreenShot2 D-Bus 调用与元数据解析
+    screensaver.rs        # 通过 ScreenSaver.GetActive 检查会话锁屏状态
     capture.rs            # KDE CaptureBackend：输出/光标/ScreenShot2/像素转换
     desktop.rs            # desktop 文件身份与受限接口声明检查
     window.rs             # 仅操作自身窗口的 KWin 脚本模板
@@ -100,6 +102,7 @@ src/platform/linux/
 - 10 位、浮点、HDR、未知格式返回 `CaptureError::UnsupportedPixelFormat` 并带检测到的格式编号；不静默降级。
 - `CaptureCapabilities`：`cursor_target = true`，`excludes_own_windows = false`（自身窗口隐藏由 App 负责）。
 - 错误分类：D-Bus 服务/对象不存在 → `Unavailable`；受限接口拒绝或身份不匹配（含 `NoAuthorized`/`NotAuthorized`/`Unauthorized` 与 detail 中的 not authorized/denied）→ `Denied`，保留原始 D-Bus 错误名/detail 并附带桌面文件提示；方法调用超时（`NoReply`/`TimedOut`/`Timeout` 或 IO `TimedOut`）→ `CaptureTimeout`（`ScreenShot2` 调用标记 `KWin ScreenShot2` 阶段）；数据不一致 → `InvalidFrame`。
+- 锁屏检查：KWin 6.7.4 锁屏时 `ScreenShot2.CaptureScreen` 仍成功返回全黑帧而非错误；采集前通过会话总线 `org.freedesktop.ScreenSaver.GetActive` 检查（500ms 超时），锁定时返回 `CaptureError::SessionLocked`（“屏幕已锁定，解锁后才能采集”），查询不可用时记录一次诊断并继续，避免影响正常采集。
 
 ## 桌面身份与就绪检查
 
@@ -147,7 +150,7 @@ src/platform/linux/
 - 当前不支持 HDR/10 位/浮点输出；检测到这类 `QImage::Format` 时明确拒绝。
 - 没有全局 `primary` 显示器语义；`DisplayInfo.primary` 在 KDE 后端恒为 `false`。
 - 托盘菜单已通过 DBusMenu 协议逐项触发验证；Plasma 面板上的实际鼠标点击弹出菜单仍未人工确认。
-- 锁屏/恢复边界尚未在本轮单机测试中执行（验证脚本 `30-lock-resume.sh` 需要人工解锁，且会先验证 logind 锁屏状态来源）；锁屏期间的实际 D-Bus 错误文本仍需在操作员确认后取证。
+- 挂起/恢复（`30-lock-resume.sh --include-suspend`）未在真实挂起场景执行；锁屏/解锁已在本机验证。
 - 多显示器/热插拔验证脚本 `20-hotplug.sh` 需要至少两个输出和人工插拔，本机单输出未执行。
 - GNOME/Hyprland 的 GlobalShortcuts 重启时是否复用持久化绑定且不弹窗尚未真机验证；当前策略仅在无持久化绑定时自动 `BindShortcuts`，并保留 KDE 的启动重绑行为。
 
@@ -160,7 +163,8 @@ src/platform/linux/
 - `50-notifications.sh`：成功、未识别到文字、采集失败通知载荷与剪贴板保护（本机通过）。
 - `60-kwin-compat.sh`：控制台遮挡 fixture 后截图 OCR，检测关闭动画残影与 `prepare_hide` 诊断（本机 5 次迭代通过）。
 - `90-regression.sh`：真实热键触发、OCR 到剪贴板、翻译窗口、延迟日志收集（本机通过）。
-- `20-hotplug.sh`、`30-lock-resume.sh` 为交互式脚本，分别需要多输出/人工插拔和真实密码解锁，本机单输出未执行。
+- `30-lock-resume.sh`：交互式锁屏/解锁验证；支持从 SSH/远程 shell 通过 logind 定位图形 Wayland 会话。本机真实会话通过（11 pass，2 skip：OCR pending、未执行挂起）。
+- `20-hotplug.sh` 为交互式多输出脚本，需要至少两个输出和人工插拔，本机单输出按环境返回 SKIP。
 
 ## 真机冒烟步骤（复验用）
 

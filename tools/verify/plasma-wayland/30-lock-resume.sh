@@ -21,20 +21,25 @@ require_command loginctl
 require_command systemctl
 
 resolve_session_id() {
-  if [[ -n "${XDG_SESSION_ID:-}" ]] && loginctl show-session "$XDG_SESSION_ID" -p Id >/dev/null 2>&1; then
+  local candidate
+  if [[ -n "${XDG_SESSION_ID:-}" ]] \
+    && [[ "$(loginctl show-session "$XDG_SESSION_ID" -p Type --value 2>/dev/null)" == "wayland" ]] \
+    && [[ "$(loginctl show-session "$XDG_SESSION_ID" -p Seat --value 2>/dev/null)" != "" ]]; then
     printf '%s\n' "$XDG_SESSION_ID"
     return 0
   fi
-  python3 - <<'PY'
-import dbus, os
-bus = dbus.SystemBus()
-manager = dbus.Interface(
-    bus.get_object("org.freedesktop.login1", "/org/freedesktop/login1"),
-    "org.freedesktop.login1.Manager",
-)
-path = str(manager.GetSessionByPID(os.getpid()))
-print(path.rsplit("/", 1)[-1])
-PY
+  # 从 SSH/远程 shell 运行时 XDG_SESSION_ID 指向远程 tty 会话；
+  # 需要找到同一用户的图形 Wayland 会话，才能通过 logind 触发锁屏。
+  while read -r candidate _seat; do
+    [[ -n "$candidate" ]] || continue
+    if [[ "$(loginctl show-session "$candidate" -p Type --value 2>/dev/null)" == "wayland" ]] \
+      && [[ "$(loginctl show-session "$candidate" -p Active --value 2>/dev/null)" == "yes" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done < <(loginctl list-sessions --no-legend 2>/dev/null \
+    | awk -v user="$(id -un)" '$3 == user && $4 != "-" { print $1, $4 }')
+  return 1
 }
 
 SESSION_ID="$(resolve_session_id 2>/dev/null || true)"
