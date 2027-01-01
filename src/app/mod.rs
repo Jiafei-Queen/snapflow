@@ -2,11 +2,13 @@
 
 mod capture_service;
 mod events;
+mod model_inspector;
 pub mod permission;
 pub mod status;
 mod window_visibility;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -50,6 +52,7 @@ use crate::ui::{ConsoleWindow, ModelItem, PermissionDialog, TranslateItem, Trans
 
 use capture_service::CaptureService;
 use events::{AppEvent, EventSink, PreparedCapture, WakeHandle};
+use model_inspector::{ModelInspectionRequest, ModelInspectionResult, ModelInspector};
 use window_visibility::HiddenWindowTracker;
 use permission::{
     PENDING_NOTE, PermissionAction, PermissionStage, PermissionView, RECHECK_FAILED_NOTE,
@@ -360,6 +363,7 @@ fn run(
     let loop_result = slint::run_event_loop_until_quit();
     let exit_code = app.borrow().exit_code;
     app.borrow_mut().capture_service.close();
+    app.borrow_mut().model_inspector.close();
     loop_result.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
     Ok(exit_code)
 }
@@ -842,6 +846,10 @@ struct App {
     events: mpsc::Receiver<AppEvent>,
     sink: Arc<EventSink>,
     capture_service: CaptureService,
+    model_inspector: ModelInspector,
+    model_inspect_generation: u64,
+    ocr_model_statuses: HashMap<PathBuf, ModelStatus>,
+    translate_model_statuses: HashMap<translate_catalog::TranslatePair, ModelStatus>,
     ocr_worker: OcrWorker,
     translate_worker: TranslateWorker,
     process_started: Instant,
@@ -938,6 +946,7 @@ impl App {
         let hotkey_external_guide = hotkey_service
             .as_ref()
             .and_then(|service| service.external_guide());
+        let model_inspector = ModelInspector::spawn(sink.clone());
         let mut app = Self {
             overlay_host,
             window_host,
@@ -952,6 +961,10 @@ impl App {
             events,
             sink,
             capture_service,
+            model_inspector,
+            model_inspect_generation: 0,
+            ocr_model_statuses: HashMap::new(),
+            translate_model_statuses: HashMap::new(),
             ocr_worker,
             translate_worker,
             process_started,
@@ -1012,7 +1025,9 @@ impl App {
             toast_token: 0,
             tray: None,
         };
-        app.refresh_models();
+        if app.mode.is_resident() {
+            app.refresh_models();
+        }
         app
     }
 
@@ -1122,6 +1137,9 @@ impl App {
             }
             AppEvent::TranslateModelDownloadFinished { pair, outcome } => {
                 self.handle_translate_model_download_finished(pair, outcome);
+            }
+            AppEvent::ModelsInspected(result) => {
+                self.handle_models_inspected(result);
             }
         }
     }
@@ -2263,7 +2281,6 @@ impl App {
     }
 
     fn initialize_desktop(&mut self, launch: DesktopLaunch) {
-        self.refresh_checks();
         let show = match launch {
             DesktopLaunch::Console => true,
             DesktopLaunch::Gui => self.config.general.open_console_on_launch,
@@ -2272,6 +2289,7 @@ impl App {
         if show {
             self.show_console();
         } else {
+            self.refresh_checks();
             self.sync_console();
         }
         self.update_tray();
@@ -2629,13 +2647,26 @@ impl App {
 
     fn refresh_models(&mut self) {
         self.pending_model_delete = None;
-        match model_store::inventory(&self.config, &self.config_path) {
+        let ocr_slots = match model_store::inventory(&self.config, &self.config_path) {
             Ok(inventory) => {
                 self.models_root = inventory.root.clone();
                 self.model_overridden = inventory.overridden;
                 self.model_path = inventory.active_path.clone();
-                self.model_status = ModelStatus::inspect(&self.model_path);
-                self.model_items = build_model_items(&inventory, None);
+                self.model_status = self
+                    .ocr_model_statuses
+                    .get(&self.model_path)
+                    .cloned()
+                    .unwrap_or_else(|| quick_dir_status(&self.model_path));
+                self.model_items = build_model_items(
+                    &inventory,
+                    &self.ocr_model_statuses,
+                    self.pending_model_delete.as_deref(),
+                );
+                inventory
+                    .slots
+                    .into_iter()
+                    .map(|slot| slot.path)
+                    .collect::<Vec<_>>()
             }
             Err(error) => {
                 let message = error.to_string();
@@ -2645,12 +2676,22 @@ impl App {
                     self.models_root = root;
                 }
                 self.model_items.clear();
+                Vec::new()
             }
-        }
-        self.refresh_translate_models();
+        };
+        self.refresh_translate_models_local();
+        self.schedule_model_inspection(ocr_slots);
     }
 
     fn refresh_translate_models(&mut self) {
+        self.refresh_translate_models_local();
+        let ocr_slots = model_store::inventory(&self.config, &self.config_path)
+            .map(|inventory| inventory.slots.into_iter().map(|slot| slot.path).collect())
+            .unwrap_or_default();
+        self.schedule_model_inspection(ocr_slots);
+    }
+
+    fn refresh_translate_models_local(&mut self) {
         self.pending_translate_model_delete = None;
         self.translate_models_overridden = translate_store::is_overridden();
         match translate_store::models_root(&self.config_path) {
@@ -2668,9 +2709,36 @@ impl App {
         }
     }
 
+    fn schedule_model_inspection(&mut self, ocr_slots: Vec<PathBuf>) {
+        self.model_inspect_generation = self.model_inspect_generation.wrapping_add(1).max(1);
+        self.model_inspector.submit(ModelInspectionRequest {
+            generation: self.model_inspect_generation,
+            active_ocr_path: self.model_path.clone(),
+            ocr_slots,
+            translate_root: self.translate_models_root.clone(),
+        });
+    }
+
+    fn handle_models_inspected(&mut self, result: ModelInspectionResult) {
+        if result.generation != self.model_inspect_generation {
+            return;
+        }
+        if result.active_ocr_path == self.model_path {
+            self.model_status = result.active_ocr_status;
+        }
+        self.ocr_model_statuses = result.ocr_statuses;
+        if result.translate_root == self.translate_models_root {
+            self.translate_model_statuses = result.translate_statuses;
+        }
+        self.refresh_model_items();
+        self.refresh_translate_model_items();
+        self.sync_console();
+    }
+
     fn refresh_translate_model_items(&mut self) {
         let (items, ready, summary) = build_translate_model_items(
             &self.translate_models_root,
+            &self.translate_model_statuses,
             self.pending_translate_model_delete.as_deref(),
         );
         self.translate_model_items = items;
@@ -2683,8 +2751,11 @@ impl App {
             Ok(inventory) => {
                 self.models_root = inventory.root.clone();
                 self.model_overridden = inventory.overridden;
-                self.model_items =
-                    build_model_items(&inventory, self.pending_model_delete.as_deref());
+                self.model_items = build_model_items(
+                    &inventory,
+                    &self.ocr_model_statuses,
+                    self.pending_model_delete.as_deref(),
+                );
             }
             Err(error) => {
                 let message = error.to_string();
@@ -2848,13 +2919,13 @@ impl App {
             self.set_toast(format!("模型尚未下载：{}", spec.name));
             return;
         }
-        let status = ModelStatus::inspect(&path);
+        let Some(status) = self.ocr_model_statuses.get(&path) else {
+            self.refresh_models();
+            self.set_toast(format!("正在校验 {}，请稍后再切换", spec.name));
+            return;
+        };
         if !status.is_ready() {
-            self.set_toast(format!(
-                "无法切换为 {}：{}",
-                spec.name,
-                status.summary()
-            ));
+            self.set_toast(format!("无法切换为 {}：{}", spec.name, status.summary()));
             return;
         }
         self.pending_model_delete = None;
@@ -3777,13 +3848,29 @@ impl App {
     }
 }
 
-fn build_model_items(inventory: &Inventory, pending_delete: Option<&str>) -> Vec<ModelItem> {
+fn quick_dir_status(path: &std::path::Path) -> ModelStatus {
+    if path.join("manifest.json").is_file() {
+        ModelStatus::Missing("校验中…".into())
+    } else {
+        ModelStatus::Missing("manifest.json not found".into())
+    }
+}
+
+fn build_model_items(
+    inventory: &Inventory,
+    statuses: &HashMap<PathBuf, ModelStatus>,
+    pending_delete: Option<&str>,
+) -> Vec<ModelItem> {
     inventory
         .slots
         .iter()
         .map(|slot| {
             let (installed, status) = if slot.installed {
-                (true, ModelStatus::inspect(&slot.path).summary())
+                let summary = statuses
+                    .get(&slot.path)
+                    .map(ModelStatus::summary)
+                    .unwrap_or_else(|| "校验中…".to_string());
+                (true, summary)
             } else {
                 (false, "未安装".to_string())
             };
@@ -3862,6 +3949,7 @@ fn build_translate_items(
 
 fn build_translate_model_items(
     root: &std::path::Path,
+    statuses: &HashMap<translate_catalog::TranslatePair, ModelStatus>,
     pending_delete: Option<&str>,
 ) -> (Vec<ModelItem>, bool, String) {
     let mut all_ready = true;
@@ -3871,24 +3959,21 @@ fn build_translate_model_items(
         .map(|pair| {
             let path = translate_catalog::model_dir(root, *pair);
             let installed = path.is_dir();
-            let installed_status = if installed {
-                ModelStatus::inspect_translate(&path)
+            let (ready, short, status) = if !installed {
+                (false, "未安装", "未安装".to_string())
+            } else if let Some(verified) = statuses.get(pair) {
+                let short = match verified {
+                    ModelStatus::Ready { .. } => "已就绪",
+                    ModelStatus::Missing(_) => "未安装",
+                    ModelStatus::Incomplete(_) => "文件不完整",
+                    ModelStatus::Corrupt(_) => "校验失败",
+                };
+                (verified.is_ready(), short, verified.summary())
             } else {
-                ModelStatus::Missing("manifest.json not found".into())
+                (false, "校验中…", "校验中…".to_string())
             };
-            all_ready &= installed_status.is_ready();
-            let short = match &installed_status {
-                ModelStatus::Ready { .. } => "已就绪",
-                ModelStatus::Missing(_) => "未安装",
-                ModelStatus::Incomplete(_) => "文件不完整",
-                ModelStatus::Corrupt(_) => "校验失败",
-            };
+            all_ready &= ready;
             status_parts.push(format!("{} {short}", pair.code()));
-            let status = if installed {
-                installed_status.summary()
-            } else {
-                "未安装".to_string()
-            };
             let title = match (pair.source, pair.target) {
                 (Language::En, Language::Zh) => "Opus-MT 英译中（en-zh）",
                 _ => "Opus-MT 中译英（zh-en）",

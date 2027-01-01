@@ -17,6 +17,8 @@ use crate::platform::contract::{
 use crate::platform::instance::InstanceCommand;
 use crate::translate::TranslateReady;
 
+use super::model_inspector::ModelInspectionResult;
+
 pub struct PreparedCapture {
     pub display: DisplayInfo,
     pub frame: Arc<Frame>,
@@ -65,6 +67,7 @@ pub enum AppEvent {
         pair: String,
         outcome: Result<std::path::PathBuf, String>,
     },
+    ModelsInspected(ModelInspectionResult),
 }
 
 thread_local! {
