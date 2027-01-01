@@ -13,10 +13,10 @@
 | 平台 | 桌面包 | 完整单二进制 | 精简 CLI |
 |------|--------|--------------|----------|
 | Windows | `SnapFlow-*-windows-<arch>-setup.exe` | `SnapFlow-*-windows-<arch>-portable.exe` | `snapflow-cli-*-windows-<arch>.zip` |
-| macOS | `SnapFlow-*-macos-<arch>.zip`（`.app`） | — | `snapflow-cli-*-macos-<arch>.tar.gz` |
+| macOS（Apple Silicon） | `SnapFlow-*-macos-aarch64.zip`（`.app`） | — | `snapflow-cli-*-macos-aarch64.tar.gz` |
 | Linux | `snapflow_*_<arch>.deb` | `snapflow-*-linux-<arch>-portable.tar.gz` | `snapflow-cli-*-linux-<arch>.tar.gz` |
 
-`<arch>`：x64 对应 `x86_64` / `amd64`，arm64 对应 `aarch64` / `arm64`。下载后可用 `SHA256SUMS` 校验。
+`<arch>`：x64 对应 `x86_64` / `amd64`，arm64 对应 `aarch64` / `arm64`（macOS 仅提供 Apple Silicon 构建）。下载后可用 `SHA256SUMS` 校验。
 
 ### 注意
 

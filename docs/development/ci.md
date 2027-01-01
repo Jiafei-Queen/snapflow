@@ -17,12 +17,12 @@
 
 触发：推送 `v*` 标签。标签版本（去掉 `v`）必须与 `Cargo.toml` 的 `version` 一致，否则构建失败。
 
-在原生 runner 上构建 6 个目标，不做交叉编译：
+在原生 runner 上构建 5 个目标，不做交叉编译（上游 ONNX Runtime 自 1.24 起已停止发布 macOS x64 预构建二进制，因此 macOS 仅构建 arm64）：
 
 | 目标 | Runner |
 |------|--------|
 | Windows x64 / arm64 | `windows-latest` / `windows-11-arm` |
-| macOS x64 / arm64 | `macos-15-intel` / `macos-latest` |
+| macOS arm64 | `macos-latest` |
 | Linux x64 / arm64 | `ubuntu-latest` / `ubuntu-24.04-arm` |
 
 各平台产物：
