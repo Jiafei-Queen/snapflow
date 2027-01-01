@@ -24,7 +24,7 @@
 | `capture-frame --list` 输出名称/逻辑几何/已知物理尺寸/缩放 | 已验证：1.0/1.25/1.5 缩放下列出 `HDMI-A-1`、`DisplayId`、光标逻辑坐标、逻辑几何、缩放；物理尺寸在采集前显示“待采集确定”，采集后回填 2560×1440 |
 | `capture-frame` 原始帧与 PNG | 已验证：PNG 2560×1440 RGBA，alpha 恒 255，stride 10240；颜色/文字方向正确；未包含系统光标；无效显示名/ID 返回明确错误 |
 | 开发二进制与 `snapflow.desktop` 桌面身份 | 已验证：安装脚本与 `desktop-file-validate` 通过，`--request-permission` 判定 Ready；缺失桌面文件或 `Exec` 不匹配时 readiness 返回 `NeedsSetup(DesktopIntegration)` |
-| 终端直接调用 `ScreenShot2` 的拒绝路径 | 在 KWin 6.7.4 上临时移走 `.desktop` 或改写 `Exec` 后直接采集仍成功（未观察到 KWin 拒绝）；不能据此假设 AppImage 一定可用，readiness 仍按桌面身份检查 |
+| 终端直接调用 `ScreenShot2` 的拒绝路径 | 安装 `.deb` 后桌面文件使用 `Exec=snapflow` 时 KWin 6.7.4 返回 `NoAuthorized`（KWin 对 `Exec` 首参数做绝对路径 canonical 比较，不解析 `PATH`）；改为 `Exec=/usr/bin/snapflow` 后满足身份检查。禁用该限制仍需按 AppImage/桌面身份策略验证 |
 | AppImage 受限接口授权 | 未验证：未构建/运行 AppImage |
 | 多显示器与热插拔 | 未验证：测试机只有一个 HDMI-A-1 输出 |
 | 125%/150% 分数缩放 | 已验证：125% 时逻辑 2048×1152、scale 1.25、物理 2560×1440；150% 时逻辑 1707×960、scale 1.499707、物理 2560×1440；两种缩放下框选 OCR 三行测试文本均正确写入剪贴板 |
@@ -107,7 +107,7 @@ src/platform/linux/
 ## 桌面身份与就绪检查
 
 - 受限接口需要已安装的 `snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`。
-- `desktop::check_desktop_identity()` 按 XDG 数据目录顺序查找桌面文件，检查受限接口声明以及 `Exec` 首个参数是否匹配当前可执行文件（支持引号与反斜杠转义；裸命令名按 `PATH` 解析；仅解析 `[Desktop Entry]` 段，忽略 `[Desktop Action ...]` 中的 `Exec`）。
+- `desktop::check_desktop_identity()` 按 XDG 数据目录顺序查找桌面文件，检查受限接口声明以及 `Exec` 首个参数是否为绝对路径并匹配当前可执行文件（支持引号与反斜杠转义；KWin 不解析 `PATH` 中的裸命令；仅解析 `[Desktop Entry]` 段，忽略 `[Desktop Action ...]` 中的 `Exec`）。
 - KDE Wayland 下身份不满足时 `Readiness` 返回 `NeedsSetup(DesktopIntegration)`，控制台/提示引导运行 `tools/package/linux-install-user.sh --bin <snapflow 路径>`。
 - AppImage 的真实进程路径通常位于 `/tmp/.mount_*`，与桌面文件 `Exec` 不一致时同样显示需要桌面集成；若真实环境仍被 KWin 拒绝，错误分类为 `Denied` 并提示安装 `.deb` 或用户级桌面集成，不假定“安装桌面文件即可用”。
 

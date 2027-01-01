@@ -71,18 +71,6 @@ pub fn check_desktop_identity() -> DesktopIdentityStatus {
 
 /// 解析桌面文件键值与 `Exec` 首个参数，并与当前可执行文件路径比较。
 pub fn evaluate_desktop_entry(contents: &str, current_exe: &Path) -> DesktopIdentityStatus {
-    evaluate_desktop_entry_with_path(
-        contents,
-        current_exe,
-        std::env::var_os("PATH").as_deref(),
-    )
-}
-
-fn evaluate_desktop_entry_with_path(
-    contents: &str,
-    current_exe: &Path,
-    path_env: Option<&std::ffi::OsStr>,
-) -> DesktopIdentityStatus {
     let mut exec: Option<String> = None;
     let mut restricted: Option<String> = None;
     let mut in_desktop_entry = false;
@@ -125,7 +113,7 @@ fn evaluate_desktop_entry_with_path(
     let Some(configured) = configured else {
         return DesktopIdentityStatus::ExecMismatch { configured: None };
     };
-    if executable_paths_match(&configured, current_exe, path_env) {
+    if executable_paths_match(&configured, current_exe) {
         DesktopIdentityStatus::Ready
     } else {
         DesktopIdentityStatus::ExecMismatch {
@@ -164,38 +152,13 @@ pub fn first_exec_argument(exec: &str) -> Option<String> {
     }
 }
 
-fn executable_paths_match(
-    configured: &str,
-    current_exe: &Path,
-    path_env: Option<&std::ffi::OsStr>,
-) -> bool {
-    if configured.contains('/') {
-        return paths_match(Path::new(configured), current_exe);
-    }
-    let Some(path_env) = path_env else {
+fn executable_paths_match(configured: &str, current_exe: &Path) -> bool {
+    let configured = Path::new(configured);
+    // KWin 直接对 Exec 首参数做 QFileInfo::canonicalFilePath() 比较，不解析 PATH。
+    if !configured.is_absolute() {
         return false;
-    };
-    for directory in std::env::split_paths(path_env) {
-        let candidate = if directory.as_os_str().is_empty() {
-            PathBuf::from(configured)
-        } else {
-            directory.join(configured)
-        };
-        if !is_executable_file(&candidate) {
-            continue;
-        }
-        return paths_match(&candidate, current_exe);
     }
-    false
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    match fs::metadata(path) {
-        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
-        Err(_) => false,
-    }
+    paths_match(configured, current_exe)
 }
 
 fn paths_match(configured: &Path, current_exe: &Path) -> bool {
@@ -295,38 +258,11 @@ mod tests {
     }
 
     #[test]
-    fn resolves_bare_exec_name_through_path() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = std::env::temp_dir().join(format!(
-            "snapflow-desktop-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+    fn rejects_relative_exec_name_that_kwin_cannot_authorize() {
+        let text = entry("snapflow --arg", Some("org.kde.KWin.ScreenShot2"));
+        assert!(matches!(
+            evaluate_desktop_entry(&text, Path::new("/usr/bin/snapflow")),
+            DesktopIdentityStatus::ExecMismatch { .. }
         ));
-        fs::create_dir_all(&dir).unwrap();
-        let binary = dir.join("snapflow-test");
-        fs::write(&binary, b"#!/bin/sh\n").unwrap();
-        let mut permissions = fs::metadata(&binary).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&binary, permissions).unwrap();
-
-        let text = entry("snapflow-test --arg", Some("org.kde.KWin.ScreenShot2"));
-        let status = evaluate_desktop_entry_with_path(
-            &text,
-            &binary,
-            Some(dir.as_os_str()),
-        );
-        assert_eq!(status, DesktopIdentityStatus::Ready);
-        let mismatch = evaluate_desktop_entry_with_path(
-            &text,
-            Path::new("/usr/bin/other"),
-            Some(dir.as_os_str()),
-        );
-        assert!(matches!(mismatch, DesktopIdentityStatus::ExecMismatch { .. }));
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }
