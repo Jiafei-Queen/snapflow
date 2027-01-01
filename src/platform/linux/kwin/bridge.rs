@@ -193,10 +193,25 @@ enum BridgeCommand {
         pipe_fd: OwnedFd,
         reply: mpsc::Sender<Result<ScreenShot2Metadata, KWinError>>,
     },
+    Shutdown,
 }
 
 struct KWinBridgeInner {
     commands: Mutex<mpsc::Sender<BridgeCommand>>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+}
+
+impl Drop for KWinBridgeInner {
+    fn drop(&mut self) {
+        if let Ok(commands) = self.commands.lock() {
+            let _ = commands.send(BridgeCommand::Shutdown);
+        }
+        if let Ok(mut worker) = self.worker.lock() {
+            if let Some(handle) = worker.take() {
+                let _ = handle.join();
+            }
+        }
+    }
 }
 
 /// 可克隆的 KWin 桥句柄。所有 clone 共享同一个桥线程与回调对象。
@@ -225,7 +240,7 @@ impl KWinBridge {
         let started = Instant::now();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (command_tx, command_rx) = mpsc::channel();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("snapflow-kwin-bridge".into())
             .spawn(move || {
                 let bus = match SessionBus::connect() {
@@ -267,6 +282,7 @@ impl KWinBridge {
         Ok(Self {
             inner: Arc::new(KWinBridgeInner {
                 commands: Mutex::new(command_tx),
+                worker: Mutex::new(Some(worker)),
             }),
         })
     }
@@ -413,6 +429,7 @@ impl<B: KWinBus> BridgeWorker<B> {
                     };
                     let _ = reply.send(outcome);
                 }
+                BridgeCommand::Shutdown => break,
             }
         }
     }
