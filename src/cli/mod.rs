@@ -6,6 +6,7 @@ mod launch;
 mod models;
 mod ocr;
 mod style;
+mod translate;
 
 use std::fmt::Display;
 use std::io::Write as _;
@@ -86,6 +87,7 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
                     launch::parse_capture_options(rest_iter)?,
                 ),
                 "ocr" => ocr::cmd_ocr(ocr::parse_options(rest_iter)?),
+                "translate" => translate::cmd_translate(translate::parse_options(rest_iter)?),
                 "models" => models::cmd_models(rest_iter),
                 #[cfg(all(feature = "desktop", target_os = "linux"))]
                 "clipboard-owner" => launch::cmd_clipboard_owner(rest_iter),
@@ -118,7 +120,9 @@ fn is_help_flag(arg: &str) -> bool {
 }
 
 fn has_help_flag(args: &[String]) -> bool {
-    args.iter().any(|arg| is_help_flag(arg))
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| is_help_flag(arg))
 }
 
 fn resolve_help_topic(path: &[String]) -> Result<HelpTopic, Box<dyn std::error::Error>> {
@@ -129,6 +133,7 @@ fn resolve_help_topic(path: &[String]) -> Result<HelpTopic, Box<dyn std::error::
             #[cfg(feature = "desktop")]
             "desktop" => Ok(HelpTopic::Desktop),
             "ocr" => Ok(HelpTopic::Ocr),
+            "translate" => Ok(HelpTopic::Translate),
             "models" => Ok(HelpTopic::Models),
             other => Err(format!("Unknown command: {other}; run --help for usage").into()),
         },
@@ -199,6 +204,12 @@ fn resolve_dispatch(
                 return Ok(Dispatch::Help(HelpTopic::Ocr));
             }
             Ok(Dispatch::Command("ocr", rest))
+        }
+        "translate" => {
+            if has_help_flag(rest) {
+                return Ok(Dispatch::Help(HelpTopic::Translate));
+            }
+            Ok(Dispatch::Command("translate", rest))
         }
         "models" => resolve_models_dispatch(rest),
         #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -360,6 +371,23 @@ mod tests {
         let bad_version = to_args(&["-v", "extra"]);
         assert!(resolve_dispatch(&bad_version, false).is_err());
 
+        for (raw, expected) in [
+            (&["ocr"][..], "ocr"),
+            (&["translate"][..], "translate"),
+        ] {
+            let args = to_args(raw);
+            assert_eq!(
+                resolve_dispatch(&args, false).unwrap(),
+                Dispatch::Command(expected, &[])
+            );
+        }
+
+        let after_double_dash = to_args(&["translate", "--", "-h"]);
+        assert_eq!(
+            resolve_dispatch(&after_double_dash, false).unwrap(),
+            Dispatch::Command("translate", &after_double_dash[1..])
+        );
+
         #[cfg(feature = "desktop")]
         for (raw, expected) in [
             (&["desktop", "start"][..], "desktop start"),
@@ -396,6 +424,9 @@ mod tests {
             (&["help"], HelpTopic::Root),
             (&["ocr", "-h"], HelpTopic::Ocr),
             (&["help", "ocr"], HelpTopic::Ocr),
+            (&["translate", "-h"], HelpTopic::Translate),
+            (&["translate", "--help"], HelpTopic::Translate),
+            (&["help", "translate"], HelpTopic::Translate),
             (&["models", "--help"], HelpTopic::Models),
             (&["models", "help"], HelpTopic::Models),
             (&["help", "models"], HelpTopic::Models),

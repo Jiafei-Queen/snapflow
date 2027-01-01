@@ -55,7 +55,7 @@ impl Language {
     }
 }
 
-fn is_cjk(ch: char) -> bool {
+pub fn is_cjk(ch: char) -> bool {
     matches!(
         ch as u32,
         0x3040..=0x30FF
@@ -109,6 +109,7 @@ pub struct LocalTranslator {
     models_root: std::path::PathBuf,
     loaded: Option<LoadedPair>,
     threads: usize,
+    verify: bool,
 }
 
 impl LocalTranslator {
@@ -122,7 +123,13 @@ impl LocalTranslator {
             models_root: models_root.into(),
             loaded: None,
             threads: threads.max(1),
+            verify: true,
         }
+    }
+
+    pub fn with_verify(mut self, verify: bool) -> Self {
+        self.verify = verify;
+        self
     }
 
     pub fn loaded_pair(&self) -> Option<TranslatePair> {
@@ -213,7 +220,11 @@ impl LocalTranslator {
             ));
         }
         let model = ModelDir::open(&dir)?;
-        model.verify()?;
+        if self.verify {
+            model.verify()?;
+        } else {
+            model.check_present()?;
+        }
         let tokenizer = load_tokenizer(&model.path("tokenizer.json")?)?;
         let config_text = std::fs::read_to_string(model.path("config.json")?)?;
         let config: ModelConfig = serde_json::from_str(&config_text)

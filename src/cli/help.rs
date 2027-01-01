@@ -23,6 +23,7 @@ pub(super) enum HelpTopic {
     #[cfg(feature = "desktop")]
     DesktopCapture,
     Ocr,
+    Translate,
     Models,
     ModelsList,
     ModelsInstall,
@@ -72,6 +73,20 @@ impl OptionSpec {
     ) -> Self {
         Self {
             short: None,
+            long,
+            value: Some(value),
+            description,
+        }
+    }
+
+    const fn short_value_opt(
+        short: &'static str,
+        long: &'static str,
+        value: &'static str,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            short: Some(short),
             long,
             value: Some(value),
             description,
@@ -181,6 +196,55 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
                 OPT_HELP,
             ],
         ),
+        HelpTopic::Translate => render_simple(
+            &mut out,
+            style,
+            "Translate text or images from files or stdin",
+            "snapflow translate",
+            "[OPTIONS] [INPUT]...",
+            &[(
+                "[INPUT]...",
+                "Input file paths, or `-` for stdin (defaults to stdin)",
+            )],
+            &[
+                OptionSpec::flag("--text", "Treat input as UTF-8 text (default)"),
+                OptionSpec::flag("--image", "Run OCR on input images before translating"),
+                OptionSpec::value_opt(
+                    "--from",
+                    "<LANG>",
+                    "Source language: auto (default), zh, or en",
+                ),
+                OptionSpec::value_opt(
+                    "--to",
+                    "<LANG>",
+                    "Target language: zh or en (defaults to config or opposite of --from)",
+                ),
+                OptionSpec::short_value_opt(
+                    "-o",
+                    "--output",
+                    "<FILE>",
+                    "Write output to a file instead of stdout (`-` for stdout)",
+                ),
+                OptionSpec::flag("--json", "Output results as JSON"),
+                OptionSpec::value_opt(
+                    "--model",
+                    "<DIR>",
+                    "Path to translation models root directory",
+                ),
+                OptionSpec::value_opt(
+                    "--ocr-model",
+                    "<DIR>",
+                    "Path to a specific OCR model directory (with --image)",
+                ),
+                OptionSpec::flag("--no-verify", "Skip model file hash verification"),
+                OptionSpec::value_opt("--threads", "<N>", "Number of inference threads"),
+                OptionSpec::flag(
+                    "--force-gpu",
+                    "Use GPU execution provider for OCR when available (with --image)",
+                ),
+                OPT_HELP,
+            ],
+        ),
         HelpTopic::Models => render_models(&mut out, style),
         HelpTopic::ModelsList => render_simple(
             &mut out,
@@ -261,6 +325,7 @@ fn render_root(out: &mut String, style: Style) {
             "Manage the desktop app (start, console, background, stop, capture)",
         ),
         ("ocr", "Run OCR on one or more image files"),
+        ("translate", "Translate text or images from files or stdin"),
         ("models", "Manage OCR and translation models"),
     ];
     write_commands(out, style, commands);
@@ -429,6 +494,7 @@ mod tests {
         #[cfg(feature = "desktop")]
         HelpTopic::DesktopCapture,
         HelpTopic::Ocr,
+        HelpTopic::Translate,
         HelpTopic::Models,
         HelpTopic::ModelsList,
         HelpTopic::ModelsInstall,
@@ -507,6 +573,7 @@ mod tests {
             assert!(!plain.contains("capture"));
         }
         assert!(plain.contains("ocr"));
+        assert!(plain.contains("translate"));
         assert!(plain.contains("models"));
         assert!(plain.contains("-v, --version"));
         assert!(plain.contains("-h, --help"));

@@ -11,7 +11,7 @@ pub mod store;
 pub mod worker;
 
 pub use catalog::TranslatePair;
-pub use local::{Language, LocalTranslator, route};
+pub use local::{Language, LocalTranslator, is_cjk, route};
 #[cfg(feature = "desktop")]
 pub use scene::{
     OverlayItem, PreparedTranslation, RgbaImage, TranslateGeometry, place_beside,

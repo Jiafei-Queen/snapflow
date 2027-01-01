@@ -19,9 +19,11 @@ cargo run --release -- ocr screenshot.png --json
 # 4. 框选屏幕文字并复制到剪贴板
 cargo run --release -- desktop capture
 
-# 5. 下载本地翻译模型（英→中 / 中→英）
+# 5. 下载本地翻译模型（英→中 / 中→英）并翻译文本或图片
 cargo run --release -- models install translate:opus-mt-en-zh:1.0.0
 cargo run --release -- models install translate:opus-mt-zh-en:1.0.0
+echo "Hello world" | cargo run --release -- translate
+cargo run --release -- translate --image screenshot.png --to zh
 
 # 6. 后台常驻监听全局热键：OCR 到剪贴板 / OCR 到翻译窗口
 cargo run --release -- desktop background
