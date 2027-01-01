@@ -180,6 +180,66 @@ try {{
     )
 }
 
+/// 生成激活 SnapFlow 普通窗口（控制台/结果/翻译/对话框）的脚本。
+pub fn build_activate_window_script(pid: u32, app_id: &str, title: &str) -> String {
+    let app_id = js_string_literal(&app_id.to_ascii_lowercase());
+    let title = js_string_literal(title);
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowAppId = {app_id};
+var __snapflowTitle = {title};
+var __snapflowWindows = workspace.stackingOrder || [];
+var __snapflowTarget = null;
+for (var i = __snapflowWindows.length - 1; i >= 0; i--) {{
+  var window = __snapflowWindows[i];
+  if (!window || Number(window.pid) !== __snapflowPid) continue;
+  var caption = String(window.caption || "");
+  var captionNormal = String(window.captionNormal || "");
+  if (caption !== __snapflowTitle && captionNormal !== __snapflowTitle) continue;
+  if (String(window.resourceClass || "").toLowerCase() !== __snapflowAppId) continue;
+  __snapflowTarget = window;
+  break;
+}}
+if (!__snapflowTarget) {{
+  return {{ found: false }};
+}}
+try {{
+  if (__snapflowTarget.minimized) {{
+    __snapflowTarget.minimized = false;
+  }}
+  workspace.raiseWindow(__snapflowTarget);
+  workspace.activeWindow = __snapflowTarget;
+  return {{ found: true, ok: true }};
+}} catch (error) {{
+  return {{ found: true, ok: false, error: String(error) }};
+}}
+"#
+    )
+}
+
+/// 通过 KWin 桥激活一个已知角色的 SnapFlow 自己的普通窗口。
+pub fn activate_own_window(pid: u32, title: &str) -> Result<(), KWinError> {
+    use crate::platform::linux::kwin::bridge::KWinBridge;
+    use crate::platform::contract::APP_ID;
+    let bridge = KWinBridge::shared()?;
+    let script = build_activate_window_script(pid, APP_ID, title);
+    let value = bridge.run_script(script, std::time::Duration::from_millis(1000))?;
+    let reply = parse_activation_reply(value)
+        .map_err(|error| KWinError::failed(error.to_string()))?;
+    if !reply.found {
+        return Err(KWinError::failed(format!(
+            "SnapFlow window '{title}' was not found by KWin"
+        )));
+    }
+    if !reply.ok {
+        return Err(KWinError::failed(reply.error.unwrap_or_else(|| {
+            "KWin failed to activate SnapFlow window".into()
+        })));
+    }
+    Ok(())
+}
+
 /// 关闭覆盖层后清理 SnapFlow 自己窗口的临时 KWin 状态（若窗口仍可查到）。
 pub fn build_cleanup_overlay_script(pid: u32, title: &str, app_id: &str) -> String {
     let title = js_string_literal(title);
@@ -298,5 +358,15 @@ mod tests {
         assert!(script.contains("window.keepAbove = false;"));
         assert!(script.contains("window.skipSwitcher = false;"));
         assert!(script.contains("Number(window.pid) !== __snapflowPid"));
+    }
+    #[test]
+    fn activate_window_script_matches_own_role_and_restores_minimized() {
+        let script = build_activate_window_script(99, "snapflow", "SnapFlow Translate");
+        assert!(script.contains("var __snapflowPid = 99;"));
+        assert!(script.contains("var __snapflowTitle = \"SnapFlow Translate\";"));
+        assert!(script.contains("Number(window.pid) !== __snapflowPid"));
+        assert!(script.contains("window.resourceClass"));
+        assert!(script.contains("__snapflowTarget.minimized = false"));
+        assert!(script.contains("workspace.activeWindow = __snapflowTarget"));
     }
 }

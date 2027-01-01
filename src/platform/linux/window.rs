@@ -27,6 +27,38 @@ thread_local! {
 pub fn prepare_app() -> Result<(), WindowError> {
     let session = LinuxSession::detect();
     diag::log_info("window", &format!("prepare_app session={}", session.summary()));
+    if session.is_wayland() && session.desktop == crate::platform::linux::session::DesktopEnvironment::Kde {
+        register_window_activator(Some(Box::new(kde_activate_window)));
+    }
+    Ok(())
+}
+
+/// KDE Wayland 普通窗口激活：通过 KWin 桥按 PID + app_id + 角色标题激活自己的窗口；
+/// 失败时记录并降级为 winit 的普通窗口激活，不阻断结果展示。
+fn kde_activate_window(
+    window: &slint::Window,
+    _activation_token: Option<&str>,
+) -> Result<(), WindowError> {
+    let title = window
+        .with_winit_window(|winit_window| winit_window.title())
+        .unwrap_or_default();
+    if !title.trim().is_empty() {
+        match crate::platform::linux::kwin::window::activate_own_window(std::process::id(), &title) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                diag::log_info(
+                    "window",
+                    &format!("KDE window activation for {title:?} failed ({error}); falling back to winit focus"),
+                );
+            }
+        }
+    } else {
+        diag::log_info(
+            "window",
+            "KDE window activation skipped: winit window title unavailable; falling back to winit focus",
+        );
+    }
+    window.with_winit_window(|winit_window| winit_window.focus_window());
     Ok(())
 }
 
