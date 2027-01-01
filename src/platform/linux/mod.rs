@@ -7,4 +7,5 @@ pub mod hud;
 pub mod kwin;
 pub mod session;
 pub mod tray;
+pub mod wayland;
 pub mod window;
