@@ -32,6 +32,10 @@ desktop = [
 # for single-binary distribution. Disabled for Windows desktop installer builds
 # that ship the DLLs alongside the executable.
 embed-ort = []
+# Enable DirectML execution provider for ONNX Runtime (Windows).
+directml = ["ort/directml"]
+# Enable WebGPU (Vulkan/D3D12/Metal via Dawn) execution provider for ONNX Runtime.
+webgpu = ["ort/webgpu"]
 
 [dependencies]
 arboard = { version = "3.7.0", optional = true }

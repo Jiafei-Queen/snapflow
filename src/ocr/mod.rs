@@ -31,20 +31,21 @@ pub(crate) struct CoremlSessionConfig<'a> {
     pub(crate) cache_dir: Option<&'a Path>,
 }
 
-/// 配置推理会话：默认强制 CPU，显式开启时在 macOS 使用 CoreML `MLProgram` GPU。
+/// 配置推理会话：默认强制 CPU；显式开启 GPU 时在 macOS 使用 CoreML `MLProgram`，
+/// 在 Windows 启用 `directml` feature 时使用 DirectML EP，在非 macOS 启用 `webgpu` feature 时使用 WebGPU EP。
 pub(crate) fn configure_session(
     builder: SessionBuilder,
     force_gpu: bool,
     #[cfg(target_os = "macos")] coreml: Option<CoremlSessionConfig<'_>>,
 ) -> Result<SessionBuilder, OcrError> {
-    let mut builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU)?;
     if !force_gpu {
-        return Ok(builder);
+        return Ok(builder.with_auto_device(AutoDevicePolicy::PreferCPU)?);
     }
     #[cfg(target_os = "macos")]
     {
         use ort::ep::coreml::{ComputeUnits, ModelFormat, SpecializationStrategy};
 
+        let mut builder = builder.with_auto_device(AutoDevicePolicy::PreferCPU)?;
         let mut ep = ort::ep::CoreML::default()
             .with_model_format(ModelFormat::MLProgram)
             .with_compute_units(ComputeUnits::CPUAndGPU)
@@ -61,7 +62,36 @@ pub(crate) fn configure_session(
         }
         Ok(builder.with_execution_providers([ep.build()])?)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(target_os = "windows", feature = "directml"))]
+    {
+        use ort::ep::directml::{DeviceFilter, PerformancePreference};
+
+        let ep = ort::ep::DirectML::default()
+            .with_device_filter(DeviceFilter::Gpu)
+            .with_performance_preference(PerformancePreference::HighPerformance)
+            .build()
+            .error_on_failure();
+        Ok(builder
+            .with_parallel_execution(false)?
+            .with_execution_providers([ep])?)
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        feature = "webgpu",
+        not(all(target_os = "windows", feature = "directml"))
+    ))]
+    {
+        let ep = ort::ep::WebGPU::default()
+            .with_preferred_layout(ort::ep::webgpu::PreferredLayout::NHWC);
+        #[cfg(target_os = "linux")]
+        let ep = ep.with_dawn_backend_type(ort::ep::webgpu::DawnBackendType::Vulkan);
+        Ok(builder.with_execution_providers([ep.build().error_on_failure()])?)
+    }
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(feature = "webgpu"),
+        not(all(target_os = "windows", feature = "directml"))
+    ))]
     {
         Err(OcrError::UnsupportedGpu)
     }

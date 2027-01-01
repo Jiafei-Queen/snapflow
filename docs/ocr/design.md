@@ -359,7 +359,14 @@ for t in 0..T:
 
 - `OcrEngine` 在 OCR 线程创建并持有，收到任务时调用 `run`，主线程只发送请求和接收结果。
 - 会话配置：`intra_threads` 默认取逻辑核心数的一半（M4 Max 上为 7），`inter_threads` 为 1，关闭内存模式优化以适配动态输入尺寸；`open_with_threads` 和 CLI 的 `--threads` 可覆盖。
-- 执行提供者默认强制 CPU（`AutoDevicePolicy::PreferCPU`），避免 ORT 默认策略在 macOS 自动注册 CoreML。macOS 上传入 `--force-gpu` 或 `OcrEngineOptions { force_gpu: true, .. }` 时注册 CoreML EP（`MLProgram`、`CPUAndGPU`、`FastPrediction`、`AllowLowPrecisionAccumulationOnGPU`），按模型文件哈希与形状标签隔离编译缓存（`$XDG_CACHE_HOME/snapflow/coreml` 或 `~/Library/Caches/snapflow/coreml`），并通过 `with_dimension_override` 固定静态输入形状（检测 `1600×1600` 左上角 letterbox，识别 `batch=4` 的 `[480, 1024, 2048]` 懒加载分桶，超宽行回退 CPU），其余平台返回 `UnsupportedGpu`。
+- 执行提供者默认强制 CPU（`AutoDevicePolicy::PreferCPU`），避免 ORT 默认策略在 macOS 自动注册 CoreML。传入 `--force-gpu` 或 `OcrEngineOptions { force_gpu: true, .. }` 时按平台与 Cargo feature 注册对应 GPU EP：
+
+| 平台 | Cargo feature | 执行提供者与会话配置 | 运行时与缓存要求 |
+|------|---------------|----------------------|------------------|
+| macOS | 内置（无需额外 feature） | CoreML EP（`MLProgram`、`CPUAndGPU`、`FastPrediction`、`AllowLowPrecisionAccumulationOnGPU`）；`with_dimension_override` 固定静态形状（检测 `1600×1600` 左上角 letterbox，识别 `batch=4` 的 `[480, 1024, 2048]` 懒加载分桶，超宽行回退 CPU） | 编译缓存按模型哈希与形状标签隔离在 `$XDG_CACHE_HOME/snapflow/coreml` 或 `~/Library/Caches/snapflow/coreml` |
+| Windows | `directml` | DirectML EP（`DeviceFilter::Gpu`、`PerformancePreference::HighPerformance`、`error_on_failure`）；会话强制 `with_parallel_execution(false)` 与 `with_memory_pattern(false)` | 需通过 `ORT_DYLIB_PATH` 或同目录提供 DirectML 版 `onnxruntime.dll`（及 `DirectML.dll`）；与 `webgpu` 同开时优先使用 DirectML |
+| Linux / Windows | `webgpu` | WebGPU EP（`PreferredLayout::NHWC`、`error_on_failure`；Linux 指定 `DawnBackendType::Vulkan`，Windows 走 Dawn 默认 D3D12） | Linux 需确保 `libwebgpu_dawn.so` 位于库搜索路径（开发期在 `target/{debug,release}`）及系统 Vulkan 驱动可用；原生支持动态形状 |
+| 其他组合 | 未启用对应 feature | 返回 `OcrError::UnsupportedGpu` | 不静默回退到 CPU |
 - 实测线程数从 4 到 14 对延迟影响很小（约 2%），瓶颈在单次前向计算本身。
 - 取消在第一版只检查阶段边界。单次推理通常在 200ms 内，旧结果由请求代号丢弃。升级路径是把 `Arc<RunOptions>` 交给 pipeline，在推理过程中调用 `terminate()`。
 - 预处理、裁剪、识别输入三块缓冲在 `OcrEngine` 内复用，按容量增长，不随任务释放。
@@ -396,6 +403,9 @@ pub enum OcrError {
 
     #[error("已取消")]
     Cancelled,
+
+    #[error("当前构建不支持 GPU OCR（需 macOS CoreML、Windows `directml` 或 `webgpu` feature）")]
+    UnsupportedGpu,
 }
 ```
 
@@ -426,6 +436,14 @@ pub enum OcrError {
 | 1200×700 小字 | 1600×928 | 4.4ms | 167ms | 74ms | 232ms |
 
 1.18MP 以上的样例总计 193–232ms，尚未达到 120ms 目标，但全部在 500ms 的最低要求内。当前瓶颈是模型前向计算，线程数从 4 调到 14 只有约 2% 的变化。后续可选：把长边上限降到 1280、默认使用 tiny 档、或对 det 做 int8 量化；在拿到更多屏幕样例前不调整默认值。
+
+GPU 执行提供者实测汇总（`pp-ocrv6-small`，release）：
+
+| 平台与硬件 | GPU 后端 | 相对 CPU 提速（预热后） | 精度（与 CPU 对比） | 主要开销与说明 |
+|------------|----------|-------------------------|---------------------|----------------|
+| macOS / Apple M4 Max | CoreML `MLProgram`（静态分桶） | 2.3–3.8×（27–141ms） | — | 首次冷编译产生约 220MB 缓存，单桶热缓存加载约 300–500ms，适合常驻模式 |
+| Linux / i5-10400F + RTX 2060 6GB | WebGPU（Dawn Vulkan，`NHWC`） | 3.7–5.9×（7 张真实截图，总计 2,533 框） | 100% 文本全等、框数一致 | 单图冷启动 1.15s（CPU 2.23s）；单图峰值显存 ~1.15GB，多尺寸常驻峰值 ~2.1GB；仅需 12MB `libwebgpu_dawn.so` |
+| Windows / DX12 GPU | DirectML（`--features directml`） | 待真机测速 | 待验证 | 跨 NVIDIA / AMD / Intel / ARM64 DX12 GPU；需替换 DirectML 版 `onnxruntime.dll` |
 
 - 预处理实现选型（2026-11-08 实测）：用 `fast_image_resize` 6.1 的 `Interpolation(Bilinear)` 或 `Convolution(Bilinear)` 替换自研融合实现后，所有测试尺寸都更慢。1200×700 为 5.37ms 对 4.69ms，3840×2160 为 8.16ms 对 4.63ms；拆分后，4K 输入仅缩放就需 5.49ms，归一化另需 2.44ms。原因是缩放与归一化被拆成两遍，u8 中间缓冲的读写抵消了 SIMD 收益。三张合成截图的 OCR 文本输出完全一致，张量平均绝对误差约 3–5×10⁻⁴。因此保留融合实现，不引入该依赖。
 - 基准数据必须标注图像尺寸与屏幕缩放比例，Retina 与 100% 缩放的数字不可混用。
@@ -472,6 +490,8 @@ pub enum OcrError {
 
 - v6 small 在 1.18–1.49MP 的检测输入上总计 193–232ms，未达到 120ms 目标，但仍在 500ms 的最低要求内；需要实测决定是否降低长边上限或默认切到 tiny。
 - CoreML 的加速前提是 `MLProgram` + 静态输入形状：未定界动态输入会导致 Apple E5RT 拒绝并回退，实测慢于 CPU；固定静态维度并分桶后，检测/识别均可完整落入单分区（`det` 242/242、`rec` 287/287），M4 Max 预热后 `pp-ocrv6-small` 相对 CPU 提速 2.3–3.8 倍（27–141ms）。代价是首次冷编译与磁盘缓存开销（约 220MB 缓存、单桶热缓存加载约 300–500ms），更适合常驻模式而非一次性单图 CLI，因此当前仍以 CPU 为默认，macOS 通过 `--force-gpu` 启用。
+- Linux WebGPU（`--features webgpu` + `--force-gpu`，Dawn Vulkan 后端）跨 Intel / AMD / NVIDIA 通用，仅需 12MB 的 `libwebgpu_dawn.so` 与系统自带 Vulkan 驱动，原生支持动态形状；在 i5-10400F + RTX 2060 6GB 上实测 `pp-ocrv6-small` 预热后相对 CPU 总提速 3.7–5.9 倍，单图冷启动 1.15s，7 张真实截图（2,533 框）识别文本与 CPU 100% 一致，多尺寸常驻峰值显存约 2.1GB。
+- Windows DirectML（`--features directml` + `--force-gpu`）面向任意 DX12 显卡（NVIDIA / AMD / Intel / ARM64），运行期需通过 `ORT_DYLIB_PATH` 或同目录替换 DirectML 版 `onnxruntime.dll`（及 `DirectML.dll`），默认内嵌的纯 CPU 版 `onnxruntime.dll` 会显式报错。
 - 连通域与 `findContours` 在内孔和粘连字符上行为不同，属于有意取舍。
 - 超长文本行会被压缩到 3200 宽，精度下降。
 - 检测按整图缩放，Retina 全屏区域仍可能出现小字丢失；分块检测未实现。
@@ -493,8 +513,19 @@ cargo run --release -- ocr screenshot.png --json
 
 # macOS 使用 CoreML MLProgram GPU（默认 CPU；预热后常驻场景更快，首次加载会构建编译缓存）
 cargo run --release -- ocr screenshot.png --force-gpu
+
+# Windows 使用 DirectML GPU（PowerShell 示例；需提供 DirectML 版 onnxruntime.dll 与 DirectML.dll）
+$env:ORT_DYLIB_PATH = "C:\path\to\directml\onnxruntime.dll"
+cargo run --release --features directml -- ocr screenshot.png --force-gpu
+
+# Linux 使用 WebGPU（Dawn Vulkan，跨 Intel/AMD/NVIDIA；需确保 libwebgpu_dawn.so 在库搜索路径）
+cargo build --release --features webgpu
+LD_LIBRARY_PATH=target/release ./target/release/snapflow ocr screenshot.png --force-gpu
+
+# Windows 使用 WebGPU（Dawn D3D12）
+cargo run --release --features webgpu -- ocr screenshot.png --force-gpu
 ```
 
-模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr` 与 `desktop start/console/background/capture`。
+模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`translate --image` 与 `desktop start/console/background/capture`。
 
 输入图片由 CLI 转为 BGRA8 后交给 `ImageRef`；接入截图流程时直接使用采集缓冲，不需要这层转换。

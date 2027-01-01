@@ -554,9 +554,21 @@ mod tests {
         let indices: Vec<usize> = (0..crops.len()).collect();
         let plan = build_rec_batches(&indices, &crops, 48, 320.0 / 48.0, &rec_params, true);
         assert_eq!(plan.len(), 4);
-        assert_eq!((plan[0].batch, plan[0].width, &plan[0].indices[..]), (4, 480, &[0, 1][..]));
-        assert_eq!((plan[1].batch, plan[1].width, &plan[1].indices[..]), (4, 1024, &[2][..]));
-        assert_eq!((plan[2].batch, plan[2].width, &plan[2].indices[..]), (4, 2048, &[3][..]));
-        assert_eq!((plan[3].batch, plan[3].width, &plan[3].indices[..]), (1, 2400, &[4][..]));
+        assert_eq!(
+            (plan[0].batch, plan[0].width, &plan[0].indices[..]),
+            (4, 480, &[0, 1][..])
+        );
+        assert_eq!(
+            (plan[1].batch, plan[1].width, &plan[1].indices[..]),
+            (4, 1024, &[2][..])
+        );
+        assert_eq!(
+            (plan[2].batch, plan[2].width, &plan[2].indices[..]),
+            (4, 2048, &[3][..])
+        );
+        assert_eq!(
+            (plan[3].batch, plan[3].width, &plan[3].indices[..]),
+            (1, 2400, &[4][..])
+        );
     }
 }

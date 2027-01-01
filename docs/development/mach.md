@@ -38,6 +38,10 @@ SnapFlow 在仓库根目录提供统一的 Python 3 构建、测试、资源与�
 ```bash
 ./mach test rust -- --test runtime_smoke -- --nocapture
 ./mach check --clippy --all-targets -- -- -D warnings
+
+# 启用可选 GPU OCR 后端（Linux/Windows 使用 webgpu，Windows 可选 directml）
+./mach build --release -- --features webgpu
+mach.bat build --release -- --features directml
 ```
 
 ## 目录结构

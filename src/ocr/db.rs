@@ -43,7 +43,12 @@ pub fn boxes_from_prob_region(
     image_width: u32,
     image_height: u32,
 ) -> Vec<DetBox> {
-    if width == 0 || height == 0 || active_width <= 0.0 || active_height <= 0.0 || prob.len() < width * height {
+    if width == 0
+        || height == 0
+        || active_width <= 0.0
+        || active_height <= 0.0
+        || prob.len() < width * height
+    {
         return Vec::new();
     }
 
@@ -517,6 +522,9 @@ mod tests {
         let box_ = &boxes[0];
         // 有效区域中心 x=20 映射到 400 宽的原图应在 x=200 左右。
         let center_x = (box_.quad[0].x + box_.quad[1].x) * 0.5;
-        assert!((center_x - 200.0).abs() < 15.0, "unexpected center_x={center_x}");
+        assert!(
+            (center_x - 200.0).abs() < 15.0,
+            "unexpected center_x={center_x}"
+        );
     }
 }

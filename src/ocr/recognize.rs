@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 
 use ort::environment::Environment;
 use ort::session::Session;
@@ -71,7 +73,14 @@ impl Recognizer {
         }
 
         let _ = file_hash;
-        let session = open_cpu_session(env, path, height, table.expected_classes(), threads, force_gpu)?;
+        let session = open_cpu_session(
+            env,
+            path,
+            height,
+            table.expected_classes(),
+            threads,
+            force_gpu,
+        )?;
         Ok(Self {
             backend: RecognizerBackend::Cpu(session),
             output,
@@ -111,7 +120,8 @@ impl Recognizer {
             #[cfg(target_os = "macos")]
             RecognizerBackend::CoremlBuckets(buckets) => {
                 let session = if batch == GPU_BATCH {
-                    if let Some(index) = GPU_WIDTH_BUCKETS.iter().position(|&bucket| bucket == width)
+                    if let Some(index) =
+                        GPU_WIDTH_BUCKETS.iter().position(|&bucket| bucket == width)
                     {
                         buckets.session_for_bucket(index)?
                     } else {
@@ -163,7 +173,9 @@ impl CoremlBuckets {
             validate_session(&session, self.height, self.expected_classes)?;
             self.sessions[index] = Some(session);
         }
-        Ok(self.sessions[index].as_mut().expect("bucket session loaded"))
+        Ok(self.sessions[index]
+            .as_mut()
+            .expect("bucket session loaded"))
     }
 
     fn cpu_fallback(&mut self) -> Result<&mut Session, OcrError> {
