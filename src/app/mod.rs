@@ -331,6 +331,10 @@ fn run(
             }
         }
     });
+    let wake_after_loop_start = wake.clone();
+    Timer::single_shot(Duration::ZERO, move || {
+        wake_after_loop_start.reschedule();
+    });
 
     if mode.is_resident() {
         let tray_sink = sink.clone();
@@ -339,6 +343,9 @@ fn run(
             Err(error) => eprintln!("Warning: system tray unavailable: {error}"),
         }
         app.borrow_mut().initialize_desktop(launch);
+        if std::env::var_os("SNAPFLOW_DIAG").is_some() {
+            eprintln!("[diag] resident ready");
+        }
     } else {
         if let Some(oneshot) = oneshot {
             let mut app_ref = app.borrow_mut();

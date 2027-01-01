@@ -109,6 +109,13 @@ impl WakeHandle {
         }
     }
 
+    /// 事件循环真正开始运行后再排空一次，避免启动早期投递的唤醒在循环启动前
+    /// 被合并后遗漏，导致 `scheduled` 长期保持为真、后续事件永远不再调度。
+    pub fn reschedule(&self) {
+        self.scheduled.store(false, Ordering::SeqCst);
+        self.wake();
+    }
+
     /// 绑定当前主线程的事件排空回调；绑定完成后无条件触发一次排空，
     /// 避免更早投递的唤醒闭包在回调注册前已清空 `scheduled` 导致早期事件滞留。
     pub fn register_main_handler(&self, handler: impl Fn() + 'static) -> WakeGuard {
@@ -193,6 +200,31 @@ mod tests {
 
         wake.wake();
         assert_eq!(queue.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reschedule_rearms_wake_after_event_loop_start() {
+        let queue: Arc<Mutex<Vec<Arc<AtomicBool>>>> = Arc::new(Mutex::new(Vec::new()));
+        let queue_for_sched = queue.clone();
+        let wake = WakeHandle::with_scheduler(move |flag| {
+            queue_for_sched.lock().unwrap().push(flag);
+        });
+        let drained = Arc::new(AtomicUsize::new(0));
+        let drained_for_handler = drained.clone();
+        let _guard = wake.register_main_handler(move || {
+            drained_for_handler.fetch_add(1, Ordering::SeqCst);
+        });
+
+        // 启动早期的一次调度可能没有实际唤醒事件循环，scheduled 仍为 true。
+        wake.wake();
+        assert_eq!(queue.lock().unwrap().len(), 1);
+        wake.reschedule();
+        assert_eq!(queue.lock().unwrap().len(), 2);
+
+        let flag = queue.lock().unwrap().pop().unwrap();
+        flag.store(false, Ordering::SeqCst);
+        run_main_drain_handler();
+        assert_eq!(drained.load(Ordering::SeqCst), 2);
     }
 
     #[test]
