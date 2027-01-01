@@ -16,7 +16,7 @@ SnapFlow 在 Windows 上提供三类构建产物，统一由 `mach.bat`（或非
    mach.bat fetch ort --arch x86_64
    ```
    （ARM64 请改为 `--arch aarch64`。）
-3. [Inno Setup 6](https://jrsoftware.org/isinfo.php)（`ISCC.exe` 在 `PATH` 中，或位于默认安装目录 `C:\Program Files (x86)\Inno Setup 6\` / `%LOCALAPPDATA%\Programs\Inno Setup 6\`）。
+3. [Inno Setup 6.3+](https://jrsoftware.org/isinfo.php)（支持 6.3+ 与 7.x；`ISCC.exe` 在 `PATH` 中，或位于默认安装目录 `Inno Setup 7` / `Inno Setup 6` 下）。
 
 执行 `mach.bat doctor` 可一次检查 Rust、Windows ORT 与 `iscc` 状态。
 
@@ -32,8 +32,8 @@ mach.bat package windows --arch x86_64 --target x86_64-pc-windows-msvc
 :: 复用已有的 target\release\{snapflow,snapflow-gui}.exe
 mach.bat package windows --no-build
 
-:: 仅组装暂存目录，不调用 Inno Setup（可在任意系统检查打包布局）
-mach.bat package windows --arch x86_64 --stage-only --no-build
+:: 仅组装暂存目录，不调用 Inno Setup（非目标架构/平台需显式传 --target）
+mach.bat package windows --target x86_64-pc-windows-msvc --stage-only --no-build
 
 :: 指定输出目录或 ISCC.exe 路径
 mach.bat package windows --out C:\temp\snapflow-dist --iscc "C:\Tools\Inno Setup 6\ISCC.exe"
@@ -83,8 +83,8 @@ mach.bat package windows --out C:\temp\snapflow-dist --iscc "C:\Tools\Inno Setup
 ## 卸载与升级
 
 - 安装包使用固定 `AppId`，覆盖升级复用原安装记录。
-- 卸载时自动移除本安装包写入的用户/系统 `PATH` 条目，并清理指向当前安装目录的 `HKCU\...\Run\SnapFlow` 登录自启项（不会误删其他路径便携版的自启项）。
-- 卸载流程先尝试静默调用 `snapflow.exe desktop stop`，并启用 Inno Setup 的 `CloseApplications=yes` 借助 Restart Manager 处理占用中的文件。待 Windows 单实例命名管道接入后，`desktop stop` 将可优雅退出常驻进程。
+- 卸载时在 `usUninstall` 阶段先尝试静默调用 `snapflow.exe desktop stop`，在 Windows 单实例命名管道尚未接入前若返回非零则兜底执行 `taskkill /F /IM snapflow.exe` 释放托盘常驻进程，并随后移除用户/系统 `PATH`（以便 `ChangesEnvironment=yes` 广播环境变量更新）与指向当前安装目录的 `HKCU\...\Run\SnapFlow` 登录自启项（不会误删其他路径便携版的自启项）。文件项同时带有 `uninsrestartdelete` 兜底。
+- 覆盖升级阶段由 Inno Setup 的 `CloseApplications=yes` 借助 Restart Manager 处理占用中的文件。
 
 ## 代码签名与 SmartScreen
 

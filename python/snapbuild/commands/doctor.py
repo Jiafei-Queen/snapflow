@@ -100,7 +100,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     elif os_name == "windows":
         tools.extend(
             [
-                ("iscc", "Inno Setup 6 compiler for `./mach package windows`"),
+                ("iscc", "Inno Setup 6.3+ compiler for `./mach package windows`"),
             ]
         )
 

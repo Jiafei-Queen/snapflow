@@ -20,14 +20,19 @@ fn main() {
 
 #[cfg(windows)]
 fn embed_windows_resources() {
-    let icon = "assets/icons/app/windows/snapflow.ico";
-    let manifest = "assets/windows/snapflow.exe.manifest";
-    println!("cargo:rerun-if-changed={icon}");
-    println!("cargo:rerun-if-changed={manifest}");
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let icon = manifest_dir.join("assets/icons/app/windows/snapflow.ico");
+    let manifest = manifest_dir.join("assets/windows/snapflow.exe.manifest");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-changed={}", manifest.display());
 
     let mut res = winresource::WindowsResource::new();
-    res.set_icon(icon)
-        .set_manifest_file(manifest)
+    res.set_icon(icon.to_str().expect("icon path must be valid UTF-8"))
+        .set_manifest_file(
+            manifest
+                .to_str()
+                .expect("manifest path must be valid UTF-8"),
+        )
         .set("ProductName", "SnapFlow")
         .set("FileDescription", "SnapFlow")
         .set("OriginalFilename", "snapflow.exe")

@@ -505,6 +505,25 @@ def resolve_windows_arch(arch: str | None, target: str | None) -> str:
     )
 
 
+def validate_windows_package_target(
+    arch: str,
+    target: str | None,
+    *,
+    host_os_name: str | None = None,
+    host_arch_name: str | None = None,
+) -> None:
+    """Require an explicit `--target` whenever packaging for a non-host OS or arch."""
+    if target is not None:
+        return
+    current_os = host_os_name if host_os_name is not None else host_os()
+    current_arch = host_arch_name if host_arch_name is not None else host_arch()
+    if current_os != "windows" or current_arch != arch:
+        raise MachError(
+            f"packaging windows/{arch} on a {current_os}/{current_arch} host "
+            "requires an explicit --target <triple> to avoid using host target/release binaries"
+        )
+
+
 def find_iscc(explicit: Path | None = None) -> str | None:
     """Locate Inno Setup's command-line compiler (`iscc` / `ISCC.exe`)."""
     if explicit is not None:
@@ -513,15 +532,16 @@ def find_iscc(explicit: Path | None = None) -> str | None:
     if found:
         return found
     candidates: list[Path] = []
-    for env_var in ("ProgramFiles(x86)", "ProgramFiles"):
-        base = os.environ.get(env_var)
-        if base:
-            candidates.append(Path(base) / "Inno Setup 6" / "ISCC.exe")
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        candidates.append(
-            Path(local_app_data) / "Programs" / "Inno Setup 6" / "ISCC.exe"
-        )
+    for install_dir in ("Inno Setup 7", "Inno Setup 6"):
+        for env_var in ("ProgramFiles(x86)", "ProgramFiles"):
+            base = os.environ.get(env_var)
+            if base:
+                candidates.append(Path(base) / install_dir / "ISCC.exe")
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            candidates.append(
+                Path(local_app_data) / "Programs" / install_dir / "ISCC.exe"
+            )
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
@@ -591,6 +611,7 @@ def stage_windows_package(
 
 def cmd_package_windows(args: argparse.Namespace) -> int:
     arch = resolve_windows_arch(args.arch, args.target)
+    validate_windows_package_target(arch, args.target)
     version = read_cargo_version()
 
     iscc_path: str | None = None
@@ -603,7 +624,7 @@ def cmd_package_windows(args: argparse.Namespace) -> int:
         iscc_path = find_iscc(args.iscc)
         if not iscc_path:
             raise MachError(
-                "Inno Setup compiler (`iscc`) not found; install Inno Setup 6 "
+                "Inno Setup compiler (`iscc`) not found; install Inno Setup 6.3+ "
                 "or pass --iscc <path-to-ISCC.exe>"
             )
 

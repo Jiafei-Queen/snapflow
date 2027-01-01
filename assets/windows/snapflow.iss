@@ -1,4 +1,4 @@
-; SnapFlow Windows Desktop Installer (Inno Setup 6)
+; SnapFlow Windows Desktop Installer (Inno Setup 6.3+)
 ;
 ; Invoked via `./mach package windows`, which passes:
 ;   /DAppVersion=<version>
@@ -7,6 +7,10 @@
 ;   /DOutDir=<output directory>
 ;   /DOutputBaseFilename=<setup basename>
 ;   /DSetupIconFile=<path to snapflow.ico>
+
+#if VER < 0x06030000
+  #error "SnapFlow installer requires Inno Setup 6.3.0 or newer"
+#endif
 
 #ifndef AppName
   #define AppName "SnapFlow"
@@ -72,7 +76,7 @@ Name: "addtopath"; Description: "Add SnapFlow CLI to PATH"; GroupDescription: "A
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs uninsrestartdelete
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\snapflow-gui.exe"; IconFilename: "{app}\snapflow-gui.exe"
@@ -80,9 +84,6 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\snapflow-gui.exe"; IconFilena
 
 [Run]
 Filename: "{app}\snapflow-gui.exe"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-
-[UninstallRun]
-Filename: "{app}\snapflow.exe"; Parameters: "desktop stop"; Flags: runhidden; RunOnceId: "StopSnapFlow"
 
 [Code]
 const
@@ -199,15 +200,30 @@ begin
     RegWriteExpandStringValue(RootKey, SubKey, 'Path', NewPath);
 end;
 
+procedure StopRunningSnapFlow(const AppDir: String);
+var
+  ExePath: String;
+  ResultCode: Integer;
+begin
+  ExePath := AddBackslash(AppDir) + 'snapflow.exe';
+  if FileExists(ExePath) then
+  begin
+    if Exec(ExePath, 'desktop stop', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+      Exit;
+  end;
+  // Fallback while Windows single-instance named pipe IPC is not implemented yet.
+  Exec('taskkill.exe', '/F /IM snapflow.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 procedure RemoveAutostartIfOwned(const AppDir: String);
 var
   CurrentValue: String;
-  TargetDir: String;
+  TargetPrefix: String;
 begin
   if not RegQueryStringValue(HKEY_CURRENT_USER, AutostartSubKey, AutostartValueName, CurrentValue) then
     Exit;
-  TargetDir := NormalizeDir(AppDir);
-  if Pos(TargetDir + '\', Lowercase(CurrentValue)) > 0 then
+  TargetPrefix := AddBackslash(NormalizeDir(AppDir));
+  if Pos(TargetPrefix, Lowercase(CurrentValue)) > 0 then
     RegDeleteValue(HKEY_CURRENT_USER, AutostartSubKey, AutostartValueName);
 end;
 
@@ -218,10 +234,14 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AppDir: String;
 begin
-  if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usUninstall then
   begin
-    RemoveFromPath(ExpandConstant('{app}'));
-    RemoveAutostartIfOwned(ExpandConstant('{app}'));
+    AppDir := ExpandConstant('{app}');
+    StopRunningSnapFlow(AppDir);
+    RemoveFromPath(AppDir);
+    RemoveAutostartIfOwned(AppDir);
   end;
 end;

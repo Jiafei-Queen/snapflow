@@ -22,6 +22,7 @@ from snapbuild.commands.package import (
     _target_os_and_arch,
     resolve_windows_arch,
     stage_windows_package,
+    validate_windows_package_target,
 )
 from snapbuild.commands.test import _reject_feature_overrides
 from snapbuild.common import (
@@ -241,6 +242,34 @@ class MachTests(unittest.TestCase):
         with self.assertRaises(MachError):
             resolve_windows_arch(None, "x86_64-unknown-linux-gnu")
 
+    def test_validate_windows_package_target_requires_target_for_cross_packaging(self) -> None:
+        validate_windows_package_target(
+            "x86_64", None, host_os_name="windows", host_arch_name="x86_64"
+        )
+        validate_windows_package_target(
+            "aarch64", None, host_os_name="windows", host_arch_name="aarch64"
+        )
+        validate_windows_package_target(
+            "aarch64",
+            "aarch64-pc-windows-gnullvm",
+            host_os_name="windows",
+            host_arch_name="x86_64",
+        )
+        validate_windows_package_target(
+            "x86_64",
+            "x86_64-pc-windows-msvc",
+            host_os_name="macos",
+            host_arch_name="aarch64",
+        )
+        with self.assertRaises(MachError):
+            validate_windows_package_target(
+                "aarch64", None, host_os_name="windows", host_arch_name="x86_64"
+            )
+        with self.assertRaises(MachError):
+            validate_windows_package_target(
+                "x86_64", None, host_os_name="macos", host_arch_name="aarch64"
+            )
+
     def test_windows_manifest_and_iss_assets(self) -> None:
         manifest_path = REPO_ROOT / "assets" / "windows" / "snapflow.exe.manifest"
         self.assertTrue(manifest_path.is_file())
@@ -253,11 +282,15 @@ class MachTests(unittest.TestCase):
         self.assertTrue(iss_path.is_file())
         iss_text = iss_path.read_text(encoding="utf-8")
         for token in (
+            "VER < 0x06030000",
             "AppVersion",
             "AppArch",
             "StageDir",
             "snapflow-gui.exe",
             "snapflow.exe",
+            "uninsrestartdelete",
+            "AddBackslash(NormalizeDir(AppDir))",
+            "CurUninstallStep = usUninstall",
             "PrivilegesRequired=lowest",
             "PrivilegesRequiredOverridesAllowed=dialog",
         ):
