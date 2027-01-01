@@ -10,11 +10,17 @@ const BANNER: &str = include_str!("../../banner.txt");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HelpTopic {
     Root,
+    #[cfg(feature = "desktop")]
     Desktop,
+    #[cfg(feature = "desktop")]
     DesktopStart,
+    #[cfg(feature = "desktop")]
     DesktopConsole,
+    #[cfg(feature = "desktop")]
     DesktopBackground,
+    #[cfg(feature = "desktop")]
     DesktopStop,
+    #[cfg(feature = "desktop")]
     Capture,
     Ocr,
     Models,
@@ -98,7 +104,9 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
     let mut out = String::new();
     match topic {
         HelpTopic::Root => render_root(&mut out, style),
+        #[cfg(feature = "desktop")]
         HelpTopic::Desktop => render_desktop(&mut out, style),
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopStart => render_simple(
             &mut out,
             style,
@@ -108,6 +116,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             &[],
             &[OPT_FORCE_GPU, OPT_HELP],
         ),
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopConsole => render_simple(
             &mut out,
             style,
@@ -117,6 +126,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             &[],
             &[OPT_FORCE_GPU, OPT_HELP],
         ),
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopBackground => render_simple(
             &mut out,
             style,
@@ -126,6 +136,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             &[],
             &[OPT_FORCE_GPU, OPT_HELP],
         ),
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopStop => render_simple(
             &mut out,
             style,
@@ -135,6 +146,7 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             &[],
             &[OPT_HELP],
         ),
+        #[cfg(feature = "desktop")]
         HelpTopic::Capture => render_simple(
             &mut out,
             style,
@@ -221,13 +233,20 @@ fn write_brand_header(out: &mut String, style: Style) {
         let _ = writeln!(out, "{}", style.banner(line.trim_end()));
     }
     let _ = writeln!(out);
+    #[cfg(feature = "desktop")]
+    let version_tag = format!("(v{VERSION})");
+    #[cfg(not(feature = "desktop"))]
+    let version_tag = format!("(v{VERSION}, cli)");
     let _ = writeln!(
         out,
         "{}    {}",
         style.bold(":: SnapFlow ::"),
-        style.dim(&format!("(v{VERSION})"))
+        style.dim(&version_tag)
     );
+    #[cfg(feature = "desktop")]
     let _ = writeln!(out, "— Screenshot OCR and local translation tool");
+    #[cfg(not(feature = "desktop"))]
+    let _ = writeln!(out, "— Headless OCR and local translation CLI");
 }
 
 fn render_root(out: &mut String, style: Style) {
@@ -235,17 +254,20 @@ fn render_root(out: &mut String, style: Style) {
     let _ = writeln!(out);
     write_usage(out, style, "snapflow", "[OPTIONS] <COMMAND>");
 
-    let commands = [
+    let commands: &[(&str, &str)] = &[
+        #[cfg(feature = "desktop")]
         ("desktop", "Manage the desktop app (start, console, background, stop)"),
+        #[cfg(feature = "desktop")]
         ("capture", "Trigger interactive screen capture"),
         ("ocr", "Run OCR on one or more image files"),
         ("models", "Manage OCR and translation models"),
     ];
-    write_commands(out, style, &commands);
+    write_commands(out, style, commands);
     write_options(out, style, &[OPT_HELP, OPT_VERSION]);
     write_hint(out, style, "snapflow <command> --help");
 }
 
+#[cfg(feature = "desktop")]
 fn render_desktop(out: &mut String, style: Style) {
     let _ = writeln!(out, "Manage the desktop app");
     let _ = writeln!(out);
@@ -390,13 +412,19 @@ fn write_hint(out: &mut String, style: Style, command: &str) {
 mod tests {
     use super::*;
 
-    const ALL_TOPICS: [HelpTopic; 12] = [
+    const ALL_TOPICS: &[HelpTopic] = &[
         HelpTopic::Root,
+        #[cfg(feature = "desktop")]
         HelpTopic::Desktop,
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopStart,
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopConsole,
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopBackground,
+        #[cfg(feature = "desktop")]
         HelpTopic::DesktopStop,
+        #[cfg(feature = "desktop")]
         HelpTopic::Capture,
         HelpTopic::Ocr,
         HelpTopic::Models,
@@ -427,19 +455,26 @@ mod tests {
     fn version_output_includes_banner_and_package_version() {
         let plain = render_version(Style::plain());
         let ansi = render_version(Style::ansi());
-        let expected_title = format!(":: SnapFlow ::    (v{})", env!("CARGO_PKG_VERSION"));
+        #[cfg(feature = "desktop")]
+        let expected_suffix = format!(
+            "\n:: SnapFlow ::    (v{})\n— Screenshot OCR and local translation tool\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        #[cfg(not(feature = "desktop"))]
+        let expected_suffix = format!(
+            "\n:: SnapFlow ::    (v{}, cli)\n— Headless OCR and local translation CLI\n",
+            env!("CARGO_PKG_VERSION")
+        );
         assert!(!plain.contains('\x1b'));
         assert!(ansi.contains("\x1b[1;36m"));
         assert_eq!(strip_ansi(&ansi), plain);
         assert!(plain.contains("._// //_|/_//  //_/|/|/"));
-        assert!(plain.ends_with(&format!(
-            "\n{expected_title}\n— Screenshot OCR and local translation tool\n"
-        )));
+        assert!(plain.ends_with(&expected_suffix));
     }
 
     #[test]
     fn ansi_help_strips_to_exact_plain_help_for_every_topic() {
-        for topic in ALL_TOPICS {
+        for &topic in ALL_TOPICS {
             let plain = render_help(topic, Style::plain());
             let ansi = render_help(topic, Style::ansi());
             assert!(!plain.contains('\x1b'), "plain help for {topic:?} leaked ANSI");
@@ -457,8 +492,16 @@ mod tests {
     fn root_help_lists_current_commands_and_omits_removed_commands_and_notes() {
         let plain = render_help(HelpTopic::Root, Style::plain());
         assert!(plain.starts_with(&render_version(Style::plain())));
-        assert!(plain.contains("desktop"));
-        assert!(plain.contains("capture"));
+        #[cfg(feature = "desktop")]
+        {
+            assert!(plain.contains("desktop"));
+            assert!(plain.contains("capture"));
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            assert!(!plain.contains("desktop"));
+            assert!(!plain.contains("capture"));
+        }
         assert!(plain.contains("ocr"));
         assert!(plain.contains("models"));
         assert!(plain.contains("-v, --version"));

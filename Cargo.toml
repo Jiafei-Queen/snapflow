@@ -3,34 +3,60 @@ name = "snapflow"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["desktop", "embed-ort"]
+desktop = [
+    "dep:arboard",
+    "dep:global-hotkey",
+    "dep:raw-window-handle",
+    "dep:slint",
+    "dep:slint-build",
+    "dep:libc",
+    "dep:ksni",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+    "dep:zbus",
+    "dep:block2",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-graphics",
+    "dep:objc2-foundation",
+    "dep:objc2-screen-capture-kit",
+]
+# Embed official 64-bit Windows onnxruntime.dll and VC++ CRT into the binary
+# for single-binary distribution. Disabled for Windows desktop installer builds
+# that ship the DLLs alongside the executable.
+embed-ort = []
+
 [dependencies]
-arboard = "3.7.0"
-global-hotkey = "0.11"
+arboard = { version = "3.7.0", optional = true }
+global-hotkey = { version = "0.11", optional = true }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "api-31"] }
-raw-window-handle = "0.6.2"
+raw-window-handle = { version = "0.6.2", optional = true }
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-slint = { version = "1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "raw-window-handle-06", "compat-1-2", "unstable-winit-030"] }
+slint = { version = "1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "raw-window-handle-06", "compat-1-2", "unstable-winit-030"], optional = true }
 thiserror = "2.0.21"
 tokenizers = { version = "1.0.1", default-features = false, features = ["convert", "normalizers", "unigram", "unicode-scripts"] }
 toml = "1.2"
 ureq = "3.5.1"
 
 [build-dependencies]
-slint-build = "1.18.1"
+slint-build = { version = "1.18.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-arboard = { version = "3.7.0", features = ["wayland-data-control"] }
-ksni = { version = "0.3.3", default-features = false, features = ["async-io", "blocking"] }
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
-zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+arboard = { version = "3.7.0", features = ["wayland-data-control"], optional = true }
+ksni = { version = "0.3.3", default-features = false, features = ["async-io", "blocking"], optional = true }
+wayland-client = { version = "0.31", optional = true }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"], optional = true }
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
@@ -53,14 +79,30 @@ ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dyn
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-block2 = "0.6.2"
+block2 = { version = "0.6.2", optional = true }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs", "coreml"] }
-objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "block2", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSImage", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSScreen", "NSWorkspace", "NSView", "NSResponder", "NSCursor", "NSEvent"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGEvent", "CGEventTypes", "CGImage", "CGWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSError", "NSFormatter", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSString", "NSURL", "NSZone", "block2"] }
-objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCError", "SCScreenshotManager", "SCShareableContent", "SCStream", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2 = { version = "0.6.5", optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "block2", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSImage", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSScreen", "NSWorkspace", "NSView", "NSResponder", "NSCursor", "NSEvent"], optional = true }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData"], optional = true }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGEvent", "CGEventTypes", "CGImage", "CGWindow"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSError", "NSFormatter", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSString", "NSURL", "NSZone", "block2"], optional = true }
+objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "SCError", "SCScreenshotManager", "SCShareableContent", "SCStream", "block2", "objc2-core-foundation", "objc2-core-graphics"], optional = true }
+
+[[test]]
+name = "linux_clipboard_owner"
+required-features = ["desktop"]
+
+[[test]]
+name = "macos_capture"
+required-features = ["desktop"]
+
+[[example]]
+name = "kwin_probe"
+required-features = ["desktop"]
+
+[[example]]
+name = "ui_preview"
+required-features = ["desktop"]
 
 [profile.release]
 lto = "fat"

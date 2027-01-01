@@ -6,13 +6,13 @@ import argparse
 import os
 import sys
 
+from snapbuild.commands.build import FLAVORS, ensure_windows_ort, resolve_cargo_feature_args
 from snapbuild.common import (
     REPO_ROOT,
     MachError,
     host_os,
     require_tool,
     run,
-    strip_leading_double_dash,
 )
 
 
@@ -24,9 +24,23 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     parser.add_argument(
         "suite",
         nargs="?",
-        choices=["rust", "ocr-e2e", "translate-e2e", "macos-capture", "mach", "all"],
+        choices=[
+            "rust",
+            "cli",
+            "ocr-e2e",
+            "translate-e2e",
+            "macos-capture",
+            "mach",
+            "all",
+        ],
         default="rust",
         help="Test suite to run (default: rust)",
+    )
+    parser.add_argument(
+        "--flavor",
+        choices=FLAVORS,
+        default=None,
+        help="Distribution flavor for rust tests: portable (default), desktop, or cli",
     )
     parser.add_argument(
         "--release",
@@ -48,25 +62,40 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         default=None,
         help="Comma-separated Cargo features to enable",
     )
-    parser.add_argument(
-        "extra_args",
-        nargs=argparse.REMAINDER,
-        help="Additional arguments passed through to cargo test (prefix with --)",
-    )
-    parser.set_defaults(handler=cmd_test)
+    parser.set_defaults(handler=cmd_test, accepts_passthrough=True)
 
 
-def _cargo_test_base(args: argparse.Namespace) -> list[str]:
+def _reject_feature_overrides(args: argparse.Namespace) -> None:
+    if args.flavor is not None or args.no_default_features or args.features is not None:
+        raise MachError(
+            f"`mach test {args.suite}` manages Cargo features itself and cannot be "
+            "combined with --flavor, --no-default-features, or --features"
+        )
+
+
+def _cargo_test_base(
+    args: argparse.Namespace, *, flavor_override: str | None = None
+) -> list[str]:
     require_tool("cargo", "install Rust from https://rustup.rs")
+    if flavor_override is not None:
+        _reject_feature_overrides(args)
+    flavor = flavor_override if flavor_override is not None else args.flavor
+    no_default = False if flavor_override is not None else args.no_default_features
+    features = None if flavor_override is not None else args.features
+    feature_args, embeds_ort = resolve_cargo_feature_args(
+        flavor=flavor,
+        target=args.target,
+        no_default_features=no_default,
+        features=features,
+    )
+    ensure_windows_ort(args.target, needed=embeds_ort, skip=False)
+
     cmd = ["cargo", "test"]
     if args.release:
         cmd.append("--release")
     if args.target:
         cmd.extend(["--target", args.target])
-    if args.no_default_features:
-        cmd.append("--no-default-features")
-    if args.features:
-        cmd.extend(["--features", args.features])
+    cmd.extend(feature_args)
     return cmd
 
 
@@ -87,7 +116,7 @@ def _run_mach_tests() -> None:
 
 
 def cmd_test(args: argparse.Namespace) -> int:
-    extra = strip_leading_double_dash(args.extra_args)
+    extra = list(getattr(args, "passthrough", []))
 
     if args.suite == "mach":
         _run_mach_tests()
@@ -99,11 +128,19 @@ def cmd_test(args: argparse.Namespace) -> int:
         run(cmd)
         return 0
 
-    if args.suite == "all":
-        _run_mach_tests()
-        cmd = _cargo_test_base(args)
+    if args.suite == "cli":
+        cmd = _cargo_test_base(args, flavor_override="cli")
         cmd.extend(extra)
         run(cmd)
+        return 0
+
+    if args.suite == "all":
+        _reject_feature_overrides(args)
+        _run_mach_tests()
+        for flavor in ("portable", "cli"):
+            cmd = _cargo_test_base(args, flavor_override=flavor)
+            cmd.extend(extra)
+            run(cmd)
         return 0
 
     if args.suite == "ocr-e2e":

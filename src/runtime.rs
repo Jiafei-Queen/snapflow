@@ -3,20 +3,22 @@
 //! ort 要求每个进程只能创建一个 `Environment`；OCR 与翻译线程都通过这里取用，
 //! 避免各自调用 `ort::environment::init()` 触发 “only one environment is allowed per process”。
 //!
-//! 64 位 Windows（ARM64 / x64）构建把官方的 `onnxruntime.dll` 及其 VC++ 运行时依赖内嵌在可执行文件中，
-//! 首次启动时解压并校验到 `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`，从而保持单二进制分发。
-//! 调试或排障时可用 `ORT_DYLIB_PATH` 覆盖内嵌运行时。
+//! Windows 运行时按以下顺序解析 `onnxruntime.dll`：
+//! 1. `ORT_DYLIB_PATH` 环境变量覆盖；
+//! 2. 可执行文件同目录或其 `runtime/` 子目录（桌面安装包部署方式，不写入 `%LOCALAPPDATA%`）；
+//! 3. 启用 `embed-ort` feature 时，回退到内嵌的 64 位官方运行时并解压校验至
+//!    `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`。
 
 use std::sync::OnceLock;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "windows"))]
 use std::path::{Path, PathBuf};
 
-#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+#[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "aarch64"))]
 const EMBEDDED_RUNTIME_BUNDLE_SHA256: &str =
     "51fe4c7dd7ebfdf96069ba4e87d0b24849ee75b6564db9e225c2f74019e7a719";
 
-#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+#[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "aarch64"))]
 const EMBEDDED_RUNTIME_FILES: &[embedded::EmbeddedFile] = &[
     embedded::EmbeddedFile {
         name: "onnxruntime.dll",
@@ -40,15 +42,15 @@ const EMBEDDED_RUNTIME_FILES: &[embedded::EmbeddedFile] = &[
     },
 ];
 
-#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+#[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "aarch64"))]
 const EMBEDDED_RUNTIME_DEPENDENCIES: &[&str] =
     &["vcruntime140.dll", "msvcp140.dll", "msvcp140_1.dll"];
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "x86_64"))]
 const EMBEDDED_RUNTIME_BUNDLE_SHA256: &str =
     "e62d36d54be5141557b75d40141759cd92ea8f9274759ec6b1ae9ac33e48ad5f";
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "x86_64"))]
 const EMBEDDED_RUNTIME_FILES: &[embedded::EmbeddedFile] = &[
     embedded::EmbeddedFile {
         name: "onnxruntime.dll",
@@ -77,7 +79,7 @@ const EMBEDDED_RUNTIME_FILES: &[embedded::EmbeddedFile] = &[
     },
 ];
 
-#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+#[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "x86_64"))]
 const EMBEDDED_RUNTIME_DEPENDENCIES: &[&str] = &[
     "vcruntime140.dll",
     "vcruntime140_1.dll",
@@ -106,44 +108,73 @@ fn init_environment() -> Result<ort::environment::Environment, String> {
         .map_err(|error| format!("failed to create ONNX Runtime environment: {error}"))
 }
 
-#[cfg(all(
-    target_os = "windows",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
+#[cfg(target_os = "windows")]
 fn runtime_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
     let dll_path = if let Some(override_path) = ort_dylib_path_override()? {
         if let Some(parent) = override_path.parent() {
             preload_runtime_dependencies(parent, RUNTIME_DEPENDENCY_NAMES, false)?;
         }
         override_path
+    } else if let Some(adjacent_path) = adjacent_runtime_path() {
+        if let Some(parent) = adjacent_path.parent() {
+            preload_runtime_dependencies(parent, RUNTIME_DEPENDENCY_NAMES, false)?;
+        }
+        adjacent_path
     } else {
-        let local_app_data = std::env::var_os("LOCALAPPDATA");
-        let runtime_root = embedded::cache_root(local_app_data.as_deref())?;
-        let runtime_dir = embedded::ensure_files(
-            EMBEDDED_RUNTIME_FILES,
-            EMBEDDED_RUNTIME_BUNDLE_SHA256,
-            &runtime_root,
-        )?;
-        preload_runtime_dependencies(&runtime_dir, EMBEDDED_RUNTIME_DEPENDENCIES, true)?;
-        runtime_dir.join("onnxruntime.dll")
+        fallback_embedded_runtime()?
     };
 
     load_runtime_from_path(dll_path)
 }
 
+#[cfg(target_os = "windows")]
+fn adjacent_runtime_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    find_adjacent_runtime(exe_dir)
+}
+
+/// 在可执行文件同目录或其 `runtime/` 子目录查找随安装包分发的 `onnxruntime.dll`。
+#[cfg(any(test, target_os = "windows"))]
+fn find_adjacent_runtime(exe_dir: &Path) -> Option<PathBuf> {
+    [
+        exe_dir.join("onnxruntime.dll"),
+        exe_dir.join("runtime").join("onnxruntime.dll"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+}
+
 #[cfg(all(
     target_os = "windows",
-    not(any(target_arch = "aarch64", target_arch = "x86_64"))
+    feature = "embed-ort",
+    any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-fn runtime_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
-    let dll_path = ort_dylib_path_override()?.ok_or_else(|| {
-        "ONNX Runtime is not bundled for this Windows architecture; set ORT_DYLIB_PATH to onnxruntime.dll"
-            .to_string()
-    })?;
-    if let Some(parent) = dll_path.parent() {
-        preload_runtime_dependencies(parent, RUNTIME_DEPENDENCY_NAMES, false)?;
-    }
-    load_runtime_from_path(dll_path)
+fn fallback_embedded_runtime() -> Result<PathBuf, String> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA");
+    let runtime_root = embedded::cache_root(local_app_data.as_deref())?;
+    let runtime_dir = embedded::ensure_files(
+        EMBEDDED_RUNTIME_FILES,
+        EMBEDDED_RUNTIME_BUNDLE_SHA256,
+        &runtime_root,
+    )?;
+    preload_runtime_dependencies(&runtime_dir, EMBEDDED_RUNTIME_DEPENDENCIES, true)?;
+    Ok(runtime_dir.join("onnxruntime.dll"))
+}
+
+#[cfg(all(
+    target_os = "windows",
+    not(all(
+        feature = "embed-ort",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))
+))]
+fn fallback_embedded_runtime() -> Result<PathBuf, String> {
+    #[cfg(not(feature = "embed-ort"))]
+    let message = "ONNX Runtime not found alongside executable; place onnxruntime.dll in the application directory or set ORT_DYLIB_PATH";
+    #[cfg(feature = "embed-ort")]
+    let message = "ONNX Runtime is not bundled for this Windows architecture; place onnxruntime.dll alongside the executable or set ORT_DYLIB_PATH";
+    Err(message.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -199,7 +230,7 @@ fn resolve_relative_dylib_path(path: &Path, exe_dir: Option<&Path>, cwd: &Path) 
     cwd.join(path)
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod path_tests {
     use super::*;
     use std::fs;
@@ -216,6 +247,26 @@ mod path_tests {
         ))
     }
 
+    #[test]
+    fn finds_adjacent_runtime_in_exe_dir_then_runtime_subdir() {
+        let root = temp_root("adjacent");
+        let runtime_sub = root.join("runtime");
+        fs::create_dir_all(&runtime_sub).expect("create runtime subdir");
+
+        assert_eq!(find_adjacent_runtime(&root), None);
+
+        let sub_dll = runtime_sub.join("onnxruntime.dll");
+        fs::write(&sub_dll, b"sub").expect("write subdir dll");
+        assert_eq!(find_adjacent_runtime(&root), Some(sub_dll));
+
+        let direct_dll = root.join("onnxruntime.dll");
+        fs::write(&direct_dll, b"direct").expect("write direct dll");
+        assert_eq!(find_adjacent_runtime(&root), Some(direct_dll));
+
+        fs::remove_dir_all(root).expect("clean temp dir");
+    }
+
+    #[cfg(target_os = "windows")]
     #[test]
     fn resolves_relative_dylib_path_against_exe_dir_then_cwd() {
         let root = temp_root("resolve");
@@ -300,6 +351,7 @@ fn runtime_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
     test,
     all(
         target_os = "windows",
+        feature = "embed-ort",
         any(target_arch = "aarch64", target_arch = "x86_64")
     )
 ))]
@@ -486,6 +538,7 @@ mod embedded {
 
         #[cfg(all(
             target_os = "windows",
+            feature = "embed-ort",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))]
         use crate::runtime::{EMBEDDED_RUNTIME_BUNDLE_SHA256, EMBEDDED_RUNTIME_FILES};
@@ -679,6 +732,7 @@ mod embedded {
 
         #[cfg(all(
             target_os = "windows",
+            feature = "embed-ort",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))]
         fn check_embedded_bundle(expected: &[(&str, usize, &str)]) {
@@ -699,7 +753,7 @@ mod embedded {
             );
         }
 
-        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+        #[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "aarch64"))]
         #[test]
         fn embedded_aarch64_files_match_pinned_hashes() {
             check_embedded_bundle(&[
@@ -726,7 +780,7 @@ mod embedded {
             ]);
         }
 
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "x86_64"))]
         #[test]
         fn embedded_x86_64_files_match_pinned_hashes() {
             check_embedded_bundle(&[

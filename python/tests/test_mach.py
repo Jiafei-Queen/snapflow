@@ -6,14 +6,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from snapbuild.cli import build_parser
+from snapbuild.cli import parse_argv, split_passthrough
+from snapbuild.commands.build import resolve_cargo_feature_args
 from snapbuild.commands.dev import escape_desktop_exec
 from snapbuild.commands.fetch import check_ort_arch, parse_character_dict, parse_yaml_scalar
-from snapbuild.commands.package import _render_macos_plist
+from snapbuild.commands.package import _render_macos_plist, _target_os_and_arch
+from snapbuild.commands.test import _reject_feature_overrides
 from snapbuild.common import (
     REPO_ROOT,
+    MachError,
     read_cargo_version,
-    strip_leading_double_dash,
     windows_ort_arch_for_target,
 )
 
@@ -33,14 +35,15 @@ class MachTests(unittest.TestCase):
             self.assertEqual(read_cargo_version(manifest), "1.2.3-rc.1")
 
     def test_cli_parses_all_top_level_commands(self) -> None:
-        parser = build_parser()
         cases = [
-            ["build", "--release", "--", "--verbose"],
-            ["check", "--clippy", "--fmt"],
+            ["build", "--flavor", "cli", "--release", "--", "--verbose"],
+            ["check", "--flavor", "desktop", "--clippy", "--fmt"],
             ["test", "mach"],
-            ["test", "rust", "--", "--nocapture"],
+            ["test", "cli"],
+            ["test", "rust", "--flavor", "desktop", "--", "--test", "runtime_smoke"],
             ["package", "macos", "--no-build"],
             ["package", "deb", "--no-build", "--version", "0.1.0"],
+            ["package", "cli", "--no-build"],
             ["fetch", "ort", "--arch", "x86_64"],
             ["fetch", "models", "--tier", "tiny"],
             ["assets", "icons"],
@@ -49,13 +52,26 @@ class MachTests(unittest.TestCase):
             ["doctor"],
         ]
         for argv in cases:
-            ns = parser.parse_args(argv)
+            ns = parse_argv(argv)
             self.assertTrue(callable(getattr(ns, "handler", None)), f"no handler for {argv}")
 
-    def test_strip_leading_double_dash(self) -> None:
-        self.assertEqual(strip_leading_double_dash(["--", "--nocapture"]), ["--nocapture"])
-        self.assertEqual(strip_leading_double_dash(["--nocapture"]), ["--nocapture"])
-        self.assertEqual(strip_leading_double_dash([]), [])
+        test_ns = parse_argv(
+            ["test", "rust", "--flavor", "desktop", "--", "--test", "runtime_smoke"]
+        )
+        self.assertEqual(test_ns.suite, "rust")
+        self.assertEqual(test_ns.flavor, "desktop")
+        self.assertEqual(test_ns.passthrough, ["--test", "runtime_smoke"])
+
+        with self.assertRaises(MachError):
+            parse_argv(["doctor", "--", "--extra"])
+
+    def test_split_passthrough(self) -> None:
+        self.assertEqual(
+            split_passthrough(["test", "rust", "--", "--", "--nocapture"]),
+            (["test", "rust"], ["--", "--nocapture"]),
+        )
+        self.assertEqual(split_passthrough(["build", "--release"]), (["build", "--release"], []))
+        self.assertEqual(split_passthrough([]), ([], []))
 
     def test_windows_ort_arch_for_target(self) -> None:
         self.assertEqual(windows_ort_arch_for_target("x86_64-pc-windows-msvc"), "x86_64")
@@ -115,6 +131,81 @@ class MachTests(unittest.TestCase):
         self.assertIn("<string>42</string>", plist)
         self.assertIn("<key>SNAPFLOW_DESKTOP_LAUNCH</key>", plist)
         self.assertIn("<key>LSUIElement</key>\n  <true/>", plist)
+
+    def test_resolve_cargo_feature_args_by_flavor_and_target(self) -> None:
+        self.assertEqual(
+            resolve_cargo_feature_args(
+                flavor="portable",
+                target="x86_64-pc-windows-msvc",
+                no_default_features=False,
+                features=None,
+            ),
+            ([], True),
+        )
+        self.assertEqual(
+            resolve_cargo_feature_args(
+                flavor="desktop",
+                target="x86_64-pc-windows-msvc",
+                no_default_features=False,
+                features=None,
+            ),
+            (["--no-default-features", "--features", "desktop"], False),
+        )
+        self.assertEqual(
+            resolve_cargo_feature_args(
+                flavor="cli",
+                target="x86_64-pc-windows-msvc",
+                no_default_features=False,
+                features=None,
+            ),
+            (["--no-default-features", "--features", "embed-ort"], True),
+        )
+        self.assertEqual(
+            resolve_cargo_feature_args(
+                flavor="cli",
+                target="x86_64-unknown-linux-gnu",
+                no_default_features=False,
+                features=None,
+            ),
+            (["--no-default-features"], False),
+        )
+        self.assertEqual(
+            resolve_cargo_feature_args(
+                flavor=None,
+                target="x86_64-pc-windows-msvc",
+                no_default_features=True,
+                features="desktop embed-ort",
+            ),
+            (["--no-default-features", "--features", "desktop embed-ort"], True),
+        )
+        with self.assertRaises(MachError):
+            resolve_cargo_feature_args(
+                flavor="cli",
+                target=None,
+                no_default_features=True,
+                features=None,
+            )
+
+    def test_test_cli_and_all_reject_conflicting_feature_flags(self) -> None:
+        for argv in [
+            ["test", "cli", "--flavor", "desktop"],
+            ["test", "all", "--no-default-features"],
+            ["test", "all", "--features", "desktop"],
+        ]:
+            ns = parse_argv(argv)
+            with self.assertRaises(MachError):
+                _reject_feature_overrides(ns)
+
+    def test_target_os_and_arch_parsing(self) -> None:
+        self.assertEqual(
+            _target_os_and_arch("x86_64-pc-windows-msvc"), ("windows", "x86_64")
+        )
+        self.assertEqual(
+            _target_os_and_arch("aarch64-apple-darwin"), ("macos", "aarch64")
+        )
+        self.assertEqual(
+            _target_os_and_arch("x86_64-unknown-linux-gnu"), ("linux", "x86_64")
+        )
 
 
 if __name__ == "__main__":

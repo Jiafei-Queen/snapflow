@@ -1,6 +1,7 @@
 //! 命令行入口与子命令分发。
 
 mod help;
+#[cfg(feature = "desktop")]
 mod launch;
 mod models;
 mod ocr;
@@ -12,6 +13,7 @@ use std::time::Instant;
 
 use help::HelpTopic;
 
+#[cfg(feature = "desktop")]
 const DESKTOP_LAUNCH_ENV: &str = "SNAPFLOW_DESKTOP_LAUNCH";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +24,7 @@ enum Dispatch<'a> {
         command: &'static str,
     },
     Version,
+    #[cfg(feature = "desktop")]
     DesktopStart {
         force_gpu: bool,
     },
@@ -34,6 +37,8 @@ pub(crate) fn print_error(error: &dyn Display) {
 }
 
 pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(feature = "desktop"))]
+    let _ = process_started;
     let args: Vec<String> = std::env::args().skip(1).collect();
     match resolve_dispatch(&args, desktop_launch_env_enabled())? {
         Dispatch::Help(topic) => {
@@ -50,33 +55,39 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
             help::print_version();
             Ok(())
         }
+        #[cfg(feature = "desktop")]
         Dispatch::DesktopStart { force_gpu } => launch::cmd_start(process_started, force_gpu),
         Dispatch::Command(command, rest) => {
             let rest_iter = rest.iter().cloned();
             match command {
+                #[cfg(feature = "desktop")]
                 "desktop start" => launch::cmd_start(
                     process_started,
                     launch::parse_force_gpu(rest_iter, "desktop start")?,
                 ),
+                #[cfg(feature = "desktop")]
                 "desktop console" => launch::cmd_console(
                     process_started,
                     launch::parse_force_gpu(rest_iter, "desktop console")?,
                 ),
+                #[cfg(feature = "desktop")]
                 "desktop background" => launch::cmd_background(
                     process_started,
                     launch::parse_force_gpu(rest_iter, "desktop background")?,
                 ),
+                #[cfg(feature = "desktop")]
                 "desktop stop" => {
                     launch::parse_no_args(rest_iter, "desktop stop")?;
                     launch::cmd_stop()
                 }
                 "ocr" => ocr::cmd_ocr(ocr::parse_options(rest_iter)?),
+                #[cfg(feature = "desktop")]
                 "capture" => launch::cmd_capture(
                     process_started,
                     launch::parse_capture_options(rest_iter)?,
                 ),
                 "models" => models::cmd_models(rest_iter),
-                #[cfg(target_os = "linux")]
+                #[cfg(all(feature = "desktop", target_os = "linux"))]
                 "clipboard-owner" => launch::cmd_clipboard_owner(rest_iter),
                 _ => unreachable!("resolve_dispatch only returns known commands"),
             }
@@ -84,10 +95,17 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
     }
 }
 
+#[cfg(feature = "desktop")]
 fn desktop_launch_env_enabled() -> bool {
     parse_truthy_env(std::env::var(DESKTOP_LAUNCH_ENV).ok().as_deref())
 }
 
+#[cfg(not(feature = "desktop"))]
+fn desktop_launch_env_enabled() -> bool {
+    false
+}
+
+#[cfg(feature = "desktop")]
 fn parse_truthy_env(value: Option<&str>) -> bool {
     matches!(
         value.map(str::trim),
@@ -108,12 +126,15 @@ fn resolve_help_topic(path: &[String]) -> Result<HelpTopic, Box<dyn std::error::
         [] => Ok(HelpTopic::Root),
         [first] => match first.as_str() {
             "help" | "-h" | "--help" => Ok(HelpTopic::Root),
+            #[cfg(feature = "desktop")]
             "desktop" => Ok(HelpTopic::Desktop),
+            #[cfg(feature = "desktop")]
             "capture" => Ok(HelpTopic::Capture),
             "ocr" => Ok(HelpTopic::Ocr),
             "models" => Ok(HelpTopic::Models),
             other => Err(format!("Unknown command: {other}; run --help for usage").into()),
         },
+        #[cfg(feature = "desktop")]
         [first, second] if first == "desktop" => match second.as_str() {
             "help" | "-h" | "--help" => Ok(HelpTopic::Desktop),
             "start" => Ok(HelpTopic::DesktopStart),
@@ -147,7 +168,10 @@ fn resolve_dispatch(
     args: &[String],
     desktop_launch_env: bool,
 ) -> Result<Dispatch<'_>, Box<dyn std::error::Error>> {
+    #[cfg(not(feature = "desktop"))]
+    let _ = desktop_launch_env;
     let Some((first, rest)) = args.split_first() else {
+        #[cfg(feature = "desktop")]
         if desktop_launch_env {
             return Ok(Dispatch::DesktopStart { force_gpu: false });
         }
@@ -169,7 +193,9 @@ fn resolve_dispatch(
             }
             Ok(Dispatch::Version)
         }
+        #[cfg(feature = "desktop")]
         "desktop" => resolve_desktop_dispatch(rest),
+        #[cfg(feature = "desktop")]
         "capture" => {
             if has_help_flag(rest) {
                 return Ok(Dispatch::Help(HelpTopic::Capture));
@@ -183,7 +209,7 @@ fn resolve_dispatch(
             Ok(Dispatch::Command("ocr", rest))
         }
         "models" => resolve_models_dispatch(rest),
-        #[cfg(target_os = "linux")]
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
         "clipboard-owner" => Ok(Dispatch::Command("clipboard-owner", rest)),
         other if other.starts_with('-') => {
             Err(format!("Unknown option: {other}; run --help for usage").into())
@@ -192,6 +218,7 @@ fn resolve_dispatch(
     }
 }
 
+#[cfg(feature = "desktop")]
 fn resolve_desktop_dispatch(rest: &[String]) -> Result<Dispatch<'_>, Box<dyn std::error::Error>> {
     let Some((subcommand, sub_rest)) = rest.split_first() else {
         return Ok(Dispatch::MissingSubcommand {
@@ -272,17 +299,28 @@ mod tests {
                 command: "snapflow",
             }
         );
+        #[cfg(feature = "desktop")]
+        {
+            assert_eq!(
+                resolve_dispatch(&empty, true).unwrap(),
+                Dispatch::DesktopStart { force_gpu: false }
+            );
+
+            let desktop = to_args(&["desktop"]);
+            assert_eq!(
+                resolve_dispatch(&desktop, true).unwrap(),
+                Dispatch::MissingSubcommand {
+                    topic: HelpTopic::Desktop,
+                    command: "desktop",
+                }
+            );
+        }
+        #[cfg(not(feature = "desktop"))]
         assert_eq!(
             resolve_dispatch(&empty, true).unwrap(),
-            Dispatch::DesktopStart { force_gpu: false }
-        );
-
-        let desktop = to_args(&["desktop"]);
-        assert_eq!(
-            resolve_dispatch(&desktop, true).unwrap(),
             Dispatch::MissingSubcommand {
-                topic: HelpTopic::Desktop,
-                command: "desktop",
+                topic: HelpTopic::Root,
+                command: "snapflow",
             }
         );
 
@@ -305,6 +343,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn parses_desktop_launch_env_values() {
         assert!(parse_truthy_env(Some("1")));
@@ -318,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn dispatches_version_and_desktop_subcommands() {
+    fn dispatches_version_and_subcommands() {
         for flag in ["-v", "--version"] {
             let args = to_args(&[flag]);
             assert_eq!(resolve_dispatch(&args, false).unwrap(), Dispatch::Version);
@@ -327,6 +366,7 @@ mod tests {
         let bad_version = to_args(&["-v", "extra"]);
         assert!(resolve_dispatch(&bad_version, false).is_err());
 
+        #[cfg(feature = "desktop")]
         for (raw, expected) in [
             (&["desktop", "start"][..], "desktop start"),
             (&["desktop", "console"][..], "desktop console"),
@@ -339,25 +379,21 @@ mod tests {
                 Dispatch::Command(expected, &[])
             );
         }
+
+        #[cfg(not(feature = "desktop"))]
+        for raw in [&["desktop"][..], &["desktop", "start"][..], &["capture"][..]] {
+            let args = to_args(raw);
+            assert!(resolve_dispatch(&args, false).is_err());
+        }
     }
 
     #[test]
     fn dispatches_root_and_subcommand_help() {
-        let cases: &[(&[&str], HelpTopic)] = &[
+        #[allow(unused_mut)]
+        let mut cases: Vec<(&[&str], HelpTopic)> = vec![
             (&["-h"], HelpTopic::Root),
             (&["--help"], HelpTopic::Root),
             (&["help"], HelpTopic::Root),
-            (&["desktop", "--help"], HelpTopic::Desktop),
-            (&["desktop", "help"], HelpTopic::Desktop),
-            (&["help", "desktop"], HelpTopic::Desktop),
-            (&["desktop", "start", "-h"], HelpTopic::DesktopStart),
-            (&["desktop", "help", "start"], HelpTopic::DesktopStart),
-            (&["help", "desktop", "start"], HelpTopic::DesktopStart),
-            (&["desktop", "console", "--help"], HelpTopic::DesktopConsole),
-            (&["desktop", "background", "-h"], HelpTopic::DesktopBackground),
-            (&["desktop", "stop", "--help"], HelpTopic::DesktopStop),
-            (&["help", "desktop", "stop"], HelpTopic::DesktopStop),
-            (&["capture", "--help"], HelpTopic::Capture),
             (&["ocr", "-h"], HelpTopic::Ocr),
             (&["help", "ocr"], HelpTopic::Ocr),
             (&["models", "--help"], HelpTopic::Models),
@@ -371,11 +407,26 @@ mod tests {
             (&["help", "models", "uninstall"], HelpTopic::ModelsUninstall),
         ];
 
+        #[cfg(feature = "desktop")]
+        cases.extend([
+            (&["desktop", "--help"][..], HelpTopic::Desktop),
+            (&["desktop", "help"][..], HelpTopic::Desktop),
+            (&["help", "desktop"][..], HelpTopic::Desktop),
+            (&["desktop", "start", "-h"][..], HelpTopic::DesktopStart),
+            (&["desktop", "help", "start"][..], HelpTopic::DesktopStart),
+            (&["help", "desktop", "start"][..], HelpTopic::DesktopStart),
+            (&["desktop", "console", "--help"][..], HelpTopic::DesktopConsole),
+            (&["desktop", "background", "-h"][..], HelpTopic::DesktopBackground),
+            (&["desktop", "stop", "--help"][..], HelpTopic::DesktopStop),
+            (&["help", "desktop", "stop"][..], HelpTopic::DesktopStop),
+            (&["capture", "--help"][..], HelpTopic::Capture),
+        ]);
+
         for (raw, expected) in cases {
             let args = to_args(raw);
             assert_eq!(
                 resolve_dispatch(&args, false).unwrap(),
-                Dispatch::Help(*expected),
+                Dispatch::Help(expected),
                 "unexpected dispatch for {raw:?}"
             );
         }

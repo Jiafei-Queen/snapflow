@@ -11,11 +11,12 @@ SnapFlow 在仓库根目录提供统一的 Python 3 构建、测试、资源与�
 
 | 命令 | 说明 |
 |------|------|
-| `./mach build [--release] [--target <TRIPLE>]` | 调用 `cargo build`；构建 64 位 Windows 目标前自动校验内嵌 ORT DLL 是否就绪 |
-| `./mach check [--clippy] [--fmt] [--target <TRIPLE>]` | 调用 `cargo check` / `cargo clippy` / `cargo fmt --check` |
-| `./mach test [rust\|mach\|all\|ocr-e2e\|translate-e2e\|macos-capture]` | 运行 Rust 测试、`mach` 自测或端到端测试套件 |
+| `./mach build [--flavor portable\|desktop\|cli] [--release] [--target <TRIPLE>]` | 调用 `cargo build`；仅在需要内嵌 ORT 的 64 位 Windows 构建前校验 `assets/ort/` |
+| `./mach check [--flavor portable\|desktop\|cli] [--clippy] [--fmt] [--target <TRIPLE>]` | 调用 `cargo check` / `cargo clippy` / `cargo fmt --check` |
+| `./mach test [rust\|cli\|mach\|all\|ocr-e2e\|translate-e2e\|macos-capture]` | 运行 Rust（完整版 / 精简 CLI）、`mach` 自测或端到端测试；`all` 同时验证 `mach` + 完整版 + 精简 CLI |
 | `./mach package macos [--no-build] [--out DIR] [--identity ID]` | 组装并签名 `dist/SnapFlow.app` |
 | `./mach package deb [--no-build] [--out DIR] [--version VER]` | 构建 `dist/snapflow_<version>_<arch>.deb` |
+| `./mach package cli [--no-build] [--out DIR] [--target TRIPLE]` | 构建精简无头 CLI 二进制并打包为 `dist/snapflow-cli-<version>-<os>-<arch>.tar.gz/.zip` |
 | `./mach fetch ort [--arch all\|x86_64\|aarch64] [--force]` | 下载并校验 Windows 64 位 ONNX Runtime 与 VC++ 运行时 DLL |
 | `./mach fetch models [--tier tiny\|small\|medium] [--out DIR]` | 下载 PP-OCRv6 ONNX 模型并生成本地模型目录 |
 | `./mach assets icons [--out DIR]` | 从 `assets/icons/src/` SVG 母版重建各平台 App 与托盘图标 |
@@ -23,10 +24,19 @@ SnapFlow 在仓库根目录提供统一的 Python 3 构建、测试、资源与�
 | `./mach dev linux-install [--bin PATH] [--data-dir DIR] [--uninstall]` | 在 Linux 下安装或卸载用户级 `.desktop` 与图标，用于验证 KDE 受限接口 |
 | `./mach doctor` | 检查本机 Rust 工具链、已安装 target、Windows ORT 状态与打包依赖 |
 
-所有 `build`、`check`、`test` 命令均支持用 `--` 透传额外参数给 Cargo，例如：
+## 构建档位（`--flavor`）
+
+| 档位 | Cargo features | 用途 |
+|------|----------------|------|
+| `portable`（默认） | `desktop,embed-ort` | 完整单二进制，包含桌面界面与 CLI；Windows 64 位内嵌 ORT 与 VC++ DLL |
+| `desktop` | `desktop`（关闭 `embed-ort`） | 桌面安装包用二进制；Windows 上由安装包随目录提供 `onnxruntime.dll` 与 VC++ 运行时，不再向 `%LOCALAPPDATA%` 解压 |
+| `cli` | Unix 无默认特性；Windows 64 位启用 `embed-ort` | 精简无头 CLI 二进制，剥离 Slint、截屏与系统桌面依赖，保留 `ocr`、`models` 与本地翻译核心 |
+
+所有 `build`、`check`、`test` 命令均支持用 `--` 将后续参数原样透传给 Cargo，例如：
 
 ```bash
-./mach test rust -- --nocapture
+./mach test rust -- --test runtime_smoke -- --nocapture
+./mach check --clippy --all-targets -- -- -D warnings
 ```
 
 ## 目录结构

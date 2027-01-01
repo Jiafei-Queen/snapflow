@@ -6,8 +6,7 @@
 use std::cell::{Cell, RefCell};
 
 use serde_json::json;
-use snapflow::console::ModelStatus;
-use snapflow::model::{ModelDir, ModelError, catalog, fetch, store};
+use snapflow::model::{ModelDir, ModelError, ModelStatus, catalog, fetch, format_bytes, store};
 use snapflow::translate::{TranslatePair, catalog as translate_catalog, store as translate_store};
 
 const EXAMPLE_IDS: [&str; 2] = ["ocr:pp-ocrv6-small:1.0.0", "translate:opus-mt-zh-en:1.0.0"];
@@ -380,10 +379,10 @@ impl ProgressPrinter {
                 Some(total) if total > 0 => format!(
                     "{}% ({}/{})",
                     (progress.downloaded.saturating_mul(100) / total).min(100),
-                    snapflow::console::format_bytes(progress.downloaded),
-                    snapflow::console::format_bytes(total)
+                    format_bytes(progress.downloaded),
+                    format_bytes(total)
                 ),
-                _ => snapflow::console::format_bytes(progress.downloaded),
+                _ => format_bytes(progress.downloaded),
             };
             eprint!("\r  Downloading {}: {}   ", progress.file, detail);
         }

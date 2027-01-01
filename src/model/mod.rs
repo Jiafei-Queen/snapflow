@@ -13,7 +13,10 @@ use sha2::{Digest, Sha256};
 pub mod catalog;
 pub mod fetch;
 pub(crate) mod staging;
+pub mod status;
 pub mod store;
+
+pub use status::{ModelStatus, format_bytes};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {

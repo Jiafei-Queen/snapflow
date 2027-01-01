@@ -1,4 +1,4 @@
-"""`mach package` subcommands: macOS .app bundle and Debian .deb package."""
+"""`mach package` subcommands: macOS .app bundle, Debian .deb package, and slim CLI archive."""
 
 from __future__ import annotations
 
@@ -6,12 +6,16 @@ import argparse
 import os
 import re
 import shutil
+import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
+from snapbuild.commands.build import ensure_windows_ort, resolve_cargo_feature_args
 from snapbuild.common import (
     REPO_ROOT,
     MachError,
+    host_arch,
     host_os,
     read_cargo_version,
     require_tool,
@@ -94,6 +98,28 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     deb_parser.set_defaults(handler=cmd_package_deb)
 
+    cli_parser = pkg_sub.add_parser(
+        "cli",
+        help="Build and archive the slim headless CLI binary into dist/",
+    )
+    cli_parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="Reuse existing release binary without running cargo build",
+    )
+    cli_parser.add_argument(
+        "--out",
+        type=Path,
+        default=REPO_ROOT / "dist",
+        help="Output directory for the CLI archive (default: dist/)",
+    )
+    cli_parser.add_argument(
+        "--target",
+        default=None,
+        help="Cargo target triple (defaults to host target)",
+    )
+    cli_parser.set_defaults(handler=cmd_package_cli)
+
     parser.set_defaults(handler=lambda _args: _print_help(parser))
 
 
@@ -161,7 +187,7 @@ def cmd_package_macos(args: argparse.Namespace) -> int:
 
     if not args.no_build:
         require_tool("cargo", "install Rust from https://rustup.rs")
-        run(["cargo", "build", "--release"])
+        run(["cargo", "build", "--release", "--no-default-features", "--features", "desktop"])
 
     binary = REPO_ROOT / "target" / "release" / BIN_NAME
     icon = REPO_ROOT / "assets" / "icons" / "app" / "macos" / "SnapFlow.icns"
@@ -251,7 +277,7 @@ def cmd_package_deb(args: argparse.Namespace) -> int:
 
     if not args.no_build:
         require_tool("cargo", "install Rust from https://rustup.rs")
-        run(["cargo", "build", "--release"])
+        run(["cargo", "build", "--release", "--no-default-features", "--features", "desktop"])
 
     binary = REPO_ROOT / "target" / "release" / BIN_NAME
     if not (binary.is_file() and os.access(binary, os.X_OK)):
@@ -391,4 +417,72 @@ Description: {SUMMARY}
         os.umask(old_umask)
 
     print(f"built {deb_path} ({PACKAGE_NAME} {version} {arch})")
+    return 0
+
+
+def _target_os_and_arch(target: str | None) -> tuple[str, str]:
+    if not target:
+        return host_os(), host_arch()
+    lower = target.lower()
+    arch = lower.split("-", 1)[0]
+    if "windows" in lower:
+        os_name = "windows"
+    elif "darwin" in lower or "apple" in lower:
+        os_name = "macos"
+    elif "linux" in lower:
+        os_name = "linux"
+    else:
+        os_name = "unknown"
+    return os_name, arch
+
+
+def cmd_package_cli(args: argparse.Namespace) -> int:
+    version = read_cargo_version()
+    target_os, target_arch = _target_os_and_arch(args.target)
+    bin_filename = f"{BIN_NAME}.exe" if target_os == "windows" else BIN_NAME
+
+    if not args.no_build:
+        require_tool("cargo", "install Rust from https://rustup.rs")
+        feature_args, embeds_ort = resolve_cargo_feature_args(
+            flavor="cli",
+            target=args.target,
+            no_default_features=False,
+            features=None,
+        )
+        ensure_windows_ort(args.target, needed=embeds_ort, skip=False)
+        cmd = ["cargo", "build", "--release"]
+        if args.target:
+            cmd.extend(["--target", args.target])
+        cmd.extend(feature_args)
+        run(cmd)
+
+    if args.target:
+        binary = REPO_ROOT / "target" / args.target / "release" / bin_filename
+    else:
+        binary = REPO_ROOT / "target" / "release" / bin_filename
+    if not binary.is_file():
+        raise MachError(
+            f"CLI release binary not found: {binary} (run without --no-build)"
+        )
+
+    out_dir = args.out.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"snapflow-cli-{version}-{target_os}-{target_arch}"
+    readme = REPO_ROOT / "README.md"
+
+    if target_os == "windows":
+        archive_path = out_dir / f"{stem}.zip"
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.write(binary, f"{stem}/{bin_filename}")
+            if readme.is_file():
+                zf.write(readme, f"{stem}/README.md")
+    else:
+        archive_path = out_dir / f"{stem}.tar.gz"
+        with tarfile.open(archive_path, "w:gz") as tf:
+            tf.add(binary, arcname=f"{stem}/{bin_filename}")
+            if readme.is_file():
+                tf.add(readme, arcname=f"{stem}/README.md")
+
+    size_mib = binary.stat().st_size / (1024 * 1024)
+    print(f"built {archive_path} (binary {size_mib:.1f} MiB)")
     return 0

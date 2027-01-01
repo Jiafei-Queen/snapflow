@@ -2,18 +2,22 @@
 
 pub mod catalog;
 mod local;
+#[cfg(feature = "desktop")]
 pub mod scene;
 pub mod segment;
 pub mod store;
+#[cfg(feature = "desktop")]
 pub mod worker;
 
 pub use catalog::TranslatePair;
 pub use local::{Language, LocalTranslator, route};
+#[cfg(feature = "desktop")]
 pub use scene::{
     OverlayItem, PreparedTranslation, RgbaImage, TranslateGeometry, place_beside,
     translate_geometry,
 };
 pub use segment::{OcrBlock, RectF, Segment};
+#[cfg(feature = "desktop")]
 pub use worker::{CropRgba, TranslateJob, TranslateReady, TranslateWorker};
 
 #[derive(Debug, thiserror::Error)]

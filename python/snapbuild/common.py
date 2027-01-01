@@ -141,13 +141,6 @@ def windows_ort_arch_for_target(target: str | None) -> str | None:
     return None
 
 
-def strip_leading_double_dash(args: list[str]) -> list[str]:
-    """Drop a leading `--` separator left by argparse.REMAINDER."""
-    if args and args[0] == "--":
-        return args[1:]
-    return args
-
-
 def _format_arg(arg: str) -> str:
     if not arg or any(ch.isspace() or ch in "\"'" for ch in arg):
         escaped = arg.replace("\\", "\\\\").replace('"', '\\"')

@@ -1,9 +1,13 @@
 # Bundled ONNX Runtime
 
-64-bit Windows builds embed the official `onnxruntime.dll` and its VC++ runtime
-dependencies via `include_bytes!`, then extract and verify them at runtime under
-`%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`. Each bundle directory name is the
-SHA-256 of `(file name + NUL + file bytes)` for each file in the listed order.
+64-bit Windows builds with the `embed-ort` feature enabled (default for single-binary
+portable and CLI flavors) embed the official `onnxruntime.dll` and its VC++ runtime
+dependencies via `include_bytes!`, extracting and verifying them at runtime under
+`%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\` if no `onnxruntime.dll` is found
+via `ORT_DYLIB_PATH` or alongside the executable. Desktop installer builds disable
+`embed-ort` and ship these DLLs directly in the application directory instead. Each
+bundle directory name is the SHA-256 of `(file name + NUL + file bytes)` for each file
+in the listed order.
 
 The DLLs are ignored by git. Fetch or repair them before building Windows targets:
 

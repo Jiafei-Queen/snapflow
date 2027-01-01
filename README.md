@@ -54,9 +54,12 @@ macOS 首次采集需要屏幕录制权限，可在控制台首次引导或首�
 # 检查本机工具链、打包工具与 Windows ORT 状态
 ./mach doctor
 
-# 构建与测试
+# 构建与测试（支持 --flavor portable|desktop|cli）
 ./mach build --release
-./mach test
+./mach test all
+
+# 精简无头 CLI 打包（不含 Slint 与桌面依赖）
+./mach package cli
 
 # macOS 应用打包（生成 dist/SnapFlow.app，正式签名与公证见文档）
 ./mach package macos

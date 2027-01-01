@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    #[cfg(feature = "desktop")]
     slint_build::compile("ui/snapflow.slint").expect("failed to compile Slint UI");
 
     // LTO 会移除 Rust 工具链自带的 compiler-rt 符号，而 macOS 上 ORT 的

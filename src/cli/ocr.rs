@@ -81,7 +81,7 @@ fn open_engine(
 ) -> Result<OcrEngine, Box<dyn std::error::Error>> {
     let model_dir = match &options.model {
         Some(path) => path.clone(),
-        None => snapflow::pipeline::default_model_dir()?,
+        None => snapflow::model::store::active_dir_from_environment()?,
     };
     let engine = OcrEngine::open_with_options(
         env,
