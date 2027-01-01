@@ -3,5 +3,7 @@
 /models
 __pycache__/
 /dist
+# Verification artifacts are generated locally.
+tools/verify/plasma-wayland/artifacts/
 # Windows ONNX Runtime / VC++ DLLs are fetched by tools/fetch_ort_runtime.py
 *.dll

@@ -36,7 +36,8 @@
 | 门户改键 | 已验证：控制台“在系统设置中配置”打开“快捷键 — 系统设置”；将剪贴板快捷键改为 `Ctrl+Alt+S` 后旧快捷键不再触发、新快捷键立即触发，重启后仍为 `Ctrl+Alt+S` |
 | 翻译动作 | 已验证：`Alt+Shift+T` 框选后出现 `SnapFlow Translate` 窗口并成为活动窗口，剪贴板内容保持不变；再次采集时翻译窗口被正确隐藏并在取消后恢复 |
 | 剪贴板属主生命周期 | 已验证：常驻实例写剪贴板后空闲仍可读，再次写入替换数据源；无驻留实例时独立属主进程在父进程退出后可读、被其他应用复制后新内容可读；旧的一次性属主进程会驻留到 600s 超时（见已知限制） |
-| 托盘 / 自启动 / 通知 | 托盘已验证 SNI 注册；控制台设置页开启“登录时启动”生成 `~/.config/autostart/snapflow.desktop`（`Exec=<bin> run`，`desktop-file-validate` 通过）；成功通知收到 `Notifications.Notify ok`。托盘菜单逐项交互与无文字/失败通知未单独验证 |
+| 托盘 / 自启动 / 通知 | 托盘 SNI 属性与 DBusMenu 菜单项（打开控制台、OCR 到剪贴板、OCR 到翻译窗口、暂停/恢复热键、退出）通过 `40-tray.sh` 逐项验证；暂停期间热键不触发、恢复后重新生效，退出释放 SNI 总线名与 KWin 临时目录。控制台设置页开启“登录时启动”生成 `~/.config/autostart/snapflow.desktop`（`Exec=<bin> run`，`desktop-file-validate` 通过）。成功、未识别到文字、采集失败三类通知载荷（summary/body/urgency/desktop-entry）通过 `50-notifications.sh` 验证；面板图标的实际鼠标点击弹出菜单仍未人工确认 |
+| 自身窗口关闭动画残影 | 已验证：`60-kwin-compat.sh` 在控制台遮挡 fixture 的场景下截图并框选原文，OCR 读取到被遮挡的 fixture 文本，未出现控制台关闭动画残影（KWin 6.7.4，1/1 次；脚本默认 5 次） |
 | 触发→覆盖可见延迟 | 常驻模式、无自身窗口、debug 构建：capture ready p50 467.8ms / p95 472.9ms（n=10）；Presented p50 530.1ms / p95 534.8ms（n=10） |
 | 确认→剪贴板延迟 | 常驻模式、OCR 模型已缓存、debug 构建：p50 490.7ms / p95 497.2ms（n=5，推理约 412–420ms，剪贴板写入约 4ms）；冷启动首次 OCR 含模型加载约 1.4s，总计约 1.9s |
 
@@ -119,6 +120,7 @@ src/platform/linux/
 - 失焦观察使用 winit Wayland 的 `WindowEvent::Focused`；只有覆盖层获得过一次焦点（激活脚本确认或 winit `Focused(true)` / `has_focus()`）后，`Focused(false)` 才报告一次 `FocusLost`。
 - `DismissFocus::RestorePrevious` 在关闭时通过 KWin 脚本把焦点还给记录的先前活动窗口（窗口已关闭则忽略）；`KeepCurrent` 不主动改焦点。随后清理 SnapFlow 覆盖窗口的 `keepAbove`/跳过任务栏/切换器状态；所有脚本执行完即卸载，不残留全局规则。
 - 关闭/取消/失败后，由 App 现有的 `HiddenWindowTracker` 按业务状态延迟恢复此前可见的普通窗口；再次触发在覆盖层/采集进行期间被忽略，不创建第二个覆盖层。
+- 常驻模式在事件循环真正启动后通过 `Timer::single_shot` 重新排空一次 `WakeHandle`，避免初始化阶段被合并的唤醒丢失，导致后续托盘、实例命令或热键事件滞留。
 
 ## 自身窗口隐藏与普通窗口激活
 
@@ -143,7 +145,20 @@ src/platform/linux/
 - GlobalShortcuts 的 host app id 注册依赖 xdg-desktop-portal 的 `org.freedesktop.host.portal.Registry`；较旧门户从终端启动且无 app id 时可能回退到 External 模式（桌面/自启动上下文有 app id 时正常）。
 - 当前不支持 HDR/10 位/浮点输出；检测到这类 `QImage::Format` 时明确拒绝。
 - 没有全局 `primary` 显示器语义；`DisplayInfo.primary` 在 KDE 后端恒为 `false`。
-- 托盘菜单逐项交互、无文字/失败通知、锁屏/恢复边界未在本轮单机测试中逐项执行；通知成功路径已验证。
+- 托盘菜单已通过 DBusMenu 协议逐项触发验证；Plasma 面板上的实际鼠标点击弹出菜单仍未人工确认。
+- 锁屏/恢复边界尚未在本轮单机测试中执行（验证脚本 `30-lock-resume.sh` 需要人工解锁，且会先验证 logind 锁屏状态来源）。
+- 多显示器/热插拔验证脚本 `20-hotplug.sh` 需要至少两个输出和人工插拔，本机单输出未执行。
+
+## 验证脚本
+
+`tools/verify/plasma-wayland/` 提供可重复的真机验证脚本与说明（见该目录 `README.md`）。脚本使用真实桌面会话、uinput 输入、KWin 窗口探针和 D-Bus 探针，不进入 release 包；产物写入该目录下被忽略的 `artifacts/`。
+
+- `10-display-mapping.sh`：输出枚举、逐输出采集、无效显示名、光标输出选择、覆盖层几何、分数缩放下的 OCR 选区映射（本机 2560×1440 / 1.0 通过）。
+- `40-tray.sh`：SNI 属性、DBusMenu 菜单项、暂停/恢复热键、覆盖层期间动作、退出清理（本机通过）。
+- `50-notifications.sh`：成功、未识别到文字、采集失败通知载荷与剪贴板保护（本机通过）。
+- `60-kwin-compat.sh`：控制台遮挡 fixture 后截图 OCR，检测关闭动画残影与 `prepare_hide` 诊断（本机 1 次迭代通过）。
+- `90-regression.sh`：真实热键触发、OCR 到剪贴板、翻译窗口、延迟日志收集（本机通过）。
+- `20-hotplug.sh`、`30-lock-resume.sh` 为交互式脚本，分别需要多输出/人工插拔和真实密码解锁，本机单输出未执行。
 
 ## 真机冒烟步骤（复验用）
 
