@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 pub mod catalog;
 pub mod fetch;
+pub(crate) mod staging;
 pub mod store;
 
 #[derive(Debug, thiserror::Error)]

@@ -1,21 +1,18 @@
 //! 模型下载、参数提取与目录安装。
 
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::catalog::ModelSpec;
-use super::{ModelDir, ModelError};
+use super::staging::{self, StagingDir};
+use super::{ModelDir, ModelError, sha256_file};
 
 const DEFAULT_REPO_BASE: &str = "https://huggingface.co/PaddlePaddle";
 const MAX_MODEL_BYTES: u64 = 4 << 30;
 const MAX_YAML_BYTES: u64 = 16 << 20;
-const PROGRESS_STEP: u64 = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallProgress {
@@ -70,17 +67,21 @@ pub fn install_with_base(
     }
 
     fs::create_dir_all(&root)?;
-    let staging = StagingDir::create(&root, spec)?;
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(600)))
-        .build()
-        .into();
+    let staging = StagingDir::create(&root, spec.name, spec.version)?;
+    let agent = staging::default_agent();
 
     let mut texts = Vec::new();
     for (task, repo) in [("det", spec.det_repo), ("rec", spec.rec_repo)] {
-        let onnx = staging.path.join(format!("{task}.onnx"));
+        let onnx = staging.path().join(format!("{task}.onnx"));
         let url = repo_url(repo_base, repo, "inference.onnx");
-        download_onnx(&agent, &url, &onnx, &format!("{task}.onnx"), &progress)?;
+        staging::download_file(
+            &agent,
+            &url,
+            &onnx,
+            &format!("{task}.onnx"),
+            MAX_MODEL_BYTES,
+            &progress,
+        )?;
         let url = repo_url(repo_base, repo, "inference.yml");
         let text = download_text(&agent, &url, &format!("{task}.yml"))?;
         texts.push(text);
@@ -88,12 +89,12 @@ pub fn install_with_base(
 
     let (det_text, rec_text) = (&texts[0], &texts[1]);
     let charset = parse_character_dict(rec_text)?;
-    let charset_path = staging.path.join("charset.txt");
+    let charset_path = staging.path().join("charset.txt");
     fs::write(&charset_path, charset.join("\n") + "\n")?;
 
     let files = [
-        ("det.onnx", staging.path.join("det.onnx")),
-        ("rec.onnx", staging.path.join("rec.onnx")),
+        ("det.onnx", staging.path().join("det.onnx")),
+        ("rec.onnx", staging.path().join("rec.onnx")),
         ("charset.txt", charset_path),
     ];
     let mut hashes = serde_json::Map::new();
@@ -101,14 +102,14 @@ pub fn install_with_base(
         hashes.insert((*name).to_string(), Value::String(sha256_file(path)?));
     }
     let manifest = build_manifest(det_text, rec_text, hashes, spec.tier)?;
-    let manifest_path = staging.path.join("manifest.json");
+    let manifest_path = staging.path().join("manifest.json");
     fs::write(
         &manifest_path,
         serde_json::to_string_pretty(&manifest)? + "\n",
     )?;
-    ModelDir::open(&staging.path)?.verify()?;
+    ModelDir::open(staging.path())?.verify()?;
 
-    let final_path = commit_staging(staging, &target, &root, spec)?;
+    let final_path = staging::commit_staging(staging, &target, &root, spec.name, spec.version)?;
     Ok(InstallOutcome::Installed(final_path))
 }
 
@@ -118,133 +119,6 @@ fn repo_url(base: &str, repo: &str, file: &str) -> String {
 
 fn absolute(path: &Path) -> Result<PathBuf, ModelError> {
     Ok(std::path::absolute(path)?)
-}
-
-struct StagingDir {
-    path: PathBuf,
-    keep: bool,
-}
-
-impl StagingDir {
-    fn create(root: &Path, spec: &ModelSpec) -> Result<Self, ModelError> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or_default();
-        let path = root.join(".staging").join(format!(
-            "{}-{}-{}-{nonce}",
-            spec.name,
-            spec.version,
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path, keep: false })
-    }
-}
-
-impl Drop for StagingDir {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = fs::remove_dir_all(&self.path);
-            if let Some(parent) = self.path.parent() {
-                let _ = fs::remove_dir(parent);
-            }
-        }
-    }
-}
-
-fn commit_staging(
-    mut staging: StagingDir,
-    target: &Path,
-    root: &Path,
-    spec: &ModelSpec,
-) -> Result<PathBuf, ModelError> {
-    let parent = root.join(spec.name);
-    fs::create_dir_all(&parent)?;
-
-    let backup = if target.exists() {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or_default();
-        let backup = root
-            .join(".staging")
-            .join(format!("backup-{}-{}-{nonce}", spec.name, spec.version));
-        fs::rename(target, &backup)?;
-        Some(backup)
-    } else {
-        None
-    };
-
-    match fs::rename(&staging.path, target) {
-        Ok(()) => {
-            staging.keep = true;
-            if let Some(parent) = staging.path.parent() {
-                let _ = fs::remove_dir(parent);
-            }
-            if let Some(backup) = backup {
-                let _ = fs::remove_dir_all(backup);
-            }
-            let _ = fs::remove_dir(root.join(".staging"));
-            Ok(target.to_path_buf())
-        }
-        Err(error) => {
-            if let Some(backup) = backup {
-                let _ = fs::rename(backup, target);
-            }
-            Err(error.into())
-        }
-    }
-}
-
-fn download_onnx(
-    agent: &ureq::Agent,
-    url: &str,
-    destination: &Path,
-    name: &str,
-    progress: &impl Fn(InstallProgress),
-) -> Result<(), ModelError> {
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|error| ModelError::Network(format!("{url}: {error}")))?;
-    let body = response.into_body();
-    let total = body.content_length();
-    let mut reader = body.into_with_config().limit(MAX_MODEL_BYTES).reader();
-    let mut output = fs::File::create(destination)?;
-    progress(InstallProgress {
-        file: name.to_string(),
-        downloaded: 0,
-        total,
-    });
-
-    let mut buffer = vec![0u8; 1 << 16];
-    let mut downloaded = 0u64;
-    let mut reported = 0u64;
-    loop {
-        let count = reader.read(&mut buffer).map_err(|error| {
-            ModelError::Network(format!("{url}: read response body failed: {error}"))
-        })?;
-        if count == 0 {
-            break;
-        }
-        output.write_all(&buffer[..count])?;
-        downloaded += count as u64;
-        if downloaded - reported >= PROGRESS_STEP {
-            reported = downloaded;
-            progress(InstallProgress {
-                file: name.to_string(),
-                downloaded,
-                total,
-            });
-        }
-    }
-    progress(InstallProgress {
-        file: name.to_string(),
-        downloaded,
-        total,
-    });
-    Ok(())
 }
 
 fn download_text(agent: &ureq::Agent, url: &str, name: &str) -> Result<String, ModelError> {
@@ -260,26 +134,6 @@ fn download_text(agent: &ureq::Agent, url: &str, name: &str) -> Result<String, M
         .map_err(|error| {
             ModelError::Network(format!("{name} ({url}): failed to read response text: {error}"))
         })
-}
-
-fn sha256_file(path: &Path) -> Result<String, ModelError> {
-    let mut source = fs::File::open(path)?;
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0u8; 1 << 20];
-    loop {
-        let count = source.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-    let digest = digest.finalize();
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Ok(out)
 }
 
 fn parse_scalar(raw: &str) -> Result<String, ModelError> {
@@ -470,11 +324,12 @@ pub fn build_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     fn fixture_yml(task: &str) -> String {
         if task == "det" {
