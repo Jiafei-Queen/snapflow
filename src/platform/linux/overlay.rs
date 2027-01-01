@@ -178,7 +178,10 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                     })));
                 }
                 self.previous_window_id = reply.previous_window_id;
-                self.activated_once = reply.active;
+                let winit_active = window
+                    .with_winit_window(|winit_window| winit_window.has_focus())
+                    .unwrap_or(false);
+                self.activated_once = reply.active || winit_active;
                 diag::log_info(
                     "overlay",
                     &format!(
@@ -206,7 +209,10 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
         // winit 在 Wayland 上通过键盘 enter/leave 发出 Focused 事件；只有在覆盖层
         // 确实获得过一次焦点后，离开才报告 FocusLost，避免首次映射过渡误取消会话。
         let alive = Arc::new(AtomicBool::new(true));
-        let activated_once = Arc::new(AtomicBool::new(self.activated_once));
+        let currently_focused = window
+            .with_winit_window(|winit_window| winit_window.has_focus())
+            .unwrap_or(false);
+        let activated_once = Arc::new(AtomicBool::new(self.activated_once || currently_focused));
         let alive_for_event = alive.clone();
         let activated_for_event = activated_once.clone();
         let on_lost = std::sync::Mutex::new(on_lost);
