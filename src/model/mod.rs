@@ -3,6 +3,7 @@
 //! 本模块不感知具体任务；前后处理参数保留为原始 JSON，由各任务模块反序列化。
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -101,12 +102,11 @@ impl ModelDir {
         Ok(self.root.join(file))
     }
 
-    /// 校验 manifest 中所有文件的 SHA-256。
+    /// 校验 manifest 中所有文件的 SHA-256（流式分块读取，避免整文件读入内存）。
     pub fn verify(&self) -> Result<(), ModelError> {
         for (file, expected) in &self.manifest.files {
             let path = self.path(file)?;
-            let data = std::fs::read(&path)?;
-            let actual = hex_sha256(&data);
+            let actual = sha256_file(&path)?;
             if !actual.eq_ignore_ascii_case(expected.trim()) {
                 return Err(ModelError::HashMismatch(file.clone()));
             }
@@ -125,12 +125,97 @@ impl ModelDir {
     }
 }
 
-fn hex_sha256(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
+pub(crate) fn sha256_file(path: &Path) -> Result<String, std::io::Error> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let digest = hasher.finalize();
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
         use std::fmt::Write;
         let _ = write!(out, "{byte:02x}");
     }
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("snapflow-model-{name}-{nonce}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn verify_streams_multi_chunk_files_and_checks_hashes() {
+        let dir = temp_dir("verify-stream");
+        let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+        let file_path = dir.join("weights.bin");
+        std::fs::write(&file_path, &payload).unwrap();
+        let expected = sha256_file(&file_path).unwrap();
+
+        let manifest = serde_json::json!({
+            "schema": 1,
+            "name": "sample",
+            "version": "1.0.0",
+            "files": { "weights.bin": expected.to_uppercase() }
+        });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let model = ModelDir::open(&dir).unwrap();
+        assert!(model.verify().is_ok());
+
+        // 篡改一个字节应触发 HashMismatch。
+        let mut tampered = payload;
+        tampered[100_000] ^= 0xFF;
+        std::fs::write(&file_path, tampered).unwrap();
+        assert!(matches!(
+            model.verify(),
+            Err(ModelError::HashMismatch(name)) if name == "weights.bin"
+        ));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn path_rejects_traversal_and_absolute_names() {
+        let dir = temp_dir("traversal");
+        let manifest = serde_json::json!({
+            "schema": 1,
+            "name": "sample",
+            "version": "1.0.0",
+            "files": { "../escape.bin": "00", "/etc/passwd": "00" }
+        });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        let model = ModelDir::open(&dir).unwrap();
+
+        assert!(matches!(
+            model.path("../escape.bin"),
+            Err(ModelError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            model.path("/etc/passwd"),
+            Err(ModelError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            model.path("missing.bin"),
+            Err(ModelError::MissingFile(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
