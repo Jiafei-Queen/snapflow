@@ -84,7 +84,6 @@ pub trait AppWindowHost {
     ) -> Result<(), WindowError>;
 
     fn focus(&mut self, window: &slint::Window) -> Result<(), WindowError>;
-    fn begin_drag(&mut self, window: &slint::Window) -> Result<(), WindowError>;
 
     /// 供 HUD 或普通窗口归还焦点。
     fn restore_previous_app(&mut self);

@@ -408,17 +408,6 @@ fn foreground(hwnd: HWND) -> Result<(), WindowError> {
     Ok(())
 }
 
-pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    // 必须走 winit 的窗口拖动：它会在 WM_EXITSIZEMOVE 后补发鼠标释放事件。
-    // 直接在 Slint 指针按下回调里发送 WM_NCLBUTTONDOWN 会让 Slint 收不到抬起，
-    // 导致指针捕获一直停留在拖动区域，光标卡在 move 且整窗只响应拖动。
-    use slint::winit_030::WinitWindowAccessor;
-    window
-        .with_winit_window(|winit_window| winit_window.drag_window())
-        .ok_or_else(|| WindowError::Native("window is not ready for dragging".into()))?
-        .map_err(|error| WindowError::Native(error.to_string()))
-}
-
 pub fn initial_cursor_position(bounds: LogicalRect, scale: f32) -> Option<(f32, f32)> {
     let mut point = POINT { x: 0, y: 0 };
     if unsafe { GetCursorPos(&mut point) } == 0 {

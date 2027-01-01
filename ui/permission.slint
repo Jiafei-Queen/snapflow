@@ -15,7 +15,6 @@ export component PermissionDialog inherits Window {
     callback primary-clicked();
     callback secondary-clicked();
     callback cancel-clicked();
-    callback drag-window();
     callback navigate(delta: int);
     callback activate();
 
@@ -156,12 +155,13 @@ export component PermissionDialog inherits Window {
         width: parent.width;
         height: 24px;
         mouse-cursor: move;
+    }
 
-        pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                root.drag-window();
-            }
-        }
+    WindowMoveArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 24px;
     }
 
     key-focus := FocusScope {

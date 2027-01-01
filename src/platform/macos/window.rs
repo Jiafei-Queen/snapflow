@@ -394,17 +394,6 @@ pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
     })
 }
 
-pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    let mtm = MainThreadMarker::new()
-        .ok_or_else(|| WindowError::Native("drag is not on main thread".into()))?;
-    let event = NSApplication::sharedApplication(mtm)
-        .currentEvent()
-        .ok_or_else(|| WindowError::Native("no current mouse event".into()))?;
-    with_window(window, |ns_window| {
-        ns_window.performWindowDragWithEvent(&event);
-    })
-}
-
 pub fn restore_previous_app() {
     let previous = PREVIOUS_APP.with(|slot| slot.borrow_mut().take());
     if let Some(app) = previous {

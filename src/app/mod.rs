@@ -436,15 +436,6 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
             }
         }
     });
-    app.borrow().permission_dialog.on_drag_window({
-        let weak = weak.clone();
-        move || {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().begin_drag_permission();
-            }
-        }
-    });
-
     app.borrow().translate_window.on_close_clicked({
         let weak = weak.clone();
         move || {
@@ -474,23 +465,6 @@ fn wire_ui(app: &Rc<RefCell<App>>) {
         move || {
             if let Some(app) = weak.upgrade() {
                 app.borrow_mut().toggle_translate_original();
-            }
-        }
-    });
-    app.borrow().translate_window.on_drag_window({
-        let weak = weak.clone();
-        move || {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().begin_drag_translate();
-            }
-        }
-    });
-
-    app.borrow().console_window.on_drag_window({
-        let weak = weak.clone();
-        move || {
-            if let Some(app) = weak.upgrade() {
-                app.borrow_mut().begin_drag_console();
             }
         }
     });
@@ -1476,28 +1450,13 @@ impl App {
             }
             WindowRole::Console => {
                 if self.console_visible {
+                    if let Err(error) = self.window_host.focus(self.console_window.window()) {
+                        eprintln!("Failed to focus console window: {error}");
+                    }
                     self.console_window.invoke_grab_focus();
                 }
             }
             WindowRole::Overlay | WindowRole::Hud => {}
-        }
-    }
-
-    fn begin_drag_permission(&mut self) {
-        if let Err(error) = self.window_host.begin_drag(self.permission_dialog.window()) {
-            eprintln!("Failed to drag permission window: {error}");
-        }
-    }
-
-    fn begin_drag_translate(&mut self) {
-        if let Err(error) = self.window_host.begin_drag(self.translate_window.window()) {
-            eprintln!("Failed to drag translation window: {error}");
-        }
-    }
-
-    fn begin_drag_console(&mut self) {
-        if let Err(error) = self.window_host.begin_drag(self.console_window.window()) {
-            eprintln!("Failed to drag console window: {error}");
         }
     }
 

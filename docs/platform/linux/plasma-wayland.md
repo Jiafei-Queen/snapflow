@@ -132,6 +132,7 @@ src/platform/linux/
 - 隐藏自身窗口后，App 不立即阻塞查询，而是通过 10ms 事件循环 Timer 让 winit 完成 Wayland 销毁/提交，再调用 `sync_hidden_windows`。
 - `kde_sync_hidden_windows` 通过 KWin 脚本检查 `workspace.stackingOrder` 中是否还存在不可忽略的 SnapFlow 自身窗口（`visibleCount == 0`）；屏障最多等待约 600ms，确认后返回已同步，超时或查询失败返回 `Ok(false)`、保持窗口隐藏到覆盖层会话结束并记录诊断。
 - `kde_activate_window` 通过 KWin 桥按 PID + app_id + 固定角色标题激活 SnapFlow 自己的控制台/结果/翻译/对话框窗口；标题取不到或脚本失败时记录诊断并降级为 winit `focus_window()`，不阻断结果展示。
+- 控制台/权限/翻译窗口的自定义标题栏使用 Slint `WindowMoveArea`，仅在拖动超过阈值后触发 winit `start_window_move`；不在 `TouchArea` 的按下回调里直接调用 `drag_window()`，避免合成器接管移动后 Slint 保留鼠标捕获、光标卡在 move 且整窗只能拖动而按钮无法点击。控制台从隐藏恢复并收到 `WindowPresented(Console)` 后会通过 KWin 重新聚焦。
 
 ## 热键门户
 

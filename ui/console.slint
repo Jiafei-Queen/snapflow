@@ -298,7 +298,6 @@ export component ConsoleWindow inherits Window {
     in property <string> toast-text;
     in property <bool> has-toast;
 
-    callback drag-window();
     callback close-clicked();
     callback quit-clicked();
     callback navigate(page: int);
@@ -463,18 +462,19 @@ export component ConsoleWindow inherits Window {
                 }
             }
 
-            drag-touch := TouchArea {
+            TouchArea {
                 x: 0;
                 y: 0;
                 width: parent.width - 72px;
                 height: 40px;
                 mouse-cursor: move;
+            }
 
-                pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                        root.drag-window();
-                    }
-                }
+            WindowMoveArea {
+                x: 0;
+                y: 0;
+                width: parent.width - 72px;
+                height: 40px;
             }
         }
 

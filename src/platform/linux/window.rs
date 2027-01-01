@@ -121,14 +121,6 @@ pub fn prepare_hide_own_windows() -> Result<(), WindowError> {
     }
 }
 
-/// 自定义无边框标题栏拖动：通过 winit `drag_window()` 交给显示服务器处理。
-pub fn begin_window_drag(window: &slint::Window) -> Result<(), WindowError> {
-    window
-        .with_winit_window(|winit_window| winit_window.drag_window())
-        .ok_or_else(|| WindowError::failed("window is not ready for dragging"))?
-        .map_err(|error| WindowError::failed(error.to_string()))
-}
-
 /// 聚焦普通窗口：优先走桌面激活后端（带 xdg-activation token），否则回退到 winit `focus_window()`。
 pub fn focus_window(window: &slint::Window) -> Result<(), WindowError> {
     let token = take_activation_token();

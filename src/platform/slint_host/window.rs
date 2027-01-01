@@ -50,10 +50,6 @@ impl AppWindowHost for SlintAppWindowHost {
         self.runtime.focus_window(window)
     }
 
-    fn begin_drag(&mut self, window: &slint::Window) -> Result<(), WindowError> {
-        self.runtime.begin_window_drag(window)
-    }
-
     fn restore_previous_app(&mut self) {
         self.runtime.restore_previous_app();
     }
