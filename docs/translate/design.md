@@ -44,6 +44,7 @@
 
 > 启用批量束搜索（`beam=4`）后，在保持 108 MB int8 权重与 ~800 MB 峰值 RSS 不变的前提下，消除了 `Cancel → 取消( L)`、漏译分句等典型贪心劣化，英→中评测集与 `fp32 + beam=4` 译文的逐字一致率由 42.9% 提升至 71.4%；单句延迟与贪心持平或更短，多段整图保持在 ~360–380 ms。
 > 旧版无缓存 `decoder.onnx` 仍可通过多段批处理获益；重新执行 `snapflow models install translate:opus-mt-<pair>:1.0.0 --force` 可升级至合并式 KV 缓存权重。
+> 本地 Opus-MT 保持在 CPU 上执行，不启用 macOS CoreML GPU；完整分区诊断与对比数据见 [CoreML GPU 评估记录](coreml-gpu-evaluation.md)。
 
 ### 语言路由与预处理
 
