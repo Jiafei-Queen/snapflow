@@ -19,6 +19,7 @@ use crate::platform::contract::{
     HotkeyEvent, HotkeyEventSink, HotkeyMode, HotkeyService,
 };
 use crate::platform::linux::diag;
+use crate::platform::linux::session::DesktopEnvironment;
 
 const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -140,10 +141,15 @@ pub struct PortalHotkeyService {
     desired: HotkeyBindings,
 }
 
+fn should_bind_on_startup(desktop: &DesktopEnvironment, has_persisted: bool) -> bool {
+    !has_persisted || *desktop == DesktopEnvironment::Kde
+}
+
 impl PortalHotkeyService {
     pub fn connect(
         sink: HotkeyEventSink,
         initial_bindings: &HotkeyBindings,
+        desktop: &DesktopEnvironment,
     ) -> Result<Self, HotkeyError> {
         let started = Instant::now();
         let (init_tx, init_rx) = mpsc::channel();
@@ -203,15 +209,17 @@ impl PortalHotkeyService {
             cmd_rx,
         )?;
 
+        let has_persisted = existing_effective.is_some();
         if let Some(existing) = existing_effective {
             sink(HotkeyEvent::Applied {
                 effective: existing,
             });
         }
-        // 即使 ListShortcuts 已返回持久化绑定，也必须重新 BindShortcuts：
         // xdg-desktop-portal-kde 在新会话里只有 BindShortcuts 才会重新激活
-        // KGlobalAccel 动作；配置未变化时门户会立即确认而不重复弹窗。
-        let _ = cmd_tx.send(WorkerCommand::Bind(init_bindings));
+        // KGlobalAccel 动作；其他门户已有持久化绑定时不主动重绑，避免重复弹窗。
+        if should_bind_on_startup(desktop, has_persisted) {
+            let _ = cmd_tx.send(WorkerCommand::Bind(init_bindings));
+        }
 
         Ok(Self {
             version,
@@ -772,5 +780,15 @@ mod tests {
         assert_eq!(action_from_id(ACTION_CLIPBOARD_ID), Some(HotkeyAction::OcrToClipboard));
         assert_eq!(action_from_id(ACTION_TRANSLATE_ID), Some(HotkeyAction::OcrToTranslate));
         assert_eq!(action_from_id("unknown"), None);
+    }
+
+    #[test]
+    fn startup_rebind_policy_keeps_kde_active_without_rebinding_other_persisted_portals() {
+        assert!(should_bind_on_startup(&DesktopEnvironment::Kde, false));
+        assert!(should_bind_on_startup(&DesktopEnvironment::Kde, true));
+        assert!(should_bind_on_startup(&DesktopEnvironment::Gnome, false));
+        assert!(!should_bind_on_startup(&DesktopEnvironment::Gnome, true));
+        assert!(should_bind_on_startup(&DesktopEnvironment::Hyprland, false));
+        assert!(!should_bind_on_startup(&DesktopEnvironment::Hyprland, true));
     }
 }

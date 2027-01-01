@@ -53,7 +53,7 @@ pub fn create_hotkey_service(
             Ok(Box::new(ManagedHotkeyService::new(sink, bindings)?))
         }
         LinuxHotkeyStrategy::WaylandPortal => {
-            match portal::PortalHotkeyService::connect(sink.clone(), bindings) {
+            match portal::PortalHotkeyService::connect(sink.clone(), bindings, &session.desktop) {
                 Ok(service) => Ok(Box::new(service)),
                 Err(error) if error.is_unavailable() || error.kind() == crate::platform::contract::ErrorKind::Unsupported => {
                     diag::log_error(
