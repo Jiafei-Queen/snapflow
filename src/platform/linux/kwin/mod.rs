@@ -7,6 +7,7 @@
 //! - `window`：覆盖层/普通 SnapFlow 窗口的定位与激活辅助
 
 pub mod bridge;
+pub mod capture;
 pub mod script;
 
 use std::fmt;

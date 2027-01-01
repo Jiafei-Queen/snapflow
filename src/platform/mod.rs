@@ -73,7 +73,12 @@ pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError>
     Ok(Box::new(windows::WindowsCapture::new()))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError> {
+    linux::create_capture_backend()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn create_capture_backend() -> Result<Box<dyn CaptureBackend>, CaptureError> {
     Err(CaptureError::Unavailable(
         "capture backend is not implemented on this platform".into(),

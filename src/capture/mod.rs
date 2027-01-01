@@ -294,6 +294,9 @@ pub enum CaptureError {
     #[error("invalid region: region {rect:?} in frame {frame:?}")]
     InvalidRegion { frame: (u32, u32), rect: PixelRect },
 
+    #[error("capture permission denied: {0}")]
+    Denied(String),
+
     #[error("capture backend unavailable: {0}")]
     Unavailable(String),
 
