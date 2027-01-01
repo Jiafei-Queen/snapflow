@@ -1094,6 +1094,9 @@ impl App {
                 generation,
                 outcome,
             } => self.handle_capture_ready(generation, outcome),
+            AppEvent::HiddenWindowsSettled { generation } => {
+                self.handle_hidden_windows_settled(generation)
+            }
             AppEvent::OcrReady(ready) => self.handle_ocr_ready(ready),
             AppEvent::TranslateReady(ready) => self.handle_translate_ready(ready),
             AppEvent::Overlay(event) => self.handle_overlay_event(event),
@@ -1211,7 +1214,12 @@ impl App {
         self.awaiting_capture = None;
         self.generation = self.generation.wrapping_add(1).max(1);
         let generation = self.generation;
+        self.diag = SessionDiag {
+            triggered_at: Some(Instant::now()),
+            ..SessionDiag::default()
+        };
 
+        let mut needs_hidden_sync = false;
         if self.capture_service.capabilities().excludes_own_windows {
             self.hide_translate_without_restore();
             self.hide_console_without_restore();
@@ -1223,6 +1231,11 @@ impl App {
                 console_was_visible,
                 translate_was_visible,
             );
+            if hid_any {
+                if let Err(error) = self.window_host.prepare_hide_own_windows() {
+                    eprintln!("Warning: failed to prepare hidden windows before capture: {error}");
+                }
+            }
             if console_was_visible {
                 self.clear_hotkey_capture();
                 let _ = self.console_window.hide();
@@ -1232,22 +1245,40 @@ impl App {
                 let _ = self.translate_window.hide();
                 self.translate_visible = false;
             }
-            if hid_any
-                && let Err(error) = self.window_host.sync_hidden_windows()
-            {
-                eprintln!("Warning: failed to synchronize hidden windows before capture: {error}");
-            }
+            needs_hidden_sync = hid_any;
+        }
+
+        if needs_hidden_sync {
+            // 不能在隐藏后立刻在 UI 线程阻塞查询合成器：Wayland 下需要让事件循环
+            // 至少转一轮，winit 才能完成隐藏窗口的 xdg-toplevel 销毁/提交。
+            self.awaiting_capture = Some(CaptureWait { generation });
+            let sink = self.sink.clone();
+            slint::Timer::single_shot(Duration::from_millis(10), move || {
+                sink.emit(AppEvent::HiddenWindowsSettled { generation });
+            });
+            return;
+        }
+        self.complete_start_capture(generation, false);
+    }
+
+    fn handle_hidden_windows_settled(&mut self, generation: u64) {
+        if self.awaiting_capture.as_ref().map(|wait| wait.generation) != Some(generation) {
+            return;
+        }
+        self.complete_start_capture(generation, true);
+    }
+
+    fn complete_start_capture(&mut self, generation: u64, sync_hidden: bool) {
+        if sync_hidden
+            && let Err(error) = self.window_host.sync_hidden_windows()
+        {
+            eprintln!("Warning: failed to synchronize hidden windows before capture: {error}");
         }
 
         if let Some(token) = self.pending_activation_token.take() {
             self.window_host.set_activation_token(Some(token));
         }
 
-        let now = Instant::now();
-        self.diag = SessionDiag {
-            triggered_at: Some(now),
-            ..SessionDiag::default()
-        };
         let target = std::mem::replace(&mut self.pending_target, CaptureTarget::Auto);
         self.awaiting_capture = Some(CaptureWait { generation });
         if let Err(error) = self.capture_service.trigger(generation, target) {

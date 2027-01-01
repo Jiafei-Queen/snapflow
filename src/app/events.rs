@@ -31,6 +31,9 @@ pub enum AppEvent {
         generation: u64,
         outcome: Result<PreparedCapture, CaptureError>,
     },
+    HiddenWindowsSettled {
+        generation: u64,
+    },
     OcrReady(OcrReady),
     TranslateReady(TranslateReady),
     Overlay(OverlayEvent),

@@ -341,6 +341,18 @@ impl SlintWindowRuntime {
         }
     }
 
+    pub fn prepare_hide_own_windows(&self) -> Result<(), WindowError> {
+        let _guard = self.state.borrow();
+        #[cfg(target_os = "linux")]
+        {
+            crate::platform::linux::window::prepare_hide_own_windows()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(())
+        }
+    }
+
     pub fn sync_hidden_windows(&self) -> Result<(), WindowError> {
         let _guard = self.state.borrow();
         #[cfg(target_os = "linux")]

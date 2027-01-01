@@ -91,6 +91,11 @@ pub trait AppWindowHost {
 
     fn cancel_queued_presentation(&mut self);
 
+    /// 在隐藏自身窗口前调用平台准备钩子（例如让合成器跳过关闭动画）。
+    fn prepare_hide_own_windows(&mut self) -> Result<(), WindowError> {
+        Ok(())
+    }
+
     /// 当采集后端 `excludes_own_windows == false` 时，在提交抓屏前确认自身窗口隐藏已生效。
     /// macOS / Windows 走系统级排除，默认无操作。
     fn sync_hidden_windows(&mut self) -> Result<(), WindowError> {

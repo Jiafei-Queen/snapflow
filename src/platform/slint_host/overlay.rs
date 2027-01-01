@@ -35,6 +35,11 @@ pub(crate) trait SlintOverlayPlatform {
 
     fn cancel_presentation(&mut self);
 
+    /// 平台在每次覆盖层关闭后需要销毁并重建窗口（如 Wayland 隐藏会销毁 xdg-toplevel）。
+    fn recreate_window_on_present(&self) -> bool {
+        false
+    }
+
     fn activate_window(&mut self, window: &slint::Window) -> Result<(), OverlayError>;
 
     fn focus_lost_observer(
@@ -173,7 +178,7 @@ impl SharedOverlayState {
 }
 
 pub struct SlintOverlayHost {
-    overlay: Overlay,
+    overlay: Option<Overlay>,
     state: Rc<RefCell<SharedOverlayState>>,
     target_id: u64,
     pending_render_generation: Arc<Mutex<Option<u64>>>,
@@ -202,7 +207,7 @@ impl SlintOverlayHost {
         let target_id = register_render_target(Rc::downgrade(&state));
         let pending_render_generation = Arc::new(Mutex::new(None));
         let mut host = Self {
-            overlay,
+            overlay: Some(overlay),
             state,
             target_id,
             pending_render_generation,
@@ -211,6 +216,19 @@ impl SlintOverlayHost {
         host.wire_callbacks();
         host.install_render_probe();
         Ok(host)
+    }
+
+    fn overlay(&self) -> &Overlay {
+        self.overlay.as_ref().expect("overlay component initialized")
+    }
+
+    fn create_overlay_component(&mut self) -> Result<(), OverlayError> {
+        let overlay = Overlay::new().map_err(|error| OverlayError::failed(error.to_string()))?;
+        self.overlay = Some(overlay);
+        self.wire_callbacks();
+        self.render_probe_installed = false;
+        self.install_render_probe();
+        Ok(())
     }
 
     fn wire_callbacks(&self) {
@@ -236,25 +254,25 @@ impl SlintOverlayHost {
             }
         };
 
-        self.overlay.on_pointer_down({
+        self.overlay().on_pointer_down({
             let state = self.state.clone();
             move |x, y| emit_pointer(&state, PointerPhase::Down, x, y)
         });
-        self.overlay.on_pointer_move({
+        self.overlay().on_pointer_move({
             let state = self.state.clone();
             move |x, y| emit_pointer(&state, PointerPhase::Move, x, y)
         });
-        self.overlay.on_pointer_up({
+        self.overlay().on_pointer_up({
             let state = self.state.clone();
             move |x, y| emit_pointer(&state, PointerPhase::Up, x, y)
         });
-        self.overlay.on_pointer_cancel({
+        self.overlay().on_pointer_cancel({
             let state = self.state.clone();
             move || emit_pointer(&state, PointerPhase::Cancel, 0.0, 0.0)
         });
 
-        let weak_overlay = self.overlay.as_weak();
-        self.overlay.on_pointer_hover(move |x, y| {
+        let weak_overlay = self.overlay().as_weak();
+        self.overlay().on_pointer_hover(move |x, y| {
             if let Some(ui) = weak_overlay.upgrade() {
                 ui.set_cursor_x(x);
                 ui.set_cursor_y(y);
@@ -262,7 +280,7 @@ impl SlintOverlayHost {
             }
         });
 
-        self.overlay.on_key_input({
+        self.overlay().on_key_input({
             let state = self.state.clone();
             move |key, shift| {
                 let event = {
@@ -291,7 +309,7 @@ impl SlintOverlayHost {
         // Slint 的 rendering notifier 在渲染回调中触发；用 `invoke_from_event_loop`
         // 切回事件循环再访问主线程状态，避免渲染期重入借用。
         let result = self
-            .overlay
+            .overlay()
             .window()
             .set_rendering_notifier(move |render_state, _| {
                 if matches!(render_state, RenderingState::AfterRendering)
@@ -316,7 +334,7 @@ impl SlintOverlayHost {
     }
 
     fn apply_visual(&self, visual: &OverlayVisual) {
-        let overlay = &self.overlay;
+        let overlay = self.overlay();
         overlay.set_has_selection(visual.has_selection);
         overlay.set_mask_top(to_ui_rect(visual.mask_top));
         overlay.set_mask_bottom(to_ui_rect(visual.mask_bottom));
@@ -355,8 +373,16 @@ impl SlintOverlayHost {
             state.focus_guard = None;
             state.cancel_own_presentation();
         }
-        let _ = self.overlay.hide();
-        self.overlay.set_frame(Image::default());
+        if let Some(overlay) = &self.overlay {
+            let _ = overlay.hide();
+            overlay.set_frame(Image::default());
+        }
+        let recreate = self.state.borrow().platform.recreate_window_on_present();
+        if recreate {
+            // Wayland 上隐藏窗口会销毁底层 xdg-toplevel，Slint/winit 无法复用该窗口对象；
+            // 释放组件，下次呈现时创建全新的顶层窗口。
+            self.overlay = None;
+        }
         self.state.borrow_mut().platform.finish_dismiss(focus);
     }
 }
@@ -397,15 +423,20 @@ impl OverlayHost for SlintOverlayHost {
             state.cancel_own_presentation();
             state.active_generation.take().is_some()
         };
-        if was_active {
-            let _ = self.overlay.hide();
+        if was_active && let Some(overlay) = &self.overlay {
+            let _ = overlay.hide();
+        }
+        let recreate_window = self.state.borrow().platform.recreate_window_on_present();
+        if recreate_window && (was_active || self.overlay.is_none()) {
+            self.overlay = None;
+            self.create_overlay_component()?;
         }
 
         let image = match pixels {
             OverlayPixels::Rgba(frame) => Image::from_rgba8(frame.to_slint_buffer()),
         };
-        self.overlay.set_frame(image);
-        self.overlay.set_has_cursor(true);
+        self.overlay().set_frame(image);
+        self.overlay().set_has_cursor(true);
 
         let bounds = display.logical_bounds;
         let (cursor_x, cursor_y) = self
@@ -414,13 +445,13 @@ impl OverlayHost for SlintOverlayHost {
             .platform
             .initial_cursor_position(&display)
             .unwrap_or((bounds.width as f32 / 2.0, bounds.height as f32 / 2.0));
-        self.overlay.set_cursor_x(cursor_x);
-        self.overlay.set_cursor_y(cursor_y);
+        self.overlay().set_cursor_x(cursor_x);
+        self.overlay().set_cursor_y(cursor_y);
 
         self.state
             .borrow_mut()
             .platform
-            .configure_geometry(self.overlay.window(), &display);
+            .configure_geometry(self.overlay().window(), &display);
         self.apply_visual(&initial_visual);
 
         if !self.render_probe_installed {
@@ -440,12 +471,12 @@ impl OverlayHost for SlintOverlayHost {
             self.set_pending_render_generation(Some(generation));
         }
 
-        let weak_overlay = self.overlay.as_weak();
+        let weak_overlay = self.overlay().as_weak();
         let target_id = self.target_id;
         let present_pending = Rc::new(Cell::new(true));
         let pending_for_callback = present_pending.clone();
         let prepare_result = self.state.borrow_mut().platform.prepare_present(
-            self.overlay.window(),
+            self.overlay().window(),
             &display,
             Box::new(move |outcome| {
                 // 平台已消费本次待呈现槽位，后续覆盖层销毁不得误取消其他窗口的待呈现任务。
@@ -464,11 +495,11 @@ impl OverlayHost for SlintOverlayHost {
         }
         self.state.borrow_mut().platform_present_pending = Some(present_pending);
 
-        if let Err(error) = self.overlay.show() {
+        if let Err(error) = self.overlay().show() {
             self.teardown_active(DismissFocus::KeepCurrent);
             return Err(OverlayError::failed(error.to_string()));
         }
-        self.overlay.window().request_redraw();
+        self.overlay().window().request_redraw();
 
         Ok(())
     }

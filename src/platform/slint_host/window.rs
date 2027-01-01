@@ -62,6 +62,10 @@ impl AppWindowHost for SlintAppWindowHost {
         self.runtime.cancel_queued_presentation();
     }
 
+    fn prepare_hide_own_windows(&mut self) -> Result<(), WindowError> {
+        self.runtime.prepare_hide_own_windows()
+    }
+
     fn sync_hidden_windows(&mut self) -> Result<(), WindowError> {
         self.runtime.sync_hidden_windows()
     }

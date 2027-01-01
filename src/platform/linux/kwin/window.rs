@@ -18,6 +18,37 @@ pub struct OverlayActivationRequest {
     pub output_name: Option<String>,
 }
 
+/// 生成查询当前活动窗口的脚本（在覆盖层映射前调用）。
+///
+/// 返回 `windowId` 为触发前活动窗口的 `internalId`；覆盖层自身尚未映射时应为外部应用
+/// 或 SnapFlow 之前的普通窗口。
+pub fn build_active_window_script(pid: u32) -> String {
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowActive = workspace.activeWindow;
+if (!__snapflowActive) {{
+  return {{ windowId: null }};
+}}
+return {{
+  windowId: String(__snapflowActive.internalId),
+  pid: Number(__snapflowActive.pid),
+  own: Number(__snapflowActive.pid) === __snapflowPid
+}};
+"#
+    )
+}
+
+/// 解析活动窗口脚本结果；空值视为没有可恢复的先前窗口。
+pub fn parse_active_window_reply(value: &Value) -> Option<String> {
+    value
+        .get("windowId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(ToString::to_string)
+}
+
 /// 生成定位、全屏/置顶并激活 SnapFlow 覆盖窗口的 JS body。
 ///
 /// `x`/`y`/`width`/`height` 来自 Wayland 逻辑几何，作为 KWin 输出匹配失败时的几何兜底。
@@ -240,6 +271,31 @@ pub fn activate_own_window(pid: u32, title: &str) -> Result<(), KWinError> {
     Ok(())
 }
 
+/// 生成隐藏前准备脚本：仅对 SnapFlow 自己的可见窗口跳过关闭动画。
+pub fn build_prepare_hide_script(pid: u32, app_id: &str) -> String {
+    let app_id = js_string_literal(&app_id.to_ascii_lowercase());
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowAppId = {app_id};
+var __snapflowPrepared = 0;
+var __snapflowWindows = workspace.stackingOrder || [];
+for (var i = 0; i < __snapflowWindows.length; i++) {{
+  var window = __snapflowWindows[i];
+  if (!window || Number(window.pid) !== __snapflowPid) continue;
+  if (String(window.resourceClass || "").toLowerCase() !== __snapflowAppId) continue;
+  if (window.deleted || window.minimized || window.hidden) continue;
+  try {{
+    window.skipsCloseAnimation = true;
+    __snapflowPrepared++;
+  }} catch (error) {{
+  }}
+}}
+return {{ prepared: __snapflowPrepared }};
+"#
+    )
+}
+
 /// 生成检查 SnapFlow 自己窗口是否仍对 KWin 可见的脚本。
 pub fn build_hidden_windows_check_script(pid: u32, app_id: &str) -> String {
     let app_id = js_string_literal(&app_id.to_ascii_lowercase());
@@ -389,6 +445,26 @@ mod tests {
         assert!(script.contains("Number(window.pid) !== __snapflowPid"));
     }
     #[test]
+    fn active_window_script_parses_id_and_ignores_blank_values() {
+        let script = build_active_window_script(77);
+        assert!(script.contains("var __snapflowPid = 77;"));
+        assert!(script.contains("workspace.activeWindow"));
+        assert_eq!(
+            parse_active_window_reply(&serde_json::json!({"windowId": "{abc}", "pid": 123})),
+            Some("{abc}".into())
+        );
+        assert_eq!(
+            parse_active_window_reply(&serde_json::json!({"windowId": null})),
+            None
+        );
+        assert_eq!(
+            parse_active_window_reply(&serde_json::json!({"windowId": "  "})),
+            None
+        );
+        assert_eq!(parse_active_window_reply(&serde_json::json!({})), None);
+    }
+
+    #[test]
     fn activate_window_script_matches_own_role_and_restores_minimized() {
         let script = build_activate_window_script(99, "snapflow", "SnapFlow Translate");
         assert!(script.contains("var __snapflowPid = 99;"));
@@ -398,6 +474,15 @@ mod tests {
         assert!(script.contains("__snapflowTarget.minimized = false"));
         assert!(script.contains("workspace.activeWindow = __snapflowTarget"));
     }
+    #[test]
+    fn prepare_hide_script_targets_only_own_visible_windows() {
+        let script = build_prepare_hide_script(31, "snapflow");
+        assert!(script.contains("var __snapflowPid = 31;"));
+        assert!(script.contains("window.skipsCloseAnimation = true"));
+        assert!(script.contains("window.deleted || window.minimized || window.hidden"));
+        assert!(script.contains("return { prepared: __snapflowPrepared };"));
+    }
+
     #[test]
     fn hidden_windows_check_reports_only_visible_own_windows() {
         let script = build_hidden_windows_check_script(12, "snapflow");

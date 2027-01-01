@@ -19,8 +19,9 @@ use crate::platform::linux::diag;
 use crate::platform::linux::kwin::bridge::KWinBridge;
 use crate::platform::linux::kwin::capture::{CURSOR_POSITION_SCRIPT, parse_cursor_reply};
 use crate::platform::linux::kwin::window::{
-    OverlayActivationRequest, build_activate_overlay_script, build_cleanup_overlay_script,
-    build_restore_focus_script, kwin_error_to_overlay, parse_activation_reply,
+    OverlayActivationRequest, build_activate_overlay_script, build_active_window_script,
+    build_cleanup_overlay_script, build_restore_focus_script, kwin_error_to_overlay,
+    parse_activation_reply, parse_active_window_reply,
 };
 use crate::platform::slint_host::FocusGuard;
 use crate::platform::slint_host::overlay::SlintOverlayPlatform;
@@ -52,6 +53,33 @@ impl KdeOverlayPlatform {
             self.bridge = Some(KWinBridge::shared().map_err(kwin_error_to_overlay)?);
         }
         Ok(self.bridge.as_ref().expect("bridge initialized"))
+    }
+
+    /// 在覆盖窗口映射前记录当前活动窗口，避免 xdg-toplevel 映射后自动成为 activeWindow
+    /// 导致 KWin 脚本只能看到自己而丢失“触发前活动窗口”。
+    fn capture_previous_window_id(&mut self) -> Option<String> {
+        let bridge = match self.ensure_bridge() {
+            Ok(bridge) => bridge.clone(),
+            Err(error) => {
+                diag::log_info(
+                    "overlay",
+                    &format!("cannot capture previous active window before overlay: {error}"),
+                );
+                return None;
+            }
+        };
+        let pid = std::process::id();
+        let script = build_active_window_script(pid);
+        match bridge.run_script(script, OVERLAY_SCRIPT_TIMEOUT) {
+            Ok(value) => parse_active_window_reply(&value),
+            Err(error) => {
+                diag::log_info(
+                    "overlay",
+                    &format!("cannot query previous active window before overlay: {error}"),
+                );
+                None
+            }
+        }
     }
 }
 
@@ -92,11 +120,14 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
         on_presented: Box<dyn FnOnce(Result<(), OverlayError>)>,
     ) -> Result<(), OverlayError> {
         self.target = Some(display.clone());
-        self.previous_window_id = None;
+        self.previous_window_id = self.capture_previous_window_id();
         self.activated_once = false;
         // 激活与目标输出全屏在 SlintOverlayHost 的下一步事件循环中通过
-        // `activate_window` 执行（此时窗口已经 show 并映射）。
-        on_presented(Ok(()));
+        // `activate_window` 执行（此时窗口已经 show 并映射）。延迟到下一轮事件循环，
+        // 让 winit 的 about_to_wait 先创建/映射新建或重新显示的 Wayland 窗口。
+        slint::Timer::single_shot(Duration::from_millis(50), move || {
+            on_presented(Ok(()));
+        });
         Ok(())
     }
 
@@ -104,6 +135,10 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
         self.target = None;
         self.previous_window_id = None;
         self.activated_once = false;
+    }
+
+    fn recreate_window_on_present(&self) -> bool {
+        true
     }
 
     fn activate_window(&mut self, window: &slint::Window) -> Result<(), OverlayError> {
@@ -177,7 +212,9 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                         "KWin failed to position the SnapFlow overlay".into()
                     })));
                 }
-                self.previous_window_id = reply.previous_window_id;
+                if self.previous_window_id.is_none() {
+                    self.previous_window_id = reply.previous_window_id;
+                }
                 let winit_active = window
                     .with_winit_window(|winit_window| winit_window.has_focus())
                     .unwrap_or(false);
@@ -257,6 +294,7 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false);
                         if restored {
+                            diag::log_info("overlay", "restored previous focus window");
                             Ok(())
                         } else {
                             Err(crate::platform::linux::kwin::KWinError::failed(
