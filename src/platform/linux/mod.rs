@@ -8,6 +8,7 @@ pub mod diag;
 pub mod hotkeys;
 pub mod hud;
 pub mod kwin;
+pub mod readiness;
 pub mod session;
 pub mod tray;
 pub mod wayland;

@@ -59,7 +59,7 @@ pub fn describe_requirement(requirement: &SetupRequirement) -> String {
             "需要允许 SnapFlow 的屏幕录制权限".to_string()
         }
         SetupRequirement::DesktopIntegration { desktop_id } => {
-            format!("需要安装桌面集成文件（{desktop_id}）以使用受限截屏接口")
+            format!("需要安装桌面集成文件（{desktop_id}）以使用受限截屏接口；AppImage 请改用 .deb 或用户级安装")
         }
         SetupRequirement::GnomeExtension { state } => match state {
             ExtensionState::NotInstalled => "需要安装 SnapFlow GNOME Shell 扩展".to_string(),

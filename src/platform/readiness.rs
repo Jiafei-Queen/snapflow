@@ -1,6 +1,8 @@
 //! 各平台的就绪检查与设置流程实现。
 
-use crate::platform::contract::{Readiness, ReadinessService, SetupError, SetupRequirement};
+use crate::platform::contract::ReadinessService;
+#[cfg(not(target_os = "linux"))]
+use crate::platform::contract::{Readiness, SetupError, SetupRequirement};
 
 #[cfg(target_os = "macos")]
 struct MacosReadiness;
@@ -78,10 +80,10 @@ impl ReadinessService for WindowsReadiness {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 struct FallbackReadiness;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl ReadinessService for FallbackReadiness {
     fn screen_capture(&mut self) -> Readiness {
         Readiness::Unavailable("screen capture backend is not implemented on this platform".into())
@@ -111,17 +113,21 @@ pub fn create_readiness_service() -> Box<dyn ReadinessService> {
     {
         Box::new(WindowsReadiness)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        crate::platform::linux::readiness::create_readiness_service()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Box::new(FallbackReadiness)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "linux")))]
 mod tests {
     use super::*;
 
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     #[test]
     fn non_macos_windows_readiness_is_unavailable_not_macos_permission() {
         let mut service = create_readiness_service();
