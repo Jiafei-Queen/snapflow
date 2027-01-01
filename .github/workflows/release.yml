@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64,   os: windows, runner: windows-latest,    target: x86_64-pc-windows-msvc,    arch: x86_64 }
+          - { name: windows-arm64, os: windows, runner: windows-11-arm,    target: aarch64-pc-windows-msvc,   arch: aarch64 }
+          - { name: macos-x64,     os: macos,   runner: macos-15-intel,    target: x86_64-apple-darwin,       arch: x86_64 }
+          - { name: macos-arm64,   os: macos,   runner: macos-latest,      target: aarch64-apple-darwin,      arch: aarch64 }
+          - { name: linux-x64,     os: linux,   runner: ubuntu-latest,     target: x86_64-unknown-linux-gnu,  arch: x86_64 }
+          - { name: linux-arm64,   os: linux,   runner: ubuntu-24.04-arm,  target: aarch64-unknown-linux-gnu, arch: aarch64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify tag matches Cargo.toml version
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "${GITHUB_REF_NAME#v}" != "$cargo_version" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}"
+            exit 1
+          fi
+      - name: Install Linux dependencies
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libfontconfig1-dev libfreetype-dev \
+            libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libdbus-1-dev pkg-config \
+            dpkg-dev desktop-file-utils
+      - name: Install Inno Setup
+        if: matrix.os == 'windows'
+        run: |
+          if ! command -v iscc >/dev/null 2>&1 && [ ! -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then
+            choco install innosetup -y --no-progress
+          fi
+      - name: Fetch ONNX Runtime (Windows)
+        if: matrix.os == 'windows'
+        run: python mach fetch ort --arch ${{ matrix.arch }}
+
+      - name: Package (Windows)
+        if: matrix.os == 'windows'
+        run: |
+          python mach package windows --arch ${{ matrix.arch }} --target ${{ matrix.target }}
+          python mach build --release --target ${{ matrix.target }}
+          python mach package cli --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/snapflow.exe \
+            "dist/SnapFlow-${GITHUB_REF_NAME#v}-windows-${{ matrix.arch }}-portable.exe"
+      - name: Package (macOS)
+        if: matrix.os == 'macos'
+        run: |
+          python3 mach package macos
+          ditto -c -k --keepParent dist/SnapFlow.app \
+            "dist/SnapFlow-${GITHUB_REF_NAME#v}-macos-${{ matrix.arch }}.zip"
+          rm -rf dist/SnapFlow.app
+          python3 mach package cli
+      - name: Package (Linux)
+        if: matrix.os == 'linux'
+        run: |
+          python3 mach package deb
+          python3 mach package cli
+          python3 mach build --release
+          tar -C target/release -czf \
+            "dist/snapflow-${GITHUB_REF_NAME#v}-linux-${{ matrix.arch }}-portable.tar.gz" snapflow
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body_path: .github/release-notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
