@@ -1,7 +1,8 @@
 //! Opus-MT（Marian）本地 ONNX 翻译后端。
 //!
 //! 每个语言对一个模型目录，内部包含 encoder.onnx、decoder.onnx 与 tokenizer.json。
-//! 解码采用贪心搜索且不接 KV 缓存：OCR 文本很短，每一步重跑 decoder 的实现更简单。
+//! 解码支持合并式 KV 缓存（`decoder_model_merged_quantized.onnx`）与多段批处理，
+//! 并在加载旧版无缓存 `decoder.onnx` 时自动回退到无缓存批量解码。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +11,7 @@ use std::time::Instant;
 use ort::environment::Environment;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
-use ort::value::TensorRef;
+use ort::value::{Tensor, TensorRef};
 use serde::Deserialize;
 use tokenizers::{DecodeOptions, EncodeOptions, Tokenizer};
 
@@ -18,11 +19,15 @@ use crate::model::ModelDir;
 
 use super::TranslateError;
 use super::catalog::{self, TranslatePair};
+use super::decode::{
+    DecoderKvSpec, beam_decode_kv, beam_decode_legacy, greedy_decode_batch_kv,
+    greedy_decode_batch_legacy, plan_batches,
+};
 
 const MAX_INPUT_TOKENS: usize = 480;
 const MAX_DECODE_TOKENS: usize = 320;
-/// 贪心在个别短词上会输出“舒服 舒适”这类并列近义词；此时用小束宽搜索重选一个候选。
-const BEAM_SIZE: usize = 4;
+/// 每次批量编码/解码的最大段数；过大时填充与峰值内存上升，收益递减。
+const MAX_BATCH_SIZE: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
@@ -87,24 +92,11 @@ struct ModelConfig {
     max_position_embeddings: usize,
 }
 
-/// 若尾部出现周期为 1..=3 的连续重复，返回周期长度。
-fn trailing_repeat_period(tokens: &[i64]) -> Option<usize> {
-    for period in 1..=3 {
-        if tokens.len() < period * 2 {
-            continue;
-        }
-        let len = tokens.len();
-        if tokens[len - period..len] == tokens[len - period * 2..len - period] {
-            return Some(period);
-        }
-    }
-    None
-}
-
 struct LoadedPair {
     pair: TranslatePair,
     encoder: Session,
     decoder: Session,
+    kv_spec: Option<DecoderKvSpec>,
     tokenizer: Tokenizer,
     config: ModelConfig,
 }
@@ -135,6 +127,12 @@ impl LocalTranslator {
         self.loaded.as_ref().map(|loaded| loaded.pair)
     }
 
+    pub fn uses_kv_cache(&self) -> bool {
+        self.loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.kv_spec.is_some())
+    }
+
     /// 翻译一段文本；源语言由调用方指定，`target` 为期望目标语言。
     pub fn translate(
         &mut self,
@@ -143,21 +141,56 @@ impl LocalTranslator {
         target: Language,
         cancel: &AtomicBool,
     ) -> Result<String, TranslateError> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Ok(String::new());
+        let mut results = self.translate_batch(&[text], source, target, cancel)?;
+        Ok(results.pop().unwrap_or_default())
+    }
+
+    /// 批量翻译同语言对的多段文本，按输入长度分批执行编码与解码，保持返回顺序与输入一致。
+    pub fn translate_batch(
+        &mut self,
+        texts: &[&str],
+        source: Language,
+        target: Language,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<String>, TranslateError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
         }
         let pair = if source == target {
             TranslatePair::new(source, target.other())
         } else {
             TranslatePair::new(source, target)
         };
-        let (protected, saved) = protect_source(text, pair.source);
-        if saved.len() == 1 && protected == placeholder(0) {
-            return Ok(text.to_string());
+
+        let mut results = vec![String::new(); texts.len()];
+        let mut pending = Vec::new();
+        for (orig_index, &raw_text) in texts.iter().enumerate() {
+            let trimmed = raw_text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (protected, saved) = protect_source(trimmed, pair.source);
+            if saved.len() == 1 && protected == placeholder(0) {
+                results[orig_index] = trimmed.to_string();
+                continue;
+            }
+            pending.push(PendingItem {
+                orig_index,
+                trimmed,
+                protected,
+                saved,
+            });
         }
+        if pending.is_empty() {
+            return Ok(results);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TranslateError::Cancelled);
+        }
+
         self.ensure_pair(pair)?;
-        self.run_pair(pair, text, cancel)
+        self.run_pair_batch(pending, &mut results, cancel)?;
+        Ok(results)
     }
 
     fn ensure_pair(&mut self, pair: TranslatePair) -> Result<(), TranslateError> {
@@ -185,10 +218,12 @@ impl LocalTranslator {
             .map_err(|error| TranslateError::Config(error.to_string()))?;
         let encoder = open_session(&self.env, &model.path("encoder.onnx")?, self.threads)?;
         let decoder = open_session(&self.env, &model.path("decoder.onnx")?, self.threads)?;
+        let kv_spec = DecoderKvSpec::detect(&decoder);
         let pair_name = pair.code();
         if std::env::var_os("SNAPFLOW_TRANSLATE_DEBUG").is_some() {
             eprintln!(
-                "[translate] loaded {pair_name} in {:.0}ms",
+                "[translate] loaded {pair_name} (kv_cache={}) in {:.0}ms",
+                kv_spec.is_some(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
@@ -196,298 +231,258 @@ impl LocalTranslator {
             pair,
             encoder,
             decoder,
+            kv_spec,
             tokenizer,
             config,
         });
         Ok(())
     }
 
-    fn run_pair(
+    fn run_pair_batch(
         &mut self,
-        _pair: TranslatePair,
-        text: &str,
+        pending: Vec<PendingItem<'_>>,
+        results: &mut [String],
         cancel: &AtomicBool,
-    ) -> Result<String, TranslateError> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(TranslateError::Cancelled);
-        }
+    ) -> Result<(), TranslateError> {
         let loaded = self.loaded.as_mut().expect("pair was just loaded");
-        let (protected, saved) = protect_source(text, loaded.pair.source);
-        let encodings = loaded
-            .tokenizer
-            .encode(protected.as_str(), &EncodeOptions::default())
-            .wait()
-            .map_err(|error| TranslateError::Tokenizer(error.to_string()))?;
-        let encoding = encodings
-            .first()
-            .ok_or_else(|| TranslateError::Tokenizer("tokenizer returned no encoding".into()))?;
-        if std::env::var_os("SNAPFLOW_TRANSLATE_DEBUG").is_some() {
-            let pieces: Vec<String> = encoding
-                .ids()
-                .iter()
-                .map(|&id| loaded.tokenizer.id_to_token(id).unwrap_or_default())
-                .collect();
-            eprintln!(
-                "[translate] input tokens: {:?} ids={:?} protected={protected:?}",
-                pieces,
-                encoding.ids()
-            );
-        }
-        let mut input_ids: Vec<i64> = encoding.ids().iter().map(|&id| id as i64).collect();
-        if loaded.pair.target == Language::Zh
-            && let Some(id) = loaded.tokenizer.token_to_id(">>cmn_Hans<<")
-        {
-            input_ids.insert(0, i64::from(id));
-        }
-        if input_ids.len() > MAX_INPUT_TOKENS {
-            input_ids.truncate(MAX_INPUT_TOKENS);
-        }
-        if input_ids.is_empty() {
-            return Ok(String::new());
-        }
-        let seq_len = input_ids.len();
-
-        // 编码器
-        let attention_mask = vec![1i64; seq_len];
-        let encoder_inputs = ort::inputs![
-            "input_ids" => TensorRef::from_array_view(([1usize, seq_len], input_ids.as_slice()))?,
-            "attention_mask" => TensorRef::from_array_view(([1usize, seq_len], attention_mask.as_slice()))?,
-        ];
-        let encoder_outputs = loaded.encoder.run(encoder_inputs)?;
-        let hidden = encoder_outputs.get("last_hidden_state").ok_or_else(|| {
-            TranslateError::Config("encoder output missing last_hidden_state".into())
-        })?;
-        let (shape, _) = hidden.try_extract_tensor::<f32>()?;
-        let dims: Vec<i64> = shape.iter().copied().collect();
-        if dims.len() != 3 || dims[2] <= 0 {
-            return Err(TranslateError::Config(format!(
-                "unexpected encoder output shape: {dims:?}"
-            )));
-        }
-
-        if cancel.load(Ordering::Relaxed) {
-            return Err(TranslateError::Cancelled);
-        }
-
-        // 解码器：贪心搜索，每步重跑完整 decoder（不接 KV 缓存）。
-        let pad_token_id = loaded.config.pad_token_id;
-        let eos_token_id = loaded.config.eos_token_id;
-        let start_token_id = loaded.config.decoder_start_token_id;
-        let max_steps = (seq_len.saturating_mul(3).saturating_add(12))
-            .min(MAX_DECODE_TOKENS)
-            .min(loaded.config.max_position_embeddings.saturating_sub(1));
-        let mut run_decoder = |decoder_ids: &[i64]| -> Result<Vec<f32>, TranslateError> {
-            let decoder_len = decoder_ids.len();
-            let outputs = {
-                let decoder_inputs = ort::inputs![
-                    "encoder_attention_mask" => TensorRef::from_array_view(([1usize, seq_len], attention_mask.as_slice()))?,
-                    "input_ids" => TensorRef::from_array_view(([1usize, decoder_len], decoder_ids))?,
-                    "encoder_hidden_states" => hidden,
-                ];
-                loaded.decoder.run(decoder_inputs)?
-            };
-            let logits = outputs
-                .get("logits")
-                .ok_or_else(|| TranslateError::Config("decoder output missing logits".into()))?;
-            let (shape, data) = logits.try_extract_tensor::<f32>()?;
-            let dims: Vec<i64> = shape.iter().copied().collect();
-            if dims.len() != 3 || dims[0] != 1 || dims[2] <= 0 {
-                return Err(TranslateError::Config(format!(
-                    "unexpected decoder output shape: {dims:?}"
-                )));
-            }
-            let vocab = dims[2] as usize;
-            let steps = dims[1] as usize;
-            Ok(data[(steps - 1) * vocab..steps * vocab].to_vec())
+        let debug = std::env::var_os("SNAPFLOW_TRANSLATE_DEBUG").is_some();
+        let zh_prefix_id = if loaded.pair.target == Language::Zh {
+            loaded.tokenizer.token_to_id(">>cmn_Hans<<").map(i64::from)
+        } else {
+            None
         };
-        let mut generated = greedy_decode(
-            &mut run_decoder,
-            start_token_id,
-            eos_token_id,
-            pad_token_id,
-            max_steps,
-            cancel,
-        )?;
-        // 单个英文词偶尔会被贪心解出 “舒服 舒适” 这类并列近义词；检测到译文被空格拆成多段时，
-        // 用 beam search 重选一个候选（不改变普通句子的贪心结果）。
-        if loaded.pair.source == Language::En
-            && !text.chars().any(char::is_whitespace)
-            && !generated.is_empty()
-        {
-            let ids: Vec<u32> = generated.iter().map(|&id| id as u32).collect();
-            let greedy_text = loaded
-                .tokenizer
-                .decode(&ids, &DecodeOptions::default())
-                .map_err(|error| TranslateError::Tokenizer(error.to_string()))?;
-            if greedy_text.split_whitespace().count() > 1 {
-                let rescued = beam_decode(
-                    &mut run_decoder,
-                    start_token_id,
-                    eos_token_id,
-                    pad_token_id,
-                    max_steps,
-                    cancel,
-                )?;
-                if !rescued.is_empty() {
-                    generated = rescued;
-                }
-            }
-        }
-        if std::env::var_os("SNAPFLOW_TRANSLATE_DEBUG").is_some() {
-            let pieces: Vec<String> = generated
-                .iter()
-                .map(|&id| loaded.tokenizer.id_to_token(id as u32).unwrap_or_default())
-                .collect();
-            eprintln!("[translate] output tokens: {pieces:?}");
-        }
-        let ids: Vec<u32> = generated.iter().map(|&id| id as u32).collect();
-        let text = loaded
-            .tokenizer
-            .decode(&ids, &DecodeOptions::default())
-            .map_err(|error| TranslateError::Tokenizer(error.to_string()))?;
-        Ok(clean_translation(&restore_placeholders(&text, &saved)))
-    }
-}
 
-fn greedy_decode(
-    run_decoder: &mut impl FnMut(&[i64]) -> Result<Vec<f32>, TranslateError>,
-    start_token_id: i64,
-    eos_token_id: i64,
-    pad_token_id: i64,
-    max_steps: usize,
-    cancel: &AtomicBool,
-) -> Result<Vec<i64>, TranslateError> {
-    let mut decoder_ids = vec![start_token_id];
-    let mut generated = Vec::new();
-    for _ in 0..max_steps {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(TranslateError::Cancelled);
-        }
-        let logits = run_decoder(&decoder_ids)?;
-        let mut best_id = 0usize;
-        let mut best_score = f32::NEG_INFINITY;
-        for (index, &score) in logits.iter().enumerate() {
-            if index as i64 == pad_token_id {
-                continue;
-            }
-            if score > best_score {
-                best_score = score;
-                best_id = index;
-            }
-        }
-        let token = best_id as i64;
-        if token == eos_token_id {
-            break;
-        }
-        generated.push(token);
-        if let Some(period) = trailing_repeat_period(&generated) {
-            let keep = generated.len() - period;
-            generated.truncate(keep);
-            break;
-        }
-        decoder_ids.push(token);
-    }
-    Ok(generated)
-}
-
-struct Beam {
-    decoder_ids: Vec<i64>,
-    generated: Vec<i64>,
-    score: f32,
-}
-
-fn beam_decode(
-    run_decoder: &mut impl FnMut(&[i64]) -> Result<Vec<f32>, TranslateError>,
-    start_token_id: i64,
-    eos_token_id: i64,
-    pad_token_id: i64,
-    max_steps: usize,
-    cancel: &AtomicBool,
-) -> Result<Vec<i64>, TranslateError> {
-    let mut beams = vec![Beam {
-        decoder_ids: vec![start_token_id],
-        generated: Vec::new(),
-        score: 0.0,
-    }];
-    let mut finished: Vec<(f32, Vec<i64>)> = Vec::new();
-    for _ in 0..max_steps {
-        let mut next = Vec::new();
-        for beam in &beams {
+        let mut tokenized = Vec::with_capacity(pending.len());
+        for item in pending {
             if cancel.load(Ordering::Relaxed) {
                 return Err(TranslateError::Cancelled);
             }
-            let logits = run_decoder(&beam.decoder_ids)?;
-            for (token, logp) in top_log_probs(&logits, pad_token_id, BEAM_SIZE) {
-                let score = beam.score + logp;
-                if token == eos_token_id {
-                    finished.push((score, beam.generated.clone()));
-                    continue;
+            let encodings = loaded
+                .tokenizer
+                .encode(item.protected.as_str(), &EncodeOptions::default())
+                .wait()
+                .map_err(|error| TranslateError::Tokenizer(error.to_string()))?;
+            let encoding = encodings.first().ok_or_else(|| {
+                TranslateError::Tokenizer("tokenizer returned no encoding".into())
+            })?;
+            if debug {
+                let pieces: Vec<String> = encoding
+                    .ids()
+                    .iter()
+                    .map(|&id| loaded.tokenizer.id_to_token(id).unwrap_or_default())
+                    .collect();
+                eprintln!(
+                    "[translate] input tokens: {:?} ids={:?} protected={:?}",
+                    pieces,
+                    encoding.ids(),
+                    item.protected
+                );
+            }
+            let mut input_ids: Vec<i64> = encoding.ids().iter().map(|&id| id as i64).collect();
+            if let Some(id) = zh_prefix_id {
+                input_ids.insert(0, id);
+            }
+            if input_ids.len() > MAX_INPUT_TOKENS {
+                input_ids.truncate(MAX_INPUT_TOKENS);
+            }
+            if input_ids.is_empty() {
+                continue;
+            }
+            tokenized.push(TokenizedItem { item, input_ids });
+        }
+        if tokenized.is_empty() {
+            return Ok(());
+        }
+
+        let lengths: Vec<usize> = tokenized.iter().map(|item| item.input_ids.len()).collect();
+        let batches = plan_batches(&lengths, MAX_BATCH_SIZE);
+
+        let pad_token_id = loaded.config.pad_token_id;
+        let eos_token_id = loaded.config.eos_token_id;
+        let start_token_id = loaded.config.decoder_start_token_id;
+        let max_pos = loaded.config.max_position_embeddings.saturating_sub(1);
+
+        for batch_indices in batches {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(TranslateError::Cancelled);
+            }
+            let batch_size = batch_indices.len();
+            let max_enc_len = batch_indices
+                .iter()
+                .map(|&idx| tokenized[idx].input_ids.len())
+                .max()
+                .unwrap_or(0);
+
+            let mut enc_input_ids = vec![pad_token_id; batch_size * max_enc_len];
+            let mut enc_attention_mask = vec![0i64; batch_size * max_enc_len];
+            let mut max_steps = Vec::with_capacity(batch_size);
+            for (slot, &idx) in batch_indices.iter().enumerate() {
+                let ids = &tokenized[idx].input_ids;
+                let row_start = slot * max_enc_len;
+                enc_input_ids[row_start..row_start + ids.len()].copy_from_slice(ids);
+                enc_attention_mask[row_start..row_start + ids.len()].fill(1);
+                let limit = (ids.len().saturating_mul(3).saturating_add(12))
+                    .min(MAX_DECODE_TOKENS)
+                    .min(max_pos);
+                max_steps.push(limit);
+            }
+
+            let mut encoder_outputs = {
+                let encoder_inputs = ort::inputs![
+                    "input_ids" => TensorRef::from_array_view(([batch_size, max_enc_len], enc_input_ids.as_slice()))?,
+                    "attention_mask" => TensorRef::from_array_view(([batch_size, max_enc_len], enc_attention_mask.as_slice()))?,
+                ];
+                loaded.encoder.run(encoder_inputs)?
+            };
+            let hidden = encoder_outputs.remove("last_hidden_state").ok_or_else(|| {
+                TranslateError::Config("encoder output missing last_hidden_state".into())
+            })?;
+            let (d_model, hidden_copy_for_beam) = {
+                let (shape, data) = hidden.try_extract_tensor::<f32>()?;
+                let dims: Vec<i64> = shape.iter().copied().collect();
+                if dims.len() != 3
+                    || dims[0] as usize != batch_size
+                    || dims[1] as usize != max_enc_len
+                    || dims[2] <= 0
+                {
+                    return Err(TranslateError::Config(format!(
+                        "unexpected encoder output shape: {dims:?}"
+                    )));
                 }
-                let mut generated = beam.generated.clone();
-                generated.push(token);
-                if let Some(period) = trailing_repeat_period(&generated) {
-                    let keep = generated.len() - period;
-                    generated.truncate(keep);
-                    finished.push((score, generated));
-                    continue;
+                let d_model = dims[2] as usize;
+                let needs_beam_check = loaded.pair.source == Language::En
+                    && batch_indices
+                        .iter()
+                        .any(|&idx| !tokenized[idx].item.trimmed.chars().any(char::is_whitespace));
+                let copy = if needs_beam_check {
+                    Some(data.to_vec())
+                } else {
+                    None
+                };
+                (d_model, copy)
+            };
+
+            if cancel.load(Ordering::Relaxed) {
+                return Err(TranslateError::Cancelled);
+            }
+
+            let mut generated_batch = if let Some(kv_spec) = loaded.kv_spec.as_ref() {
+                greedy_decode_batch_kv(
+                    &mut loaded.decoder,
+                    kv_spec,
+                    hidden,
+                    enc_attention_mask,
+                    max_enc_len,
+                    d_model,
+                    start_token_id,
+                    eos_token_id,
+                    pad_token_id,
+                    &max_steps,
+                    cancel,
+                )?
+            } else {
+                greedy_decode_batch_legacy(
+                    &mut loaded.decoder,
+                    hidden,
+                    enc_attention_mask,
+                    max_enc_len,
+                    d_model,
+                    start_token_id,
+                    eos_token_id,
+                    pad_token_id,
+                    &max_steps,
+                    cancel,
+                )?
+            };
+
+            for (slot, &idx) in batch_indices.iter().enumerate() {
+                let item = &tokenized[idx];
+                let generated = &mut generated_batch[slot];
+                // 单个英文词偶尔会被贪心解出 “舒服 舒适” 这类并列近义词；检测到译文被空格拆成多段时，
+                // 用 beam search 重选一个候选（不改变普通句子的贪心结果）。
+                if loaded.pair.source == Language::En
+                    && !item.item.trimmed.chars().any(char::is_whitespace)
+                    && !generated.is_empty()
+                {
+                    let ids: Vec<u32> = generated.iter().map(|&id| id as u32).collect();
+                    let greedy_text = loaded
+                        .tokenizer
+                        .decode(&ids, &DecodeOptions::default())
+                        .map_err(|error| TranslateError::Tokenizer(error.to_string()))?;
+                    if greedy_text.split_whitespace().count() > 1
+                        && let Some(all_hidden) = hidden_copy_for_beam.as_deref()
+                    {
+                        let orig_len = item.input_ids.len();
+                        let row_offset = slot * max_enc_len * d_model;
+                        let item_hidden = Tensor::from_array((
+                            [1usize, orig_len, d_model],
+                            all_hidden[row_offset..row_offset + orig_len * d_model].to_vec(),
+                        ))?
+                        .into_dyn();
+                        let item_mask = vec![1i64; orig_len];
+                        let rescued = if let Some(kv_spec) = loaded.kv_spec.as_ref() {
+                            beam_decode_kv(
+                                &mut loaded.decoder,
+                                kv_spec,
+                                item_hidden,
+                                &item_mask,
+                                orig_len,
+                                d_model,
+                                start_token_id,
+                                eos_token_id,
+                                pad_token_id,
+                                max_steps[slot],
+                                cancel,
+                            )?
+                        } else {
+                            beam_decode_legacy(
+                                &mut loaded.decoder,
+                                &item_hidden,
+                                &item_mask,
+                                orig_len,
+                                d_model,
+                                start_token_id,
+                                eos_token_id,
+                                pad_token_id,
+                                max_steps[slot],
+                                cancel,
+                            )?
+                        };
+                        if !rescued.is_empty() {
+                            *generated = rescued;
+                        }
+                    }
                 }
-                let mut decoder_ids = beam.decoder_ids.clone();
-                decoder_ids.push(token);
-                next.push(Beam {
-                    decoder_ids,
-                    generated,
-                    score,
-                });
+                if debug {
+                    let pieces: Vec<String> = generated
+                        .iter()
+                        .map(|&id| loaded.tokenizer.id_to_token(id as u32).unwrap_or_default())
+                        .collect();
+                    eprintln!("[translate] output tokens: {pieces:?}");
+                }
+                let ids: Vec<u32> = generated.iter().map(|&id| id as u32).collect();
+                let decoded = loaded
+                    .tokenizer
+                    .decode(&ids, &DecodeOptions::default())
+                    .map_err(|error| TranslateError::Tokenizer(error.to_string()))?;
+                results[item.item.orig_index] =
+                    clean_translation(&restore_placeholders(&decoded, &item.item.saved));
             }
         }
-        next.sort_by(|left, right| right.score.total_cmp(&left.score));
-        next.truncate(BEAM_SIZE);
-        beams = next;
-        if beams.is_empty() || finished.len() >= BEAM_SIZE {
-            break;
-        }
+        Ok(())
     }
-    if finished.is_empty() {
-        return Ok(beams
-            .into_iter()
-            .next()
-            .map(|beam| beam.generated)
-            .unwrap_or_default());
-    }
-    let best = finished
-        .into_iter()
-        .max_by(|left, right| {
-            let left_score = left.0 / (left.1.len() + 1) as f32;
-            let right_score = right.0 / (right.1.len() + 1) as f32;
-            left_score.total_cmp(&right_score)
-        })
-        .map(|(_, generated)| generated)
-        .unwrap_or_default();
-    Ok(best)
 }
 
-fn top_log_probs(logits: &[f32], pad_token_id: i64, count: usize) -> Vec<(i64, f32)> {
-    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let sum: f64 = logits
-        .iter()
-        .map(|&score| f64::from(score - max).exp())
-        .sum();
-    let normalizer = f64::from(max) + sum.ln();
-    let mut best: Vec<(i64, f32)> = Vec::with_capacity(count);
-    for (index, &score) in logits.iter().enumerate() {
-        if index as i64 == pad_token_id {
-            continue;
-        }
-        let logp = (f64::from(score) - normalizer) as f32;
-        if best.len() < count || logp > best.last().map_or(f32::NEG_INFINITY, |item| item.1) {
-            let position = best.partition_point(|item| item.1 > logp);
-            best.insert(position, (index as i64, logp));
-            if best.len() > count {
-                best.pop();
-            }
-        }
-    }
-    best
+struct PendingItem<'a> {
+    orig_index: usize,
+    trimmed: &'a str,
+    protected: String,
+    saved: Vec<String>,
+}
+
+struct TokenizedItem<'a> {
+    item: PendingItem<'a>,
+    input_ids: Vec<i64>,
 }
 
 /// 保护待翻译文本中的 ASCII 片段，避免 Opus-MT 把产品名、路径、版本号误译或产生幻觉。
@@ -733,6 +728,67 @@ mod tests {
         assert_eq!(
             route("你好", Language::Zh),
             TranslatePair::new(Language::Zh, Language::En)
+        );
+    }
+
+    #[test]
+    fn beam_decode_kv_produces_valid_translation_when_configured() {
+        let Ok(models_root) = std::env::var("SNAPFLOW_TRANSLATE_MODEL_DIR") else {
+            return;
+        };
+        let env = crate::runtime::shared_environment().unwrap();
+        let mut translator = LocalTranslator::new(env, &models_root, 2);
+        let pair = TranslatePair::new(Language::En, Language::Zh);
+        translator.ensure_pair(pair).unwrap();
+        let loaded = translator.loaded.as_mut().unwrap();
+        let Some(kv_spec) = loaded.kv_spec.as_ref() else {
+            return;
+        };
+
+        let encodings = loaded
+            .tokenizer
+            .encode("Comfortable", &EncodeOptions::default())
+            .wait()
+            .unwrap();
+        let mut input_ids: Vec<i64> = encodings[0].ids().iter().map(|&id| id as i64).collect();
+        if let Some(id) = loaded.tokenizer.token_to_id(">>cmn_Hans<<") {
+            input_ids.insert(0, i64::from(id));
+        }
+        let seq_len = input_ids.len();
+        let mask = vec![1i64; seq_len];
+        let mut enc_out = loaded
+            .encoder
+            .run(ort::inputs![
+                "input_ids" => TensorRef::from_array_view(([1usize, seq_len], input_ids.as_slice())).unwrap(),
+                "attention_mask" => TensorRef::from_array_view(([1usize, seq_len], mask.as_slice())).unwrap(),
+            ])
+            .unwrap();
+        let hidden = enc_out.remove("last_hidden_state").unwrap();
+        let d_model = hidden.try_extract_tensor::<f32>().unwrap().0[2] as usize;
+        let cancel = AtomicBool::new(false);
+
+        let tokens = beam_decode_kv(
+            &mut loaded.decoder,
+            kv_spec,
+            hidden,
+            &mask,
+            seq_len,
+            d_model,
+            loaded.config.decoder_start_token_id,
+            loaded.config.eos_token_id,
+            loaded.config.pad_token_id,
+            24,
+            &cancel,
+        )
+        .unwrap();
+        let ids: Vec<u32> = tokens.iter().map(|&id| id as u32).collect();
+        let text = loaded
+            .tokenizer
+            .decode(&ids, &DecodeOptions::default())
+            .unwrap();
+        assert!(
+            text.chars().any(|ch| matches!(ch as u32, 0x4E00..=0x9FFF)),
+            "expected Chinese beam_decode_kv output, got {text:?}"
         );
     }
 }

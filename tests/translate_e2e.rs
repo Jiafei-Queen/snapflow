@@ -59,4 +59,40 @@ fn local_translation_end_to_end_when_configured() {
         !comfortable.trim().is_empty() && !comfortable.chars().any(char::is_whitespace),
         "expected one label translation, got {comfortable:?}"
     );
+
+    // 批量翻译应保持原始顺序，并正确处理空串、纯技术 token 与长短混合输入。
+    let batch = translator
+        .translate_batch(
+            &[
+                "Preferences",
+                "",
+                "TypeScript",
+                "Open SnapFlow settings",
+                "An open-source, cross-platform browser extension for web page translation.",
+            ],
+            Language::En,
+            Language::Zh,
+            &cancel,
+        )
+        .expect("batch translation failed");
+    assert_eq!(batch.len(), 5);
+    assert!(
+        batch[0]
+            .chars()
+            .any(|ch| matches!(ch as u32, 0x4E00..=0x9FFF)),
+        "expected Chinese label, got {:?}",
+        batch[0]
+    );
+    assert_eq!(batch[1], "");
+    assert_eq!(batch[2], "TypeScript");
+    assert!(
+        batch[3].contains("SnapFlow"),
+        "expected preserved SnapFlow, got {:?}",
+        batch[3]
+    );
+    assert!(
+        batch[4].contains("翻译"),
+        "expected translated sentence, got {:?}",
+        batch[4]
+    );
 }

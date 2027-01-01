@@ -66,7 +66,7 @@ pub fn model_dir(root: &Path, pair: TranslatePair) -> PathBuf {
 /// 模型仓库内需要下载的文件：远端路径 -> 本地文件名。
 pub const FILES: [(&str, &str); 4] = [
     ("onnx/encoder_model_quantized.onnx", "encoder.onnx"),
-    ("onnx/decoder_model_quantized.onnx", "decoder.onnx"),
+    ("onnx/decoder_model_merged_quantized.onnx", "decoder.onnx"),
     ("tokenizer.json", "tokenizer.json"),
     ("config.json", "config.json"),
 ];

@@ -175,18 +175,24 @@ fn process_job(
     };
 
     let translate_started = Instant::now();
-    let mut translated = Vec::with_capacity(segments.len());
-    for segment in &segments {
-        if job.cancel.load(Ordering::Relaxed) {
-            return Err(TranslateError::Cancelled);
-        }
+    let mut translated = vec![String::new(); segments.len()];
+    let mut pending_indices = Vec::new();
+    let mut pending_texts = Vec::new();
+    for (index, segment) in segments.iter().enumerate() {
         // 已经属于目标语言的片段（例如英→中时的纯英文路径或版本号）原样保留。
         if !needs_translation(&segment.source, pair.target) {
-            translated.push(segment.source.clone());
+            translated[index] = segment.source.clone();
             continue;
         }
-        let text = translator.translate(&segment.source, pair.source, pair.target, &job.cancel)?;
-        translated.push(text);
+        pending_indices.push(index);
+        pending_texts.push(segment.source.as_str());
+    }
+    if !pending_texts.is_empty() {
+        let batch_outputs =
+            translator.translate_batch(&pending_texts, pair.source, pair.target, &job.cancel)?;
+        for (index, text) in pending_indices.into_iter().zip(batch_outputs) {
+            translated[index] = text;
+        }
     }
     timings.translate = translate_started.elapsed();
 

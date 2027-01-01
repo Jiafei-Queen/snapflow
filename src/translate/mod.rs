@@ -1,6 +1,7 @@
 //! 翻译子系统：语言路由、Opus-MT ONNX 本地推理、段落分组与译画面板布局。
 
 pub mod catalog;
+mod decode;
 mod local;
 #[cfg(feature = "desktop")]
 pub mod scene;
