@@ -1,6 +1,6 @@
 [package]
 name = "snapflow-gui"
-version = "0.1.0"
+version = "0.1.0-rc.0"
 edition = "2024"
 description = "Windows GUI-subsystem launcher for SnapFlow without a temporary console window"
 

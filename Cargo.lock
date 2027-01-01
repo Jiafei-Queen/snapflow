@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "snapflow"
-version = "0.1.0"
+version = "0.1.0-rc.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -4739,7 +4739,7 @@ dependencies = [
 
 [[package]]
 name = "snapflow-gui"
-version = "0.1.0"
+version = "0.1.0-rc.0"
 dependencies = [
  "windows-sys 0.61.2",
  "winresource",
