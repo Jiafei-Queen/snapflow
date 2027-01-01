@@ -184,11 +184,10 @@ struct RawActivation {
 }
 
 /// 生成把焦点还给此前活动窗口的脚本；窗口已关闭时返回 `restored: false`。
-pub fn build_restore_focus_script(pid: u32, previous_window_id: &str) -> String {
+pub fn build_restore_focus_script(previous_window_id: &str) -> String {
     let previous = js_string_literal(previous_window_id);
     format!(
         r#"
-var __snapflowPid = {pid};
 var __snapflowPreviousId = {previous};
 var __snapflowPrevious = null;
 var __snapflowWindows = workspace.stackingOrder || [];
@@ -431,8 +430,9 @@ mod tests {
 
     #[test]
     fn restore_script_restores_previous_window_or_reports_closed() {
-        let script = build_restore_focus_script(7, "uuid-123");
+        let script = build_restore_focus_script("uuid-123");
         assert!(script.contains("var __snapflowPreviousId = \"uuid-123\";"));
+        assert!(!script.contains("__snapflowPid"));
         assert!(script.contains("return { restored: false, reason: \"closed\" };"));
         assert!(script.contains("workspace.activeWindow = __snapflowPrevious"));
     }

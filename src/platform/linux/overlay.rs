@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -24,11 +23,10 @@ use crate::platform::linux::kwin::window::{
     parse_activation_reply, parse_active_window_reply,
 };
 use crate::platform::slint_host::FocusGuard;
-use crate::platform::slint_host::overlay::SlintOverlayPlatform;
+use crate::platform::slint_host::overlay::{OverlayActivation, SlintOverlayPlatform};
 
 const WINDOW_READY_TIMEOUT: Duration = Duration::from_millis(600);
 const ACTIVATION_TIMEOUT: Duration = Duration::from_millis(1500);
-const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 const OVERLAY_SCRIPT_TIMEOUT: Duration = Duration::from_millis(1000);
 
 pub struct KdeOverlayPlatform {
@@ -36,6 +34,10 @@ pub struct KdeOverlayPlatform {
     target: Option<DisplayInfo>,
     previous_window_id: Option<String>,
     activated_once: bool,
+    window_ready: bool,
+    window_ready_deadline: Option<Instant>,
+    activation_deadline: Option<Instant>,
+    monitor_logged: bool,
 }
 
 impl KdeOverlayPlatform {
@@ -45,7 +47,18 @@ impl KdeOverlayPlatform {
             target: None,
             previous_window_id: None,
             activated_once: false,
+            window_ready: false,
+            window_ready_deadline: None,
+            activation_deadline: None,
+            monitor_logged: false,
         }
+    }
+
+    fn reset_activation_attempt(&mut self) {
+        self.window_ready = false;
+        self.window_ready_deadline = None;
+        self.activation_deadline = None;
+        self.monitor_logged = false;
     }
 
     fn ensure_bridge(&mut self) -> Result<&KWinBridge, OverlayError> {
@@ -122,6 +135,7 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
         self.target = Some(display.clone());
         self.previous_window_id = self.capture_previous_window_id();
         self.activated_once = false;
+        self.reset_activation_attempt();
         // 激活与目标输出全屏在 SlintOverlayHost 的下一步事件循环中通过
         // `activate_window` 执行（此时窗口已经 show 并映射）。延迟到下一轮事件循环，
         // 让 winit 的 about_to_wait 先创建/映射新建或重新显示的 Wayland 窗口。
@@ -135,22 +149,27 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
         self.target = None;
         self.previous_window_id = None;
         self.activated_once = false;
+        self.reset_activation_attempt();
     }
 
     fn recreate_window_on_present(&self) -> bool {
         true
     }
 
-    fn activate_window(&mut self, window: &slint::Window) -> Result<(), OverlayError> {
+    fn activate_window(
+        &mut self,
+        window: &slint::Window,
+    ) -> Result<OverlayActivation, OverlayError> {
         let display = self
             .target
             .clone()
             .ok_or_else(|| OverlayError::failed("no target display for KDE overlay"))?;
 
-        // 1. 先让 winit 请求目标输出全屏（处理窗口刚创建、winit 窗口对象稍后可用的情况）。
-        let ready_deadline = Instant::now() + WINDOW_READY_TIMEOUT;
-        let monitormatched;
-        loop {
+        // 1. 先让 winit 请求目标输出全屏；窗口对象可能尚未由 winit 创建。
+        if !self.window_ready {
+            let ready_deadline = *self
+                .window_ready_deadline
+                .get_or_insert_with(|| Instant::now() + WINDOW_READY_TIMEOUT);
             match window.with_winit_window(|winit_window| {
                 let monitor = display.name.as_deref().and_then(|name| {
                     winit_window
@@ -166,8 +185,19 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                 matched
             }) {
                 Some(matched) => {
-                    monitormatched = matched;
-                    break;
+                    if !matched && !self.monitor_logged {
+                        self.monitor_logged = true;
+                        diag::log_info(
+                            "overlay",
+                            &format!(
+                                "winit did not expose monitor name {:?}; relying on KWin script to place overlay",
+                                display.name
+                            ),
+                        );
+                    }
+                    self.window_ready = true;
+                    self.activation_deadline =
+                        Some(Instant::now() + ACTIVATION_TIMEOUT);
                 }
                 None => {
                     if Instant::now() >= ready_deadline {
@@ -175,22 +205,13 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
                             "winit overlay window was not ready for KDE fullscreen",
                         ));
                     }
-                    thread::sleep(Duration::from_millis(5));
+                    return Ok(OverlayActivation::Pending);
                 }
             }
         }
-        if !monitormatched {
-            diag::log_info(
-                "overlay",
-                &format!(
-                    "winit did not expose monitor name {:?}; relying on KWin script to place overlay",
-                    display.name
-                ),
-            );
-        }
 
         // 2. 通过 KWin 脚本定位/全屏/置顶并激活自己的覆盖窗口；窗口映射可能有延迟，
-        //    在有限时间内重试“未找到”。
+        //    每次事件循环重试一次“未找到”。
         let pid = std::process::id();
         let request = OverlayActivationRequest {
             pid,
@@ -199,43 +220,43 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
             output_name: display.name.clone(),
         };
         let script = build_activate_overlay_script(&request, display.logical_bounds);
-        let deadline = Instant::now() + ACTIVATION_TIMEOUT;
-        let bridge = self.ensure_bridge()?;
-        loop {
-            let value = bridge
-                .run_script(script.clone(), OVERLAY_SCRIPT_TIMEOUT)
-                .map_err(kwin_error_to_overlay)?;
-            let reply = parse_activation_reply(value)?;
-            if reply.found {
-                if !reply.ok {
-                    return Err(OverlayError::failed(reply.error.unwrap_or_else(|| {
-                        "KWin failed to position the SnapFlow overlay".into()
-                    })));
-                }
-                if self.previous_window_id.is_none() {
-                    self.previous_window_id = reply.previous_window_id;
-                }
-                let winit_active = window
-                    .with_winit_window(|winit_window| winit_window.has_focus())
-                    .unwrap_or(false);
-                self.activated_once = reply.active || winit_active;
-                diag::log_info(
-                    "overlay",
-                    &format!(
-                        "activated KDE overlay window active={} previous={}",
-                        reply.active,
-                        self.previous_window_id.is_some()
-                    ),
-                );
-                return Ok(());
+        let deadline = *self
+            .activation_deadline
+            .get_or_insert_with(|| Instant::now() + ACTIVATION_TIMEOUT);
+        let value = self
+            .ensure_bridge()?
+            .run_script(script, OVERLAY_SCRIPT_TIMEOUT)
+            .map_err(kwin_error_to_overlay)?;
+        let reply = parse_activation_reply(value)?;
+        if reply.found {
+            if !reply.ok {
+                return Err(OverlayError::failed(reply.error.unwrap_or_else(|| {
+                    "KWin failed to position the SnapFlow overlay".into()
+                })));
             }
-            if Instant::now() >= deadline {
-                return Err(OverlayError::failed(
-                    "KWin did not find the SnapFlow Overlay window for activation",
-                ));
+            if self.previous_window_id.is_none() {
+                self.previous_window_id = reply.previous_window_id;
             }
-            thread::sleep(RETRY_INTERVAL);
+            let winit_active = window
+                .with_winit_window(|winit_window| winit_window.has_focus())
+                .unwrap_or(false);
+            self.activated_once = reply.active || winit_active;
+            diag::log_info(
+                "overlay",
+                &format!(
+                    "activated KDE overlay window active={} previous={}",
+                    reply.active,
+                    self.previous_window_id.is_some()
+                ),
+            );
+            return Ok(OverlayActivation::Activated);
         }
+        if Instant::now() >= deadline {
+            return Err(OverlayError::failed(
+                "KWin did not find the SnapFlow Overlay window for activation",
+            ));
+        }
+        Ok(OverlayActivation::Pending)
     }
 
     fn focus_lost_observer(
@@ -285,7 +306,7 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
             if focus == DismissFocus::RestorePrevious
                 && let Some(previous_window_id) = self.previous_window_id.take()
             {
-                let restore = build_restore_focus_script(pid, &previous_window_id);
+                let restore = build_restore_focus_script(&previous_window_id);
                 if let Err(error) = bridge
                     .run_script(restore, OVERLAY_SCRIPT_TIMEOUT)
                     .and_then(|value| {
@@ -312,6 +333,7 @@ impl SlintOverlayPlatform for KdeOverlayPlatform {
         self.target = None;
         self.previous_window_id = None;
         self.activated_once = false;
+        self.reset_activation_attempt();
     }
 }
 

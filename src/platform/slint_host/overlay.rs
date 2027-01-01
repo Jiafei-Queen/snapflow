@@ -17,6 +17,12 @@ use crate::ui::{InputKey, Overlay, UiRect};
 
 use super::runtime::{FocusGuard, SlintWindowRuntime, window_to_overlay_error};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OverlayActivation {
+    Activated,
+    Pending,
+}
+
 /// 覆盖层宿主的平台操作适配接口。
 ///
 /// macOS 与 Windows 适配器复用共享的 `SlintWindowRuntime`；后续 Linux 桌面后端
@@ -40,7 +46,10 @@ pub(crate) trait SlintOverlayPlatform {
         false
     }
 
-    fn activate_window(&mut self, window: &slint::Window) -> Result<(), OverlayError>;
+    fn activate_window(
+        &mut self,
+        window: &slint::Window,
+    ) -> Result<OverlayActivation, OverlayError>;
 
     fn focus_lost_observer(
         &mut self,
@@ -92,10 +101,14 @@ impl SlintOverlayPlatform for RuntimeOverlayPlatform {
         self.runtime.cancel_queued_presentation();
     }
 
-    fn activate_window(&mut self, window: &slint::Window) -> Result<(), OverlayError> {
+    fn activate_window(
+        &mut self,
+        window: &slint::Window,
+    ) -> Result<OverlayActivation, OverlayError> {
         self.runtime
             .focus_window(window)
-            .map_err(window_to_overlay_error)
+            .map_err(window_to_overlay_error)?;
+        Ok(OverlayActivation::Activated)
     }
 
     fn focus_lost_observer(
@@ -157,8 +170,18 @@ struct SharedOverlayState {
     gate: Option<PresentationGate>,
     focus_guard: Option<FocusGuard>,
     platform_present_pending: Option<Rc<Cell<bool>>>,
+    needs_recreate: bool,
     platform: Box<dyn SlintOverlayPlatform>,
     sink: OverlayEventSink,
+}
+
+fn overlay_recreation_required(
+    recreate_window: bool,
+    was_active: bool,
+    has_overlay: bool,
+    needs_recreate: bool,
+) -> bool {
+    recreate_window && (was_active || !has_overlay || needs_recreate)
 }
 
 impl SharedOverlayState {
@@ -201,6 +224,7 @@ impl SlintOverlayHost {
             gate: None,
             focus_guard: None,
             platform_present_pending: None,
+            needs_recreate: false,
             platform,
             sink,
         }));
@@ -371,6 +395,7 @@ impl SlintOverlayHost {
             state.active_generation = None;
             state.gate = None;
             state.focus_guard = None;
+            state.needs_recreate = false;
             state.cancel_own_presentation();
         }
         if let Some(overlay) = &self.overlay {
@@ -416,19 +441,26 @@ impl OverlayHost for SlintOverlayHost {
         // 新请求覆盖旧代次：先清理旧观察者、仅取消覆盖层自身的挂起呈现，并在已显示时
         // 先隐藏窗口，确保后续 `show()` 会重新触发 macOS/winit 呈现钩子。
         self.set_pending_render_generation(None);
-        let was_active = {
+        let (was_active, needs_recreate) = {
             let mut state = self.state.borrow_mut();
             state.focus_guard = None;
             state.gate = None;
             state.cancel_own_presentation();
-            state.active_generation.take().is_some()
+            let was_active = state.active_generation.take().is_some();
+            (was_active, state.needs_recreate)
         };
         if was_active && let Some(overlay) = &self.overlay {
             let _ = overlay.hide();
         }
         let recreate_window = self.state.borrow().platform.recreate_window_on_present();
-        if recreate_window && (was_active || self.overlay.is_none()) {
+        if overlay_recreation_required(
+            recreate_window,
+            was_active,
+            self.overlay.is_some(),
+            needs_recreate,
+        ) {
             self.overlay = None;
+            self.state.borrow_mut().needs_recreate = false;
             self.create_overlay_component()?;
         }
 
@@ -541,15 +573,48 @@ fn complete_platform_presentation(
         return;
     }
 
-    let activate_result = {
+    continue_platform_activation(state_id, weak_overlay, generation);
+}
+
+const ACTIVATION_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+fn continue_platform_activation(
+    state_id: u64,
+    weak_overlay: slint::Weak<Overlay>,
+    generation: u64,
+) {
+    let Some(state_rc) = lookup_render_target(state_id) else {
+        return;
+    };
+    let Some(overlay) = weak_overlay.upgrade() else {
+        return;
+    };
+    let activation_result = {
         let mut state = state_rc.borrow_mut();
+        if state.active_generation != Some(generation) {
+            return;
+        }
         state.platform.activate_window(overlay.window())
     };
-    if let Err(error) = activate_result {
-        fail_presentation(&state_rc, &overlay, generation, error);
-        return;
+    match activation_result {
+        Ok(OverlayActivation::Activated) => {
+            finish_platform_activation(&state_rc, &overlay, generation);
+        }
+        Ok(OverlayActivation::Pending) => {
+            let weak_overlay = weak_overlay.clone();
+            slint::Timer::single_shot(ACTIVATION_RETRY_INTERVAL, move || {
+                continue_platform_activation(state_id, weak_overlay, generation);
+            });
+        }
+        Err(error) => fail_presentation(&state_rc, &overlay, generation, error),
     }
+}
 
+fn finish_platform_activation(
+    state_rc: &Rc<RefCell<SharedOverlayState>>,
+    overlay: &Overlay,
+    generation: u64,
+) {
     overlay.invoke_grab_focus();
 
     let observer_result = {
@@ -567,7 +632,7 @@ fn complete_platform_presentation(
     let guard = match observer_result {
         Ok(guard) => guard,
         Err(error) => {
-            fail_presentation(&state_rc, &overlay, generation, error);
+            fail_presentation(state_rc, overlay, generation, error);
             return;
         }
     };
@@ -609,6 +674,9 @@ fn fail_presentation(
         state.gate = None;
         state.focus_guard = None;
         state.cancel_own_presentation();
+        if state.platform.recreate_window_on_present() {
+            state.needs_recreate = true;
+        }
         state.sink.clone()
     };
     let _ = overlay.hide();
@@ -758,8 +826,11 @@ mod tests {
             fn cancel_presentation(&mut self) {
                 self.cancels.set(self.cancels.get() + 1);
             }
-            fn activate_window(&mut self, _window: &slint::Window) -> Result<(), OverlayError> {
-                Ok(())
+            fn activate_window(
+                &mut self,
+                _window: &slint::Window,
+            ) -> Result<OverlayActivation, OverlayError> {
+                Ok(OverlayActivation::Activated)
             }
             fn focus_lost_observer(
                 &mut self,
@@ -777,6 +848,7 @@ mod tests {
             gate: None,
             focus_guard: None,
             platform_present_pending: None,
+            needs_recreate: false,
             platform: Box::new(CountingPlatform {
                 cancels: cancels.clone(),
             }),
@@ -799,6 +871,15 @@ mod tests {
         state.cancel_own_presentation();
         state.cancel_own_presentation();
         assert_eq!(cancels.get(), 1);
+    }
+
+    #[test]
+    fn failed_presentation_marks_recreate_platform_for_window_recreation() {
+        assert!(overlay_recreation_required(true, false, true, true));
+        assert!(overlay_recreation_required(true, true, true, false));
+        assert!(overlay_recreation_required(true, false, false, false));
+        assert!(!overlay_recreation_required(true, false, true, false));
+        assert!(!overlay_recreation_required(false, false, true, true));
     }
 
     #[test]
