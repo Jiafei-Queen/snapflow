@@ -1216,10 +1216,10 @@ impl App {
                 console_was_visible,
                 translate_was_visible,
             );
-            if hid_any || hud_hide_sync {
-                if let Err(error) = self.window_host.prepare_hide_own_windows() {
-                    eprintln!("Warning: failed to prepare hidden windows before capture: {error}");
-                }
+            if (hid_any || hud_hide_sync)
+                && let Err(error) = self.window_host.prepare_hide_own_windows()
+            {
+                eprintln!("Warning: failed to prepare hidden windows before capture: {error}");
             }
             if console_was_visible {
                 self.clear_hotkey_capture();
@@ -1506,10 +1506,10 @@ impl App {
     ) {
         let input = match phase {
             PointerPhase::Cancel => {
-                if !self
+                if self
                     .overlay_session
                     .as_ref()
-                    .is_some_and(|session| session.generation == generation)
+                    .is_none_or(|session| session.generation != generation)
                 {
                     return;
                 }

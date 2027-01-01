@@ -20,6 +20,7 @@ use super::runtime::{FocusGuard, SlintWindowRuntime, window_to_overlay_error};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OverlayActivation {
     Activated,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Pending,
 }
 

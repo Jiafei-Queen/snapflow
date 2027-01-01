@@ -2,20 +2,22 @@
 //!
 //! This example is a developer verification tool and is not part of the shipped app.
 
-use snapflow::platform::linux::kwin::bridge::KWinBridge;
-use snapflow::platform::linux::kwin::script::js_string_literal;
-use std::time::Duration;
+#[cfg(target_os = "linux")]
+mod linux_probe {
+    use snapflow::platform::linux::kwin::bridge::KWinBridge;
+    use snapflow::platform::linux::kwin::script::js_string_literal;
+    use std::time::Duration;
 
-fn run_script(body: String) -> serde_json::Value {
-    let bridge = KWinBridge::shared().expect("KWin bridge");
-    bridge
-        .run_script(body, Duration::from_secs(3))
-        .expect("KWin script")
-}
+    fn run_script(body: String) -> serde_json::Value {
+        let bridge = KWinBridge::shared().expect("KWin bridge");
+        bridge
+            .run_script(body, Duration::from_secs(3))
+            .expect("KWin script")
+    }
 
-fn inspect() -> serde_json::Value {
-    run_script(
-        r#"
+    fn inspect() -> serde_json::Value {
+        run_script(
+            r#"
 var wins = workspace.stackingOrder || [];
 var list = [];
 for (var i = 0; i < wins.length; i++) {
@@ -49,14 +51,14 @@ return {
   windows: list
 };
 "#
-        .into(),
-    )
-}
+            .into(),
+        )
+    }
 
-fn move_window(pid: u32, title: &str, x: f64, y: f64, width: f64, height: f64) {
-    let title = js_string_literal(title);
-    let body = format!(
-        r#"
+    fn move_window(pid: u32, title: &str, x: f64, y: f64, width: f64, height: f64) {
+        let title = js_string_literal(title);
+        let body = format!(
+            r#"
 var targetPid = {pid};
 var targetTitle = {title};
 var target = null;
@@ -80,39 +82,61 @@ try {{
   return {{ found: true, ok: false, error: String(error) }};
 }}
 "#
-    );
-    let result = run_script(body);
-    println!("{}", result);
-    if !result.get("found").and_then(|value| value.as_bool()).unwrap_or(false) {
-        std::process::exit(2);
+        );
+        let result = run_script(body);
+        println!("{}", result);
+        if !result
+            .get("found")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+        {
+            std::process::exit(2);
+        }
+        if !result
+            .get("ok")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+        {
+            std::process::exit(3);
+        }
     }
-    if !result.get("ok").and_then(|value| value.as_bool()).unwrap_or(false) {
-        std::process::exit(3);
+
+    pub fn run() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match args.as_slice() {
+            [] => println!(
+                "{}",
+                serde_json::to_string_pretty(&inspect()).expect("serialize inspection")
+            ),
+            [command, pid, title, x, y, width, height] if command == "move-window" => {
+                let pid: u32 = pid.parse().expect("pid");
+                let parse_f64 = |value: &str| value.parse::<f64>().expect("number");
+                move_window(
+                    pid,
+                    title,
+                    parse_f64(x),
+                    parse_f64(y),
+                    parse_f64(width),
+                    parse_f64(height),
+                );
+            }
+            _ => {
+                eprintln!(
+                    "usage: kwin_probe [move-window <pid> <title> <x> <y> <width> <height>]"
+                );
+                std::process::exit(2);
+            }
+        }
     }
 }
 
+#[cfg(target_os = "linux")]
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [] => println!(
-            "{}",
-            serde_json::to_string_pretty(&inspect()).expect("serialize inspection")
-        ),
-        [command, pid, title, x, y, width, height] if command == "move-window" => {
-            let pid: u32 = pid.parse().expect("pid");
-            let parse_f64 = |value: &str| value.parse::<f64>().expect("number");
-            move_window(
-                pid,
-                title,
-                parse_f64(x),
-                parse_f64(y),
-                parse_f64(width),
-                parse_f64(height),
-            );
-        }
-        _ => {
-            eprintln!("usage: kwin_probe [move-window <pid> <title> <x> <y> <width> <height>]");
-            std::process::exit(2);
-        }
-    }
+    linux_probe::run();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("kwin_probe is only supported on Linux");
+    std::process::exit(1);
 }

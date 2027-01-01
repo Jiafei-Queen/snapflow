@@ -46,9 +46,9 @@ fn tray_template_image() -> Option<Retained<NSImage>> {
 type TrayCallback = Box<dyn Fn(TrayAction)>;
 
 thread_local! {
-    static TRAY_CALLBACK: RefCell<Option<TrayCallback>> = RefCell::new(None);
+    static TRAY_CALLBACK: RefCell<Option<TrayCallback>> = const { RefCell::new(None) };
     /// 右键时从按钮弹出菜单；不把菜单挂到 status item 上，否则 AppKit 会拦截左键。
-    static TRAY_MENU: RefCell<Option<Retained<NSMenu>>> = RefCell::new(None);
+    static TRAY_MENU: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
 }
 
 fn invoke_action(action: TrayAction) {
