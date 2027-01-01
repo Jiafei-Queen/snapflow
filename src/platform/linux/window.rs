@@ -4,6 +4,7 @@
 //! X11 EWMH、Hyprland/sway IPC）在后续阶段通过本模块注册平台激活与隐藏同步屏障挂接点。
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use slint::winit_030::WinitWindowAccessor;
 
@@ -29,6 +30,7 @@ pub fn prepare_app() -> Result<(), WindowError> {
     diag::log_info("window", &format!("prepare_app session={}", session.summary()));
     if session.is_wayland() && session.desktop == crate::platform::linux::session::DesktopEnvironment::Kde {
         register_window_activator(Some(Box::new(kde_activate_window)));
+        register_hidden_sync_barrier(Some(Box::new(kde_sync_hidden_windows)));
     }
     Ok(())
 }
@@ -208,5 +210,53 @@ mod tests {
 
         register_hidden_sync_barrier(None);
         sync_hidden_windows().unwrap();
+    }
+}
+
+/// KDE Wayland 隐藏同步屏障：Wayland 上 Slint 隐藏窗口会销毁对应 xdg-toplevel，
+/// 但在 KWin 处理完成前仍可能出现在 stackingOrder 中。这里通过 KWin 脚本确认
+/// 已没有可见的 SnapFlow 自身窗口；超时则返回 `Ok(false)` 保持窗口隐藏到会话结束。
+fn kde_sync_hidden_windows() -> Result<bool, WindowError> {
+    use crate::platform::linux::kwin::bridge::KWinBridge;
+    use crate::platform::linux::kwin::window::{
+        build_hidden_windows_check_script, hidden_windows_confirmed,
+    };
+    use crate::platform::contract::APP_ID;
+
+    let deadline = Instant::now() + Duration::from_millis(600);
+    loop {
+        let bridge = match KWinBridge::shared() {
+            Ok(bridge) => bridge,
+            Err(error) => {
+                diag::log_info(
+                    "window",
+                    &format!("KDE hidden-window barrier unavailable: {error}"),
+                );
+                return Ok(false);
+            }
+        };
+        let script = build_hidden_windows_check_script(std::process::id(), APP_ID);
+        match bridge.run_script(script, Duration::from_millis(800)) {
+            Ok(value) => {
+                if hidden_windows_confirmed(&value) {
+                    return Ok(true);
+                }
+                if Instant::now() >= deadline {
+                    diag::log_info(
+                        "window",
+                        "KDE hidden-window barrier timed out; keeping own windows hidden until overlay session ends",
+                    );
+                    return Ok(false);
+                }
+            }
+            Err(error) => {
+                diag::log_info(
+                    "window",
+                    &format!("KDE hidden-window barrier query failed: {error}"),
+                );
+                return Ok(false);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
 }

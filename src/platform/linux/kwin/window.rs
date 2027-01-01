@@ -240,6 +240,35 @@ pub fn activate_own_window(pid: u32, title: &str) -> Result<(), KWinError> {
     Ok(())
 }
 
+/// 生成检查 SnapFlow 自己窗口是否仍对 KWin 可见的脚本。
+pub fn build_hidden_windows_check_script(pid: u32, app_id: &str) -> String {
+    let app_id = js_string_literal(&app_id.to_ascii_lowercase());
+    format!(
+        r#"
+var __snapflowPid = {pid};
+var __snapflowAppId = {app_id};
+var __snapflowVisible = [];
+var __snapflowWindows = workspace.stackingOrder || [];
+for (var i = 0; i < __snapflowWindows.length; i++) {{
+  var window = __snapflowWindows[i];
+  if (!window || Number(window.pid) !== __snapflowPid) continue;
+  if (String(window.resourceClass || "").toLowerCase() !== __snapflowAppId) continue;
+  if (window.deleted || window.minimized) continue;
+  __snapflowVisible.push(String(window.caption || ""));
+}}
+return {{ visibleCount: __snapflowVisible.length, captions: __snapflowVisible }};
+"#
+    )
+}
+
+/// 解析隐藏屏障脚本结果：`visibleCount == 0` 表示 KWin 已没有可见的自身窗口。
+pub fn hidden_windows_confirmed(value: &Value) -> bool {
+    value
+        .get("visibleCount")
+        .and_then(Value::as_u64)
+        .is_some_and(|count| count == 0)
+}
+
 /// 关闭覆盖层后清理 SnapFlow 自己窗口的临时 KWin 状态（若窗口仍可查到）。
 pub fn build_cleanup_overlay_script(pid: u32, title: &str, app_id: &str) -> String {
     let title = js_string_literal(title);
@@ -369,4 +398,16 @@ mod tests {
         assert!(script.contains("__snapflowTarget.minimized = false"));
         assert!(script.contains("workspace.activeWindow = __snapflowTarget"));
     }
+    #[test]
+    fn hidden_windows_check_reports_only_visible_own_windows() {
+        let script = build_hidden_windows_check_script(12, "snapflow");
+        assert!(script.contains("var __snapflowPid = 12;"));
+        assert!(script.contains("Number(window.pid) !== __snapflowPid"));
+        assert!(script.contains("window.deleted || window.minimized"));
+        assert!(script.contains("visibleCount: __snapflowVisible.length"));
+        assert!(hidden_windows_confirmed(&serde_json::json!({"visibleCount": 0})));
+        assert!(!hidden_windows_confirmed(&serde_json::json!({"visibleCount": 1})));
+        assert!(!hidden_windows_confirmed(&serde_json::json!({})));
+    }
+
 }
