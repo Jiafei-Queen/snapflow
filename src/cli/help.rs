@@ -10,12 +10,13 @@ const BANNER: &str = include_str!("../../banner.txt");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HelpTopic {
     Root,
-    Console,
-    Run,
+    Desktop,
+    DesktopStart,
+    DesktopConsole,
+    DesktopBackground,
+    DesktopStop,
     Capture,
     Ocr,
-    BenchOcr,
-    CaptureFrame,
     Models,
     ModelsList,
     ModelsInstall,
@@ -33,7 +34,6 @@ struct OptionSpec {
     long: &'static str,
     value: Option<&'static str>,
     description: &'static str,
-    default: Option<&'static str>,
 }
 
 impl OptionSpec {
@@ -43,7 +43,6 @@ impl OptionSpec {
             long,
             value: None,
             description,
-            default: None,
         }
     }
 
@@ -57,7 +56,6 @@ impl OptionSpec {
             long,
             value: None,
             description,
-            default: None,
         }
     }
 
@@ -71,13 +69,7 @@ impl OptionSpec {
             long,
             value: Some(value),
             description,
-            default: None,
         }
-    }
-
-    const fn with_default(mut self, default: &'static str) -> Self {
-        self.default = Some(default);
-        self
     }
 }
 
@@ -106,23 +98,42 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
     let mut out = String::new();
     match topic {
         HelpTopic::Root => render_root(&mut out, style),
-        HelpTopic::Console => render_simple(
+        HelpTopic::Desktop => render_desktop(&mut out, style),
+        HelpTopic::DesktopStart => render_simple(
             &mut out,
             style,
-            "Open the console (starts the app if not running)",
-            "snapflow console",
+            "Start the desktop app (opens console or stays in tray per settings)",
+            "snapflow desktop start",
             "[OPTIONS]",
             &[],
             &[OPT_FORCE_GPU, OPT_HELP],
         ),
-        HelpTopic::Run => render_simple(
+        HelpTopic::DesktopConsole => render_simple(
             &mut out,
             style,
-            "Run in the background and listen for global hotkeys",
-            "snapflow run",
+            "Open the console (starts the app if not running)",
+            "snapflow desktop console",
             "[OPTIONS]",
             &[],
             &[OPT_FORCE_GPU, OPT_HELP],
+        ),
+        HelpTopic::DesktopBackground => render_simple(
+            &mut out,
+            style,
+            "Run in the background and listen for global hotkeys",
+            "snapflow desktop background",
+            "[OPTIONS]",
+            &[],
+            &[OPT_FORCE_GPU, OPT_HELP],
+        ),
+        HelpTopic::DesktopStop => render_simple(
+            &mut out,
+            style,
+            "Stop the running desktop instance",
+            "snapflow desktop stop",
+            "[OPTIONS]",
+            &[],
+            &[OPT_HELP],
         ),
         HelpTopic::Capture => render_simple(
             &mut out,
@@ -155,42 +166,6 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
                 OptionSpec::flag("--no-verify", "Skip model file hash verification"),
                 OptionSpec::value_opt("--threads", "<N>", "Number of inference threads"),
                 OPT_FORCE_GPU,
-                OPT_HELP,
-            ],
-        ),
-        HelpTopic::BenchOcr => render_simple(
-            &mut out,
-            style,
-            "Benchmark OCR stages on image files",
-            "snapflow bench-ocr",
-            "[OPTIONS] <IMAGE>...",
-            &[("<IMAGE>...", "Image file paths to benchmark")],
-            &[
-                OptionSpec::value_opt("--model", "<DIR>", "Path to a specific OCR model directory"),
-                OptionSpec::value_opt("--rounds", "<N>", "Number of benchmark rounds")
-                    .with_default("3"),
-                OptionSpec::flag("--no-verify", "Skip model file hash verification"),
-                OptionSpec::value_opt("--threads", "<N>", "Number of inference threads"),
-                OPT_FORCE_GPU,
-                OPT_HELP,
-            ],
-        ),
-        HelpTopic::CaptureFrame => render_simple(
-            &mut out,
-            style,
-            "Capture a single display frame or list displays",
-            "snapflow capture-frame",
-            "[OPTIONS]",
-            &[],
-            &[
-                OptionSpec::flag("--list", "List available displays and cursor position"),
-                OptionSpec::value_opt("--display", "<ID|NAME>", "Target display ID or name"),
-                OptionSpec::value_opt("--output", "<PATH>", "Save captured frame as PNG"),
-                OptionSpec::flag("--json", "Output capture metadata as JSON"),
-                OptionSpec::flag(
-                    "--request-permission",
-                    "Request screen recording permission if needed",
-                ),
                 OPT_HELP,
             ],
         ),
@@ -258,20 +233,33 @@ fn write_brand_header(out: &mut String, style: Style) {
 fn render_root(out: &mut String, style: Style) {
     write_brand_header(out, style);
     let _ = writeln!(out);
-    write_usage(out, style, "snapflow", "[OPTIONS] [COMMAND]");
+    write_usage(out, style, "snapflow", "[OPTIONS] <COMMAND>");
 
     let commands = [
-        ("console", "Open the console (starts the app if not running)"),
-        ("run", "Run in the background and listen for global hotkeys"),
+        ("desktop", "Manage the desktop app (start, console, background, stop)"),
         ("capture", "Trigger interactive screen capture"),
         ("ocr", "Run OCR on one or more image files"),
-        ("bench-ocr", "Benchmark OCR stages on image files"),
-        ("capture-frame", "Capture a single display frame or list displays"),
         ("models", "Manage OCR and translation models"),
     ];
     write_commands(out, style, &commands);
-    write_options(out, style, &[OPT_FORCE_GPU, OPT_HELP, OPT_VERSION]);
+    write_options(out, style, &[OPT_HELP, OPT_VERSION]);
     write_hint(out, style, "snapflow <command> --help");
+}
+
+fn render_desktop(out: &mut String, style: Style) {
+    let _ = writeln!(out, "Manage the desktop app");
+    let _ = writeln!(out);
+    write_usage(out, style, "snapflow desktop", "<COMMAND>");
+
+    let commands = [
+        ("start", "Start the desktop app (opens console per settings)"),
+        ("console", "Open the console (starts the app if not running)"),
+        ("background", "Run in the background and listen for global hotkeys"),
+        ("stop", "Stop the running desktop instance"),
+    ];
+    write_commands(out, style, &commands);
+    write_options(out, style, &[OPT_HELP]);
+    write_hint(out, style, "snapflow desktop <command> --help");
 }
 
 fn render_models(out: &mut String, style: Style) {
@@ -363,18 +351,10 @@ fn write_options(out: &mut String, style: Style, options: &[OptionSpec]) {
                 styled.push_str(&style.placeholder(value));
                 width += 1 + value.len();
             }
-            let description = match opt.default {
-                Some(default) => format!(
-                    "{} {}",
-                    opt.description,
-                    style.dim(&format!("[default: {default}]"))
-                ),
-                None => opt.description.to_string(),
-            };
             Row {
                 styled,
                 width,
-                description,
+                description: opt.description.to_string(),
             }
         })
         .collect();
@@ -410,14 +390,15 @@ fn write_hint(out: &mut String, style: Style, command: &str) {
 mod tests {
     use super::*;
 
-    const ALL_TOPICS: [HelpTopic; 11] = [
+    const ALL_TOPICS: [HelpTopic; 12] = [
         HelpTopic::Root,
-        HelpTopic::Console,
-        HelpTopic::Run,
+        HelpTopic::Desktop,
+        HelpTopic::DesktopStart,
+        HelpTopic::DesktopConsole,
+        HelpTopic::DesktopBackground,
+        HelpTopic::DesktopStop,
         HelpTopic::Capture,
         HelpTopic::Ocr,
-        HelpTopic::BenchOcr,
-        HelpTopic::CaptureFrame,
         HelpTopic::Models,
         HelpTopic::ModelsList,
         HelpTopic::ModelsInstall,
@@ -473,14 +454,18 @@ mod tests {
     }
 
     #[test]
-    fn root_help_documents_version_and_omits_verbose_notes() {
+    fn root_help_lists_current_commands_and_omits_removed_commands_and_notes() {
         let plain = render_help(HelpTopic::Root, Style::plain());
         assert!(plain.starts_with(&render_version(Style::plain())));
+        assert!(plain.contains("desktop"));
+        assert!(plain.contains("capture"));
+        assert!(plain.contains("ocr"));
+        assert!(plain.contains("models"));
         assert!(plain.contains("-v, --version"));
         assert!(plain.contains("-h, --help"));
-        assert!(plain.contains("console"));
-        assert!(plain.contains("models"));
         for banned in [
+            "capture-frame",
+            "bench-ocr",
             "XDG_CONFIG_HOME",
             "APPDATA",
             "SNAPFLOW_MODEL_DIR",
@@ -491,7 +476,7 @@ mod tests {
         ] {
             assert!(
                 !plain.contains(banned),
-                "root help should not contain verbose note `{banned}`"
+                "root help should not contain `{banned}`"
             );
         }
     }

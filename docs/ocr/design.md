@@ -427,7 +427,6 @@ pub enum OcrError {
 
 1.18MP 以上的样例总计 193–232ms，尚未达到 120ms 目标，但全部在 500ms 的最低要求内。当前瓶颈是模型前向计算，线程数从 4 调到 14 只有约 2% 的变化。后续可选：把长边上限降到 1280、默认使用 tiny 档、或对 det 做 int8 量化；在拿到更多屏幕样例前不调整默认值。
 
-- 提供 `bench-ocr` 子命令，输入图片列表，输出各阶段耗时分布；`pre_ms` 单独给出检测预处理的耗时。
 - 预处理实现选型（2026-11-08 实测）：用 `fast_image_resize` 6.1 的 `Interpolation(Bilinear)` 或 `Convolution(Bilinear)` 替换自研融合实现后，所有测试尺寸都更慢。1200×700 为 5.37ms 对 4.69ms，3840×2160 为 8.16ms 对 4.63ms；拆分后，4K 输入仅缩放就需 5.49ms，归一化另需 2.44ms。原因是缩放与归一化被拆成两遍，u8 中间缓冲的读写抵消了 SIMD 收益。三张合成截图的 OCR 文本输出完全一致，张量平均绝对误差约 3–5×10⁻⁴。因此保留融合实现，不引入该依赖。
 - 基准数据必须标注图像尺寸与屏幕缩放比例，Retina 与 100% 缩放的数字不可混用。
 - 启动时的模型哈希校验约 0.1s，不计入 `run` 的统计。
@@ -492,13 +491,10 @@ cargo run --release -- ocr screenshot.png
 # 输出带坐标与置信度的 JSON
 cargo run --release -- ocr screenshot.png --json
 
-# 各阶段耗时
-cargo run --release -- bench-ocr screenshot.png --rounds 5
-
 # macOS 使用 CoreML GPU（默认 CPU；当前模型下比 CPU 慢）
-cargo run --release -- bench-ocr screenshot.png --force-gpu
+cargo run --release -- ocr screenshot.png --force-gpu
 ```
 
-模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`bench-ocr`、`capture`、`run` 和无参数启动。
+模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`capture` 与 `desktop start/console/background`。
 
 输入图片由 CLI 转为 BGRA8 后交给 `ImageRef`；接入截图流程时直接使用采集缓冲，不需要这层转换。

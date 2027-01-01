@@ -1,7 +1,8 @@
-//! 应用启动类命令：gui、console、capture、run。
+//! 桌面应用生命周期与截屏触发命令：desktop start/console/background/stop、capture。
 
 use std::time::Instant;
 
+use snapflow::app::StopOutcome;
 use snapflow::hotkey::HotkeyAction;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +24,16 @@ pub(super) fn parse_force_gpu(
         }
     }
     Ok(force_gpu)
+}
+
+pub(super) fn parse_no_args(
+    mut args: impl Iterator<Item = String>,
+    command: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(other) = args.next() {
+        return Err(format!("{command} does not accept arguments: {other}").into());
+    }
+    Ok(())
 }
 
 pub(super) fn parse_capture_options(
@@ -88,7 +99,7 @@ fn parse_display_value(value: &str) -> Result<String, Box<dyn std::error::Error>
     Ok(trimmed.to_string())
 }
 
-pub(super) fn cmd_gui(
+pub(super) fn cmd_start(
     process_started: Instant,
     force_gpu: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -110,6 +121,25 @@ pub(super) fn cmd_console(
     Ok(())
 }
 
+pub(super) fn cmd_background(
+    process_started: Instant,
+    force_gpu: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let code = snapflow::app::run_resident(process_started, force_gpu)?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
+}
+
+pub(super) fn cmd_stop() -> Result<(), Box<dyn std::error::Error>> {
+    match snapflow::app::stop_instance()? {
+        StopOutcome::Stopped => println!("SnapFlow stopped."),
+        StopOutcome::NotRunning => println!("SnapFlow is not running."),
+    }
+    Ok(())
+}
+
 pub(super) fn cmd_capture(
     process_started: Instant,
     options: CaptureOptions,
@@ -120,17 +150,6 @@ pub(super) fn cmd_capture(
         options.display,
         options.force_gpu,
     )?;
-    if code != 0 {
-        std::process::exit(code);
-    }
-    Ok(())
-}
-
-pub(super) fn cmd_run(
-    process_started: Instant,
-    force_gpu: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let code = snapflow::app::run_resident(process_started, force_gpu)?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -153,9 +172,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn force_gpu_flag_is_accepted_by_app_launch_commands() {
-        assert!(parse_force_gpu(["--force-gpu".to_string()].into_iter(), "run").unwrap());
-        assert!(!parse_force_gpu([].into_iter(), "run").unwrap());
+    fn force_gpu_flag_is_accepted_by_desktop_launch_commands() {
+        assert!(parse_force_gpu(["--force-gpu".to_string()].into_iter(), "desktop start").unwrap());
+        assert!(!parse_force_gpu([].into_iter(), "desktop background").unwrap());
+        assert!(parse_no_args([].into_iter(), "desktop stop").is_ok());
+        assert!(parse_no_args(["--force-gpu".to_string()].into_iter(), "desktop stop").is_err());
     }
 
     #[test]
@@ -204,9 +225,18 @@ mod tests {
 
     #[test]
     fn capture_options_reject_invalid_action_or_display() {
-        assert!(parse_capture_options(["--action".to_string(), "save".to_string()].into_iter()).is_err());
-        assert!(parse_capture_options(["--display".to_string(), "  ".to_string()].into_iter()).is_err());
-        assert!(parse_capture_options(["--display".to_string(), "DP-1\n".to_string()].into_iter()).is_err());
+        assert!(
+            parse_capture_options(["--action".to_string(), "save".to_string()].into_iter())
+                .is_err()
+        );
+        assert!(
+            parse_capture_options(["--display".to_string(), "  ".to_string()].into_iter())
+                .is_err()
+        );
+        assert!(
+            parse_capture_options(["--display".to_string(), "DP-1\n".to_string()].into_iter())
+                .is_err()
+        );
         assert!(parse_capture_options(["--unknown".to_string()].into_iter()).is_err());
     }
 }

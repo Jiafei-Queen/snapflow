@@ -108,7 +108,7 @@ trap 'rm -f "${TMP_DESKTOP}"' EXIT
 
 while IFS= read -r line; do
     if [[ "${line}" == Exec=* ]]; then
-        printf 'Exec=%s\n' "${ESCAPED_BIN}" >> "${TMP_DESKTOP}"
+        printf 'Exec=%s desktop start\n' "${ESCAPED_BIN}" >> "${TMP_DESKTOP}"
     else
         printf '%s\n' "${line}" >> "${TMP_DESKTOP}"
     fi

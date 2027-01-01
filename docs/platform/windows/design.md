@@ -40,7 +40,7 @@
 `ensure_per_monitor_dpi_awareness()` 用 `OnceLock` 只调用一次 `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`。覆盖两条入口：
 
 - `platform::window::prepare_app` 在创建任何窗口之前调用；
-- `WindowsCapture::new` 在采集线程或 `capture-frame` CLI 首次使用后端时调用。
+- `WindowsCapture::new` 在采集线程首次使用后端时调用。
 
 后续打包应同时在 exe manifest 中声明 `PerMonitorV2`，作为进程启动阶段的权威来源。
 
@@ -95,7 +95,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 
 ## 登录时启动
 
-`src/platform/autostart.rs` 在 Windows 上写入当前用户的注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `SnapFlow`，数据为 `"<当前 exe 路径>" run`（路径始终加引号并包含结尾 NUL，支持空格与中文路径），无需管理员权限。
+`src/platform/autostart.rs` 在 Windows 上写入当前用户的注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `SnapFlow`，数据为 `"<当前 exe 路径>" desktop start`（路径始终加引号并包含结尾 NUL，支持空格与中文路径），无需管理员权限。
 
 - `set_enabled(true)`：创建/打开 Run 项并写入 `REG_SZ` 值。
 - `set_enabled(false)`：打开 Run 项并删除该值；项或值不存在视为成功。
@@ -105,7 +105,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 
 ## 控制台子系统与终端窗口
 
-`snapflow.exe` 保持 Windows console 子系统，保证 `ocr`、`models`、`capture-frame` 等 CLI 子命令可在终端直接输出并由脚本等待。GUI / 常驻入口（无参数、`console`、`run`、`capture`）启动时调用 `platform::window::detach_owned_console()`：
+`snapflow.exe` 保持 Windows console 子系统，保证 `ocr`、`models`、`desktop` 等 CLI 子命令可在终端直接输出并由脚本等待。GUI / 常驻入口（`desktop start/console/background`、`capture`）启动时调用 `platform::window::detach_owned_console()`：
 
 - 用 `GetConsoleProcessList` 判断当前进程是否是该控制台的唯一附加进程。登录自启或资源管理器直接启动时，系统会为 console 子系统程序新建控制台且只有本进程，此时先把 stdout / stderr 重定向到 `NUL`（避免 `FreeConsole` 后 `println!` / `eprintln!` 写失败触发 panic），再调用 `FreeConsole` 关闭控制台窗口或 Windows Terminal 标签页；失败时兜底用 `ShowWindow(GetConsoleWindow(), SW_HIDE)` 隐藏窗口。
 - 从已有终端启动时（shell、`cargo` 等进程也附着在同一控制台），不做任何处理，保留终端输出与交互。
@@ -113,8 +113,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 ## 入口与权限
 
 - Windows 没有屏幕录制权限，`preflight_screen_capture` / `request_screen_capture` 固定返回 `Granted`，权限卡与系统设置跳转不会触发；`open_screen_recording_settings` 为空操作。
-- `capture-frame` 的 `--list` 与 `--output` 可直接用于验证采集与坐标。
-- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘与登录自启已接入，单实例命名管道与热键录制仍待实现，当前通过 `snapflow run` 常驻并监听热键触发核心闭环。
+- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘与登录自启已接入，单实例命名管道与热键录制仍待实现，当前通过 `snapflow desktop start` / `snapflow desktop background` 常驻并监听热键触发核心闭环。
 
 ## 真机验证清单
 
@@ -131,15 +130,13 @@ cargo check --target x86_64-pc-windows-gnullvm
 
 Windows 真机（按验收项逐条确认）：
 
-1. `cargo run -- capture-frame --list`：各显示器物理/逻辑尺寸、缩放比例、主屏标记正确；负坐标副屏正确；100% / 125% / 150% 混合缩放。
-2. `cargo run -- capture-frame --output shot.png`：PNG 尺寸等于显示器物理分辨率，颜色正确、无透明像素、无光标；在覆盖窗口、HUD、结果窗打开时采集，自身窗口不出现在截图中（`WDA_EXCLUDEFROMCAPTURE` 对 GDI `BitBlt` 是否生效）。
-3. `SNAPFLOW_DIAG=1 cargo run -- run`：热键触发的覆盖窗口精确盖满光标所在显示器，盖住任务栏，不出现在任务栏 / Alt-Tab；Esc 取消、拖拽框选、方向键微调、Enter 确认；确认后 OCR 文本进入剪贴板、HUD 出现后焦点回到原窗口。
-4. 在混合 DPI 显示器间移动光标分别触发，验证覆盖窗口、HUD、翻译窗位置与选区像素映射。
-5. 覆盖窗口显示时点击其他窗口应触发失焦取消。
-6. 拖动控制台 / 翻译窗口标题栏后松开鼠标，按钮仍可正常点击，光标不残留 move 样式，窗口不会进入“只能拖动”的状态。
-7. 托盘：`cargo run -- run` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
-8. 登录时启动：控制台设置页切换“登录时启动”成功且无平台未实现报错；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下出现 `SnapFlow` 值且数据为 `"<当前 exe 路径>" run`，再次切换后该值被删除；重新登录 Windows 后后台启动 `snapflow run` 并出现托盘图标，不弹控制台、不残留终端窗口，也不出现缺少 `libunwind.dll` 等运行时 DLL 的系统错误。
-9. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
+1. `SNAPFLOW_DIAG=1 cargo run -- desktop background`：热键触发的覆盖窗口精确盖满光标所在显示器，盖住任务栏，不出现在任务栏 / Alt-Tab；Esc 取消、拖拽框选、方向键微调、Enter 确认；确认后 OCR 文本进入剪贴板、HUD 出现后焦点回到原窗口。
+2. 在混合 DPI 显示器间移动光标分别触发，验证覆盖窗口、HUD、翻译窗位置与选区像素映射，确认覆盖窗口、HUD、结果窗自身不出现在截图中（`WDA_EXCLUDEFROMCAPTURE`）。
+3. 覆盖窗口显示时点击其他窗口应触发失焦取消。
+4. 拖动控制台 / 翻译窗口标题栏后松开鼠标，按钮仍可正常点击，光标不残留 move 样式，窗口不会进入“只能拖动”的状态。
+5. 托盘：`cargo run -- desktop background` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。
+6. 登录时启动：控制台设置页切换“登录时启动”成功且无平台未实现报错；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下出现 `SnapFlow` 值且数据为 `"<当前 exe 路径>" desktop start`，再次切换后该值被删除；重新登录 Windows 后按 `[general] open_console_on_launch` 启动并出现托盘图标，不残留终端窗口，也不出现缺少 `libunwind.dll` 等运行时 DLL 的系统错误。
+7. 记录“触发 → 覆盖窗口可见”与“确认 → 剪贴板文本”延迟基线，补充到 `docs/ui/design.md`。
 
 ## 后续阶段
 

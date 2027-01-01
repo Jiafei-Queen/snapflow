@@ -56,12 +56,12 @@ pub fn build_external_guide(
 ) -> ExternalHotkeyGuide {
     let clipboard_command = format_trigger_command(exe, HotkeyAction::OcrToClipboard, None);
     let translate_command = format_trigger_command(exe, HotkeyAction::OcrToTranslate, None);
-    let run_command = format!("{} run", shell_quote_arg(&exe.to_string_lossy()));
+    let run_command = format!("{} desktop start", shell_quote_arg(&exe.to_string_lossy()));
 
     let (summary, config_snippet) = match desktop {
         DesktopEnvironment::Hyprland => (
             reason
-                .unwrap_or("Hyprland 当前使用外部快捷键绑定，请将以下配置加入 hyprland.conf 并先启动 snapflow run。")
+                .unwrap_or("Hyprland 当前使用外部快捷键绑定，请将以下配置加入 hyprland.conf 并先启动 snapflow desktop start。")
                 .to_string(),
             format!(
                 "# 先确保常驻实例运行（或加入启动项）：\n\
@@ -72,7 +72,7 @@ pub fn build_external_guide(
         ),
         DesktopEnvironment::Sway => (
             reason
-                .unwrap_or("sway 由配置文件管理快捷键，请将以下片段加入 ~/.config/sway/config 并先启动 snapflow run。")
+                .unwrap_or("sway 由配置文件管理快捷键，请将以下片段加入 ~/.config/sway/config 并先启动 snapflow desktop start。")
                 .to_string(),
             format!(
                 "# 先确保常驻实例运行（或加入启动项）：\n\
@@ -83,7 +83,7 @@ pub fn build_external_guide(
         ),
         _ => (
             reason
-                .unwrap_or("当前桌面环境的快捷键由系统设置管理，请在系统快捷键设置中绑定以下命令（需先运行 snapflow run）。")
+                .unwrap_or("当前桌面环境的快捷键由系统设置管理，请在系统快捷键设置中绑定以下命令（需先运行 snapflow desktop start）。")
                 .to_string(),
             format!(
                 "# 先确保常驻实例运行：{run_command}\n\
@@ -213,12 +213,12 @@ mod tests {
         assert!(hypr.translate_command.contains("--action translate"));
         assert!(hypr.config_snippet.contains("bind = ALT SHIFT, S, exec,"));
         assert!(hypr.config_snippet.contains("bind = ALT SHIFT, T, exec,"));
-        assert!(hypr.config_snippet.contains("exec-once = '/opt/My SnapFlow/snapflow' run"));
+        assert!(hypr.config_snippet.contains("exec-once = '/opt/My SnapFlow/snapflow' desktop start"));
 
         let sway = build_external_guide(&DesktopEnvironment::Sway, exe, None);
         assert!(sway.config_snippet.contains("bindsym Mod1+Shift+s exec"));
         assert!(sway.config_snippet.contains("bindsym Mod1+Shift+t exec"));
-        assert!(sway.config_snippet.contains("exec '/opt/My SnapFlow/snapflow' run"));
+        assert!(sway.config_snippet.contains("exec '/opt/My SnapFlow/snapflow' desktop start"));
     }
 
     #[test]

@@ -75,11 +75,11 @@ impl RunMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DesktopLaunch {
-    /// 普通启动：按设置决定是否打开控制台。
+    /// `snapflow desktop start`：按设置决定是否打开控制台。
     Gui,
-    /// `snapflow console`：强制打开控制台。
+    /// `snapflow desktop console`：强制打开控制台。
     Console,
-    /// `snapflow run`：无界面常驻。
+    /// `snapflow desktop background`：无界面常驻。
     Headless,
 }
 
@@ -188,6 +188,36 @@ pub fn run_console(
 ) -> Result<i32, Box<dyn std::error::Error>> {
     platform::window::detach_owned_console();
     launch_desktop(process_started, DesktopLaunch::Console, force_gpu)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    Stopped,
+    NotRunning,
+}
+
+pub fn stop_instance() -> Result<StopOutcome, Box<dyn std::error::Error>> {
+    match instance::send(InstanceCommand::Quit) {
+        Ok(()) => {}
+        Err(instance::InstanceError::Connect { source, .. })
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return Ok(StopOutcome::NotRunning);
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if !instance::probe()? {
+            return Ok(StopOutcome::Stopped);
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err("timed out waiting for SnapFlow to stop".into())
 }
 
 fn launch_desktop(
@@ -722,6 +752,7 @@ impl App {
     fn handle_instance_command(&mut self, command: InstanceCommand) {
         match command {
             InstanceCommand::ShowConsole => self.show_console(),
+            InstanceCommand::Quit => self.quit_app(),
             InstanceCommand::CaptureClipboard { display } => self.trigger_capture(
                 HotkeyAction::OcrToClipboard,
                 capture_target_from_display(display),

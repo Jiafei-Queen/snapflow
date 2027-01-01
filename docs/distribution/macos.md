@@ -38,6 +38,7 @@ SnapFlow.app/
 | `CFBundleExecutable` | `snapflow` | 与 Cargo 二进制名一致 |
 | `CFBundleIconFile` | `AppIcon` | 对应 `Resources/AppIcon.icns`（默认浅色版） |
 | `LSUIElement` | `true` | 菜单栏常驻、不显示 Dock 图标，与控制台运行时使用的 `Accessory` 策略一致 |
+| `LSEnvironment` | `SNAPFLOW_DESKTOP_LAUNCH=1` | 双击 `.app` 无参数启动时触发 `desktop start`；传入任意参数时忽略 |
 | `LSMinimumSystemVersion` | `14.0` | 与 ScreenCaptureKit 后端要求一致 |
 | `CFBundleShortVersionString` / `CFBundleVersion` | `0.1.0` | 从 `Cargo.toml` 的 `[package] version` 读取 |
 

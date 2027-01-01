@@ -36,13 +36,13 @@ tools/package/linux-deb.sh --out /tmp/snapflow-dist --version 0.1.0
 /usr/share/icons/hicolor/symbolic/apps/snapflow-symbolic.svg
 ```
 
-`snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`，且 `Exec=/usr/bin/snapflow` 使用绝对路径，满足 KWin 的桌面身份检查（KWin 不解析 `PATH` 中的裸命令）。包依赖由 `dpkg-shlibdeps` 根据 release 二进制自动计算；`xdg-desktop-portal` 与 `xdg-desktop-portal-kde` 作为 `Recommends` 提供快捷门户支持。
+`snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`，且 `Exec=/usr/bin/snapflow desktop start` 首参数使用绝对路径，满足 KWin 的桌面身份检查（KWin 不解析 `PATH` 中的裸命令）。包依赖由 `dpkg-shlibdeps` 根据 release 二进制自动计算；`xdg-desktop-portal` 与 `xdg-desktop-portal-kde` 作为 `Recommends` 提供快捷门户支持。
 
 ## 安装与卸载
 
 ```bash
 sudo apt install ./dist/snapflow_0.1.0_amd64.deb
-snapflow run
+snapflow desktop start
 sudo apt remove snapflow
 ```
 

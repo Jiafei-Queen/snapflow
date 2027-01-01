@@ -1,6 +1,6 @@
 //! 开机自启：按平台写入登录项或桌面自启文件。
 //!
-//! 自启命令固定为 `<当前可执行文件> run`，即只启动后台常驻与托盘，不弹控制台。
+//! 自启命令固定为 `<当前可执行文件> desktop start`，是否打开控制台遵循 `[general] open_console_on_launch`。
 
 use std::io;
 #[cfg(unix)]
@@ -111,7 +111,8 @@ mod platform {
     <key>ProgramArguments</key>
     <array>
         <string>{exe}</string>
-        <string>run</string>
+        <string>desktop</string>
+        <string>start</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -336,7 +337,7 @@ mod platform {
              Version=1.0\n\
              Name=SnapFlow\n\
              Comment=Local screenshot OCR and translation\n\
-             Exec={exec_arg} run\n\
+             Exec={exec_arg} desktop start\n\
              Icon=snapflow\n\
              Terminal=false\n\
              StartupWMClass=snapflow\n\
@@ -351,13 +352,13 @@ mod platform {
             DesktopEnvironment::Sway => AutostartSupport::ConfigSnippet {
                 summary: "sway 不读取 XDG 自启动目录，请将以下配置加入 ~/.config/sway/config："
                     .into(),
-                snippet: format!("exec {quoted} run"),
+                snippet: format!("exec {quoted} desktop start"),
             },
             DesktopEnvironment::Hyprland if !session.uwsm_or_systemd => {
                 AutostartSupport::ConfigSnippet {
                     summary: "Hyprland 非 UWSM/systemd 会话不自动执行 XDG 自启动，请将以下配置加入 hyprland.conf："
                         .into(),
-                    snippet: format!("exec-once = {quoted} run"),
+                    snippet: format!("exec-once = {quoted} desktop start"),
                 }
             }
             _ => AutostartSupport::Managed,
@@ -451,12 +452,12 @@ mod platform {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// 构造 Run 值的数据：`"<exe>" run`，含结尾 NUL；路径始终加引号以支持空格与中文。
+    /// 构造 Run 值的数据：`"<exe>" desktop start`，含结尾 NUL；路径始终加引号以支持空格与中文。
     pub(super) fn command_line(exe: &Path) -> Vec<u16> {
         let mut command = Vec::new();
         command.push(u16::from(b'"'));
         command.extend(exe.as_os_str().encode_wide());
-        command.extend("\" run".encode_utf16());
+        command.extend("\" desktop start".encode_utf16());
         command.push(0);
         command
     }
@@ -635,7 +636,7 @@ mod linux_tests {
             r#""/tmp/a\\"b\\\\c\\$d%%e/snapflow""#
         );
         let desktop = render_desktop_entry(Path::new("/opt/My Apps/snapflow"));
-        assert!(desktop.contains("Exec=\"/opt/My Apps/snapflow\" run\n"));
+        assert!(desktop.contains("Exec=\"/opt/My Apps/snapflow\" desktop start\n"));
         assert!(desktop.contains("Icon=snapflow\n"));
         assert!(desktop.contains("StartupWMClass=snapflow\n"));
         assert!(desktop.contains("Terminal=false\n"));
@@ -673,7 +674,7 @@ mod linux_tests {
         });
         match support_for_session(&hypr_raw, exe) {
             AutostartSupport::ConfigSnippet { snippet, .. } => {
-                assert_eq!(snippet, "exec-once = '/opt/My Apps/snapflow' run");
+                assert_eq!(snippet, "exec-once = '/opt/My Apps/snapflow' desktop start");
             }
             AutostartSupport::Managed => panic!("raw Hyprland must not fake XDG autostart"),
         }
@@ -686,7 +687,7 @@ mod linux_tests {
         });
         match support_for_session(&sway, exe) {
             AutostartSupport::ConfigSnippet { snippet, .. } => {
-                assert_eq!(snippet, "exec '/opt/My Apps/snapflow' run");
+                assert_eq!(snippet, "exec '/opt/My Apps/snapflow' desktop start");
             }
             AutostartSupport::Managed => panic!("sway must not fake XDG autostart"),
         }
@@ -704,12 +705,15 @@ mod macos_tests {
 #[cfg(all(test, target_os = "windows"))]
 mod windows_tests {
     #[test]
-    fn command_line_quotes_executable_and_appends_run() {
+    fn command_line_quotes_executable_and_appends_desktop_start() {
         let command = super::platform::command_line(std::path::Path::new(
             r"C:\Program Files\SnapFlow\snapflow.exe",
         ));
         assert_eq!(command.last(), Some(&0));
         let text = String::from_utf16(&command[..command.len() - 1]).unwrap();
-        assert_eq!(text, r#""C:\Program Files\SnapFlow\snapflow.exe" run"#);
+        assert_eq!(
+            text,
+            r#""C:\Program Files\SnapFlow\snapflow.exe" desktop start"#
+        );
     }
 }

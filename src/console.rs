@@ -417,7 +417,7 @@ pub fn onboarding_view(step: OnboardingStep, context: &OnboardingContext<'_>) ->
             };
             view.title = "设置完成".into();
             view.body = format!(
-                "SnapFlow 会在后台继续监听快捷键 {} 和 {}。关闭控制台窗口只会隐藏到菜单栏图标；需要再次打开时，点击菜单栏的 SnapFlow 图标或运行 snapflow console。\n\n{launch_note}",
+                "SnapFlow 会在后台继续监听快捷键 {} 和 {}。关闭控制台窗口只会隐藏到菜单栏图标；需要再次打开时，点击菜单栏的 SnapFlow 图标或运行 snapflow desktop console。\n\n{launch_note}",
                 context.clipboard_hotkey, context.translate_hotkey
             );
             view.primary_label = "完成".into();
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(model.primary_label, "下一步");
         assert!(model.body.contains("已就绪"));
         let done = onboarding_view(OnboardingStep::Done, &context);
-        assert!(done.body.contains("snapflow console"));
+        assert!(done.body.contains("snapflow desktop console"));
         assert!(done.body.contains("启动时打开控制台"));
     }
 

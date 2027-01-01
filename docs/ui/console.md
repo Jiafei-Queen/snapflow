@@ -4,10 +4,11 @@
 
 ## 入口与生命周期
 
-- `snapflow` 无参数启动：按 `[general] open_console_on_launch`（默认 `true`）决定打开控制台，还是只驻留菜单栏图标。
-- `snapflow console`：已有实例运行时唤醒其控制台；未运行时强制打开控制台启动。
-- `snapflow run`：无界面常驻，仍可被 `snapflow console` 或菜单栏图标唤醒。
-- 关闭控制台窗口只隐藏到后台，热键继续工作；退出需点击菜单栏菜单的“退出 SnapFlow”或控制台左下角的“退出 SnapFlow”。
+- `snapflow desktop start`（或无参数且设置 `SNAPFLOW_DESKTOP_LAUNCH=1`）：按 `[general] open_console_on_launch`（默认 `true`）决定打开控制台，还是只驻留菜单栏图标。
+- `snapflow desktop console`：已有实例运行时唤醒其控制台；未运行时强制打开控制台启动。
+- `snapflow desktop background`：无界面常驻，仍可被 `snapflow desktop console` 或菜单栏图标唤醒。
+- `snapflow desktop stop`：通过单实例通道停止运行中的桌面实例。
+- 关闭控制台窗口只隐藏到后台，热键继续工作；退出需点击菜单栏菜单的“退出 SnapFlow”、控制台左下角的“退出 SnapFlow”或运行 `snapflow desktop stop`。
 - 单实例通过平台命令通道：Unix 在用户私有目录（`$XDG_RUNTIME_DIR` 或 `~/.local/run`）中创建并校验归属的 socket，连接时校验对端 UID；Windows 尚未实现。
 
 ## 菜单栏 / 托盘图标
@@ -24,7 +25,7 @@
 
 - **macOS**：使用 `NSStatusItem`，按钮显示 `assets/icons/tray/macos/tray-template@2x.png` 模板图标（18 pt，随菜单栏外观自动反色；解码失败时回退为 `SF` 文本）。不再把菜单直接挂到 status item 上，由按钮 action 区分左键与右键 / Control-点击后调用 `NSMenu.popUpMenuPositioningItem`。
 - **Windows**：使用 `Shell_NotifyIconW` 与独立托盘线程，图标从内嵌的 `assets/icons/tray/windows/tray-light.ico` / `tray-dark.ico` 按 `SystemUsesLightTheme` 选择（浅色任务栏用 `tray-dark`，深色任务栏用 `tray-light`），随 DPI 与主题切换更新，Explorer 重启后自动恢复，退出时清理。
-- **Linux / 其他平台**：托盘尚未实现；无托盘能力的桌面环境默认应打开控制台并提供 `snapflow console`。
+- **Linux / 其他平台**：托盘尚未实现；无托盘能力的桌面环境默认应打开控制台并提供 `snapflow desktop console`。
 
 ## 页面
 
@@ -48,7 +49,7 @@
 ### 设置
 
 - 启动时打开控制台（写入 `[general] open_console_on_launch`）。
-- 登录时启动：macOS 写入 `~/Library/LaunchAgents/com.snapflow.app.plist` 并调用 `launchctl bootstrap`；Linux 写入 XDG autostart 文件；Windows 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `SnapFlow` 值。自启命令固定为 `"<exe>" run`，不弹控制台。
+- 登录时启动：macOS 写入 `~/Library/LaunchAgents/com.snapflow.app.plist` 并调用 `launchctl bootstrap`；Linux 写入 XDG autostart 文件；Windows 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `SnapFlow` 值。自启命令统一为 `"<exe>" desktop start`，是否打开控制台遵循 `[general] open_console_on_launch`。
 - 热键：点击“修改”后按下新组合键；Esc 取消。录制期间临时暂停全局热键以避免当前组合触发截图，完成或取消后恢复。macOS 使用本地 NSEvent 监视器按物理键码读取，避免 Option 组合被转换为特殊字符；其他平台由界面按键事件兜底，仅支持字母、数字与功能键。保存后立即重新注册并写回 `config.toml`；键位冲突、被占用或保存失败会保留原键位并提示。
 
 ### 诊断

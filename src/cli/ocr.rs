@@ -1,8 +1,7 @@
-//! OCR 与基准测试命令。
+//! OCR 命令。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
 
 use snapflow::image::ImageRef;
 use snapflow::ocr::{OcrEngine, OcrEngineOptions, OcrOutput};
@@ -13,7 +12,6 @@ pub(super) struct Options {
     no_verify: bool,
     threads: Option<usize>,
     force_gpu: bool,
-    rounds: usize,
     files: Vec<PathBuf>,
 }
 
@@ -26,7 +24,6 @@ pub(super) fn parse_options(
         no_verify: false,
         threads: None,
         force_gpu: false,
-        rounds: 3,
         files: Vec::new(),
     };
 
@@ -47,13 +44,6 @@ pub(super) fn parse_options(
             "--model" => {
                 let value = args.next().ok_or("--model requires a directory argument")?;
                 options.model = Some(PathBuf::from(value));
-            }
-            "--rounds" => {
-                let value = args.next().ok_or("--rounds requires a number")?;
-                options.rounds = value.parse()?;
-                if options.rounds == 0 {
-                    return Err("--rounds must be greater than 0".into());
-                }
             }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown argument: {other}").into());
@@ -83,57 +73,6 @@ pub(super) fn cmd_ocr(options: Options) -> Result<(), Box<dyn std::error::Error>
         }
     }
     Ok(())
-}
-
-pub(super) fn cmd_bench(options: Options) -> Result<(), Box<dyn std::error::Error>> {
-    let env = snapflow::runtime::shared_environment().map_err(std::io::Error::other)?;
-    let mut engine = open_engine(&env, &options)?;
-    let cancel = AtomicBool::new(false);
-
-    for path in &options.files {
-        let (data, width, height) = load_image(path)?;
-        let image = ImageRef::new(&data, width, height, ImageRef::bgra_stride(width));
-
-        // 预热，避免把首次分配算进统计。
-        let _ = engine.run(image, &cancel)?;
-
-        let mut totals = Vec::with_capacity(options.rounds);
-        let (mut pre, mut det, mut crop, mut rec) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        let mut blocks = 0usize;
-        for _ in 0..options.rounds {
-            let started = Instant::now();
-            let output = engine.run(image, &cancel)?;
-            totals.push(started.elapsed().as_secs_f32() * 1000.0);
-            pre += output.stats.pre_ms;
-            det += output.stats.det_ms;
-            crop += output.stats.crop_ms;
-            rec += output.stats.rec_ms;
-            blocks = output.blocks.len();
-        }
-        totals.sort_by(f32::total_cmp);
-        let rounds = options.rounds as f32;
-        println!("{} ({}x{})", path.display(), width, height);
-        println!(
-            "  total ms: min {:.1}  p50 {:.1}  p90 {:.1}",
-            totals[0],
-            percentile(&totals, 0.5),
-            percentile(&totals, 0.9)
-        );
-        println!(
-            "  pre {:.1}ms  det {:.1}ms  crop {:.1}ms  rec {:.1}ms  blocks {}",
-            pre / rounds,
-            det / rounds,
-            crop / rounds,
-            rec / rounds,
-            blocks
-        );
-    }
-    Ok(())
-}
-
-fn percentile(sorted: &[f32], ratio: f32) -> f32 {
-    let index = ((sorted.len() - 1) as f32 * ratio).round() as usize;
-    sorted[index]
 }
 
 fn open_engine(

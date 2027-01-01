@@ -11,6 +11,7 @@ use crate::hotkey::HotkeyAction;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstanceCommand {
     ShowConsole,
+    Quit,
     CaptureClipboard { display: Option<String> },
     CaptureTranslate { display: Option<String> },
 }
@@ -27,6 +28,7 @@ impl InstanceCommand {
     fn write_wire(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ShowConsole => f.write_str("show-console"),
+            Self::Quit => f.write_str("quit"),
             Self::CaptureClipboard { display: None } => f.write_str("capture-clipboard"),
             Self::CaptureClipboard {
                 display: Some(display),
@@ -47,6 +49,7 @@ impl InstanceCommand {
         };
         match (verb, target) {
             ("show-console", None) => Some(Self::ShowConsole),
+            ("quit", None) => Some(Self::Quit),
             ("capture-clipboard", display) => Some(Self::CaptureClipboard { display }),
             ("capture-translate", display) => Some(Self::CaptureTranslate { display }),
             _ => None,
@@ -662,6 +665,11 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(2)).unwrap(),
             InstanceCommand::ShowConsole
         );
+        send_to(&path, InstanceCommand::Quit).unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            InstanceCommand::Quit
+        );
         send_to(
             &path,
             InstanceCommand::CaptureTranslate { display: None },
@@ -702,6 +710,8 @@ mod tests {
         );
         assert_eq!(InstanceCommand::parse("capture-clipboard\t\n"), None);
         assert_eq!(InstanceCommand::parse("show-console\tDP-1\n"), None);
+        assert_eq!(InstanceCommand::parse("quit\n"), Some(InstanceCommand::Quit));
+        assert_eq!(InstanceCommand::parse("quit\tDP-1\n"), None);
 
         drop(guard);
         assert!(!path.exists());

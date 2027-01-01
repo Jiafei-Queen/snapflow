@@ -135,6 +135,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <string>$BUILD_NUMBER</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.productivity</string>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>SNAPFLOW_DESKTOP_LAUNCH</key>
+    <string>1</string>
+  </dict>
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_MACOS</string>
   <key>LSUIElement</key>

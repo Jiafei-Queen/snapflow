@@ -16,46 +16,35 @@ cargo run --release -- ocr screenshot.png
 # 3. 输出带坐标和置信度的 JSON
 cargo run --release -- ocr screenshot.png --json
 
-# 4. 查看各阶段耗时
-cargo run --release -- bench-ocr screenshot.png --rounds 5
-
-# 5. 查看显示器与光标位置（macOS / Windows）
-cargo run --release -- capture-frame --list
-
-# 6. 采集光标所在显示器并保存 PNG（macOS / Windows）
-cargo run --release -- capture-frame --output /tmp/snapflow-frame.png
-
-# 7. 框选屏幕文字并复制到剪贴板（macOS / Windows）
+# 4. 框选屏幕文字并复制到剪贴板
 cargo run --release -- capture
 
-# 8. 下载本地翻译模型（英→中 / 中→英）
+# 5. 下载本地翻译模型（英→中 / 中→英）
 cargo run --release -- models install translate:opus-mt-en-zh:1.0.0
 cargo run --release -- models install translate:opus-mt-zh-en:1.0.0
 
-# 9. 常驻监听全局热键：OCR 到剪贴板 / OCR 到翻译窗口
-cargo run --release -- run
+# 6. 后台常驻监听全局热键：OCR 到剪贴板 / OCR 到翻译窗口
+cargo run --release -- desktop background
 
-# 10. 打开控制台（首次使用会进入引导；默认启动行为可在设置中关闭）
-cargo run --release
+# 7. 启动桌面应用（按设置打开控制台或驻留托盘；首次使用会进入引导）
+cargo run --release -- desktop start
+
+# 8. 打开控制台 / 停止常驻实例
+cargo run --release -- desktop console
+cargo run --release -- desktop stop
 ```
 
-`snapflow` 无参数启动会按设置打开控制台（默认打开）；关闭控制台窗口只会隐藏到菜单栏图标，热键继续工作。`snapflow console` 可唤醒已运行实例的控制台，`snapflow run` 保持无界面常驻。控制台包含首次引导、权限与模型检查（OCR 与翻译模型统一在“模型”页管理，并提供翻译目标语言切换）、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
+直接运行 `snapflow`（不带子命令）会显示帮助与错误提示；桌面启动（如 macOS `.app` 设置了 `SNAPFLOW_DESKTOP_LAUNCH=1` 或 Linux `.desktop` 传入 `desktop start`）会按设置打开控制台（默认打开），关闭控制台窗口只会隐藏到菜单栏图标，热键继续工作。`snapflow desktop console` 可唤醒已运行实例的控制台，`snapflow desktop background` 保持无界面常驻，`snapflow desktop stop` 可退出已运行实例。控制台包含首次引导、权限与模型检查（OCR 与翻译模型统一在“模型”页管理，并提供翻译目标语言切换）、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
 
 `capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
 
-`run` 默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
+桌面常驻实例默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
 
 翻译窗口把译文合成回选区截图并在选区旁边显示：背景干净的文本原位替换，复杂背景或放不下时改用卡片覆盖；窗口内可切换显示原文、复制原文或译文。默认目标语言为中文（`[translate] target` 可改为 `en`），详见[翻译配置](docs/config/translate.md)与[翻译与译画面板](docs/translate/design.md)。
 
 模型默认从 `$XDG_CONFIG_HOME/snapflow/models/pp-ocrv6-small/1.0.0/`（或 `~/.config/snapflow/models/...`、Windows `%APPDATA%\snapflow\models\...`）加载，也可以在配置中用 `[models] active` 切换 tiny / small / medium，或用 `--model`、环境变量 `SNAPFLOW_MODEL_DIR` 指定具体模型目录。OCR 与翻译模型统一在控制台“模型”页管理，也可以用 `snapflow models list/install/uninstall` 管理，模型 id 形如 `ocr:pp-ocrv6-small:1.0.0` 或 `translate:opus-mt-zh-en:1.0.0`，详见[模型下载与管理](docs/models/design.md)。OCR 默认使用 CPU；macOS 上传入 `--force-gpu` 可切换到 CoreML 执行提供者（当前模型下更慢，详见 [OCR 设计](docs/ocr/design.md)）。
 
-macOS 首次采集需要屏幕录制权限，可显式发起申请：
-
-```bash
-cargo run --release -- capture-frame --request-permission
-```
-
-授权后重新运行采集命令，必要时重启终端或应用。从终端运行时，权限归属于宿主终端；以 `SnapFlow.app` 启动后归属于 SnapFlow 自身。macOS 15+ 在使用 ScreenCaptureKit 直接采集时仍可能显示系统确认或周期性重新确认，无法由应用侧关闭。
+macOS 首次采集需要屏幕录制权限，可在控制台首次引导或首次触发截屏的权限说明卡中发起申请。授权后重新运行或重启应用，必要时重启终端。从终端运行时，权限归属于宿主终端；以 `SnapFlow.app` 启动后归属于 SnapFlow 自身。macOS 15+ 在使用 ScreenCaptureKit 直接采集时仍可能显示系统确认或周期性重新确认，无法由应用侧关闭。
 
 ## 打包（macOS）
 

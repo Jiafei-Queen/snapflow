@@ -5,7 +5,7 @@
 ```toml
 [general]
 open_console_on_launch = true   # 启动时打开控制台；false 时只驻留菜单栏图标
-launch_at_login = false         # 登录时后台启动（snapflow run）
+launch_at_login = false         # 登录时启动（snapflow desktop start）
 onboarding_completed = false    # 首次引导完成标记
 ```
 
