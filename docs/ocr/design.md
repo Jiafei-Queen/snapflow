@@ -495,6 +495,6 @@ cargo run --release -- ocr screenshot.png --json
 cargo run --release -- ocr screenshot.png --force-gpu
 ```
 
-模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr`、`capture` 与 `desktop start/console/background`。
+模型目录默认是 `config.toml` 所在目录下的 `models/<name>/<version>/`，当前模型由 `[models] active` 决定（默认 `pp-ocrv6-small`）；设置 `SNAPFLOW_MODEL_DIR` 时只加载该环境变量指定的具体模型目录。`--model` 可显式指定某一模型目录。`--no-verify` 跳过启动时的 SHA-256 校验，适合开发期反复替换模型。`--force-gpu` 可用于 `ocr` 与 `desktop start/console/background/capture`。
 
 输入图片由 CLI 转为 BGRA8 后交给 `ImageRef`；接入截图流程时直接使用采集缓冲，不需要这层转换。

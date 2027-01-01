@@ -21,7 +21,7 @@ pub(super) enum HelpTopic {
     #[cfg(feature = "desktop")]
     DesktopStop,
     #[cfg(feature = "desktop")]
-    Capture,
+    DesktopCapture,
     Ocr,
     Models,
     ModelsList,
@@ -147,11 +147,11 @@ pub(super) fn render_help(topic: HelpTopic, style: Style) -> String {
             &[OPT_HELP],
         ),
         #[cfg(feature = "desktop")]
-        HelpTopic::Capture => render_simple(
+        HelpTopic::DesktopCapture => render_simple(
             &mut out,
             style,
             "Trigger interactive screen capture via running instance or one-shot mode",
-            "snapflow capture",
+            "snapflow desktop capture",
             "[OPTIONS]",
             &[],
             &[
@@ -256,9 +256,10 @@ fn render_root(out: &mut String, style: Style) {
 
     let commands: &[(&str, &str)] = &[
         #[cfg(feature = "desktop")]
-        ("desktop", "Manage the desktop app (start, console, background, stop)"),
-        #[cfg(feature = "desktop")]
-        ("capture", "Trigger interactive screen capture"),
+        (
+            "desktop",
+            "Manage the desktop app (start, console, background, stop, capture)",
+        ),
         ("ocr", "Run OCR on one or more image files"),
         ("models", "Manage OCR and translation models"),
     ];
@@ -278,6 +279,7 @@ fn render_desktop(out: &mut String, style: Style) {
         ("console", "Open the console (starts the app if not running)"),
         ("background", "Run in the background and listen for global hotkeys"),
         ("stop", "Stop the running desktop instance"),
+        ("capture", "Trigger interactive screen capture"),
     ];
     write_commands(out, style, &commands);
     write_options(out, style, &[OPT_HELP]);
@@ -425,7 +427,7 @@ mod tests {
         #[cfg(feature = "desktop")]
         HelpTopic::DesktopStop,
         #[cfg(feature = "desktop")]
-        HelpTopic::Capture,
+        HelpTopic::DesktopCapture,
         HelpTopic::Ocr,
         HelpTopic::Models,
         HelpTopic::ModelsList,
@@ -495,7 +497,9 @@ mod tests {
         #[cfg(feature = "desktop")]
         {
             assert!(plain.contains("desktop"));
-            assert!(plain.contains("capture"));
+            assert!(!plain.contains("\n  capture"));
+            let desktop = render_help(HelpTopic::Desktop, Style::plain());
+            assert!(desktop.contains("  capture"));
         }
         #[cfg(not(feature = "desktop"))]
         {

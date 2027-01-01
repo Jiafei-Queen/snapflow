@@ -8,6 +8,7 @@
 - `snapflow desktop console`：已有实例运行时唤醒其控制台；未运行时强制打开控制台启动。
 - `snapflow desktop background`：无界面常驻，仍可被 `snapflow desktop console` 或菜单栏图标唤醒。
 - `snapflow desktop stop`：通过单实例通道停止运行中的桌面实例。
+- `snapflow desktop capture`：通过单实例通道（或一次性模式）触发交互式截屏。
 - 关闭控制台窗口只隐藏到后台，热键继续工作；退出需点击菜单栏菜单的“退出 SnapFlow”、控制台左下角的“退出 SnapFlow”或运行 `snapflow desktop stop`。
 - 单实例通过平台命令通道：Unix 在用户私有目录（`$XDG_RUNTIME_DIR` 或 `~/.local/run`）中创建并校验归属的 socket，连接时校验对端 UID；Windows 尚未实现。
 

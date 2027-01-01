@@ -80,12 +80,12 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
                     launch::parse_no_args(rest_iter, "desktop stop")?;
                     launch::cmd_stop()
                 }
-                "ocr" => ocr::cmd_ocr(ocr::parse_options(rest_iter)?),
                 #[cfg(feature = "desktop")]
-                "capture" => launch::cmd_capture(
+                "desktop capture" => launch::cmd_capture(
                     process_started,
                     launch::parse_capture_options(rest_iter)?,
                 ),
+                "ocr" => ocr::cmd_ocr(ocr::parse_options(rest_iter)?),
                 "models" => models::cmd_models(rest_iter),
                 #[cfg(all(feature = "desktop", target_os = "linux"))]
                 "clipboard-owner" => launch::cmd_clipboard_owner(rest_iter),
@@ -128,8 +128,6 @@ fn resolve_help_topic(path: &[String]) -> Result<HelpTopic, Box<dyn std::error::
             "help" | "-h" | "--help" => Ok(HelpTopic::Root),
             #[cfg(feature = "desktop")]
             "desktop" => Ok(HelpTopic::Desktop),
-            #[cfg(feature = "desktop")]
-            "capture" => Ok(HelpTopic::Capture),
             "ocr" => Ok(HelpTopic::Ocr),
             "models" => Ok(HelpTopic::Models),
             other => Err(format!("Unknown command: {other}; run --help for usage").into()),
@@ -141,6 +139,7 @@ fn resolve_help_topic(path: &[String]) -> Result<HelpTopic, Box<dyn std::error::
             "console" => Ok(HelpTopic::DesktopConsole),
             "background" => Ok(HelpTopic::DesktopBackground),
             "stop" => Ok(HelpTopic::DesktopStop),
+            "capture" => Ok(HelpTopic::DesktopCapture),
             other => Err(format!(
                 "Unknown desktop subcommand: {other}; run `snapflow desktop --help`"
             )
@@ -195,13 +194,6 @@ fn resolve_dispatch(
         }
         #[cfg(feature = "desktop")]
         "desktop" => resolve_desktop_dispatch(rest),
-        #[cfg(feature = "desktop")]
-        "capture" => {
-            if has_help_flag(rest) {
-                return Ok(Dispatch::Help(HelpTopic::Capture));
-            }
-            Ok(Dispatch::Command("capture", rest))
-        }
         "ocr" => {
             if has_help_flag(rest) {
                 return Ok(Dispatch::Help(HelpTopic::Ocr));
@@ -247,6 +239,8 @@ fn resolve_desktop_dispatch(rest: &[String]) -> Result<Dispatch<'_>, Box<dyn std
         "background" => Ok(Dispatch::Command("desktop background", sub_rest)),
         "stop" if has_help_flag(sub_rest) => Ok(Dispatch::Help(HelpTopic::DesktopStop)),
         "stop" => Ok(Dispatch::Command("desktop stop", sub_rest)),
+        "capture" if has_help_flag(sub_rest) => Ok(Dispatch::Help(HelpTopic::DesktopCapture)),
+        "capture" => Ok(Dispatch::Command("desktop capture", sub_rest)),
         other => Err(format!(
             "Unknown desktop subcommand: {other}; run `snapflow desktop --help`"
         )
@@ -372,6 +366,7 @@ mod tests {
             (&["desktop", "console"][..], "desktop console"),
             (&["desktop", "background"][..], "desktop background"),
             (&["desktop", "stop"][..], "desktop stop"),
+            (&["desktop", "capture"][..], "desktop capture"),
         ] {
             let args = to_args(raw);
             assert_eq!(
@@ -381,7 +376,12 @@ mod tests {
         }
 
         #[cfg(not(feature = "desktop"))]
-        for raw in [&["desktop"][..], &["desktop", "start"][..], &["capture"][..]] {
+        for raw in [
+            &["desktop"][..],
+            &["desktop", "start"][..],
+            &["desktop", "capture"][..],
+            &["capture"][..],
+        ] {
             let args = to_args(raw);
             assert!(resolve_dispatch(&args, false).is_err());
         }
@@ -419,7 +419,18 @@ mod tests {
             (&["desktop", "background", "-h"][..], HelpTopic::DesktopBackground),
             (&["desktop", "stop", "--help"][..], HelpTopic::DesktopStop),
             (&["help", "desktop", "stop"][..], HelpTopic::DesktopStop),
-            (&["capture", "--help"][..], HelpTopic::Capture),
+            (
+                &["desktop", "capture", "--help"][..],
+                HelpTopic::DesktopCapture,
+            ),
+            (
+                &["desktop", "help", "capture"][..],
+                HelpTopic::DesktopCapture,
+            ),
+            (
+                &["help", "desktop", "capture"][..],
+                HelpTopic::DesktopCapture,
+            ),
         ]);
 
         for (raw, expected) in cases {
@@ -439,6 +450,9 @@ mod tests {
             &["--unknown"][..],
             &["console"][..],
             &["run"][..],
+            &["capture"][..],
+            &["capture", "--help"][..],
+            &["help", "capture"][..],
             &["capture-frame"][..],
             &["bench-ocr"][..],
             &["desktop", "bg"][..],

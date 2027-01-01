@@ -41,10 +41,10 @@ pub fn format_trigger_command(exe: &Path, action: HotkeyAction, display: Option<
     };
     match display.map(str::trim).filter(|value| !value.is_empty()) {
         Some(display) => format!(
-            "{exe_str} capture --action {action_arg} --display {}",
+            "{exe_str} desktop capture --action {action_arg} --display {}",
             shell_quote_arg(display)
         ),
-        None => format!("{exe_str} capture --action {action_arg}"),
+        None => format!("{exe_str} desktop capture --action {action_arg}"),
     }
 }
 
@@ -208,9 +208,8 @@ mod tests {
     fn external_snippets_quote_spaces_include_both_actions_and_run_hint() {
         let exe = Path::new("/opt/My SnapFlow/snapflow");
         let hypr = build_external_guide(&DesktopEnvironment::Hyprland, exe, None);
-        assert!(hypr.clipboard_command.contains("'/opt/My SnapFlow/snapflow'"));
-        assert!(hypr.clipboard_command.contains("--action clipboard"));
-        assert!(hypr.translate_command.contains("--action translate"));
+        assert!(hypr.clipboard_command.contains("'/opt/My SnapFlow/snapflow' desktop capture --action clipboard"));
+        assert!(hypr.translate_command.contains("'/opt/My SnapFlow/snapflow' desktop capture --action translate"));
         assert!(hypr.config_snippet.contains("bind = ALT SHIFT, S, exec,"));
         assert!(hypr.config_snippet.contains("bind = ALT SHIFT, T, exec,"));
         assert!(hypr.config_snippet.contains("exec-once = '/opt/My SnapFlow/snapflow' desktop start"));

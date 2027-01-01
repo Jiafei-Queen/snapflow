@@ -17,7 +17,7 @@ cargo run --release -- ocr screenshot.png
 cargo run --release -- ocr screenshot.png --json
 
 # 4. 框选屏幕文字并复制到剪贴板
-cargo run --release -- capture
+cargo run --release -- desktop capture
 
 # 5. 下载本地翻译模型（英→中 / 中→英）
 cargo run --release -- models install translate:opus-mt-en-zh:1.0.0
@@ -36,7 +36,7 @@ cargo run --release -- desktop stop
 
 直接运行 `snapflow`（不带子命令）会显示帮助与错误提示；桌面启动（如 macOS `.app` 设置了 `SNAPFLOW_DESKTOP_LAUNCH=1` 或 Linux `.desktop` 传入 `desktop start`）会按设置打开控制台（默认打开），关闭控制台窗口只会隐藏到菜单栏图标，热键继续工作。`snapflow desktop console` 可唤醒已运行实例的控制台，`snapflow desktop background` 保持无界面常驻，`snapflow desktop stop` 可退出已运行实例。控制台包含首次引导、权限与模型检查（OCR 与翻译模型统一在“模型”页管理，并提供翻译目标语言切换）、热键修改、登录启动、诊断与暂停热键；详见[控制台](docs/ui/console.md)。
 
-`capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
+`desktop capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
 
 桌面常驻实例默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
 

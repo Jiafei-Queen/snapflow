@@ -1,4 +1,4 @@
-//! 桌面应用生命周期与截屏触发命令：desktop start/console/background/stop、capture。
+//! 桌面应用生命周期与截屏触发命令：desktop start/console/background/stop/capture。
 
 use std::time::Instant;
 
@@ -68,7 +68,9 @@ pub(super) fn parse_capture_options(
                     .ok_or("--display requires a display name or ID")?;
                 options.display = Some(parse_display_value(&value)?);
             }
-            other => return Err(format!("capture does not accept arguments: {other}").into()),
+            other => {
+                return Err(format!("desktop capture does not accept arguments: {other}").into());
+            }
         }
     }
     Ok(options)

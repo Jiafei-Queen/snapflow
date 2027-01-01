@@ -174,7 +174,7 @@ Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口�
 
 macOS 等桌面平台使用 `global-hotkey` 注册全局热键；当前实现提供 `snapflow desktop start` / `snapflow desktop background` 常驻进程，加载用户配置后监听两个动作：OCR 到剪贴板与 OCR 到翻译窗口。键位采用 Vim 记法，配置位于 `$XDG_CONFIG_HOME/snapflow/config.toml`（Windows 为 `%APPDATA%\snapflow\config.toml`）。Wayland 没有通用全局快捷键接口：KWin 上优先验证 KGlobalAccel；其他合成器可选 xdg-desktop-portal 的 GlobalShortcuts（依赖桌面环境实现），或者让用户在桌面设置里绑定一条命令。
 
-单实例机制分平台实现：Linux/macOS 使用 Unix socket，Windows 使用命名管道。命令行的 `snapflow capture` 把请求转给已运行实例。这个通道只传控制命令，不传图像或推理数据，和前面取消的 AI IPC 不是一回事。
+单实例机制分平台实现：Linux/macOS 使用 Unix socket，Windows 使用命名管道。命令行的 `snapflow desktop capture` 把请求转给已运行实例。这个通道只传控制命令，不传图像或推理数据，和前面取消的 AI IPC 不是一回事。
 
 ### 3.4 剪贴板与文件路径
 
