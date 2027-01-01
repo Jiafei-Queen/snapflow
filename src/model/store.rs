@@ -185,7 +185,7 @@ mod tests {
         let root = models_root(&config_path).unwrap();
         assert_eq!(
             root,
-            PathBuf::from("/tmp/snapflow-home/snapflow/models")
+            std::path::absolute("/tmp/snapflow-home/snapflow/models").unwrap()
         );
     }
 
@@ -198,12 +198,23 @@ mod tests {
         fs::create_dir_all(spec_path(&root, catalog::resolve("tiny").unwrap())).unwrap();
         let inv = inventory_with_override(&config, &config_path, None).unwrap();
         assert!(!inv.overridden);
-        assert_eq!(inv.active_path, spec_path(&root, catalog::resolve("tiny").unwrap()));
+        assert_eq!(
+            inv.active_path,
+            spec_path(&root, catalog::resolve("tiny").unwrap())
+        );
         assert_eq!(inv.slots.len(), 3);
-        let tiny = inv.slots.iter().find(|slot| slot.spec.tier == "tiny").unwrap();
+        let tiny = inv
+            .slots
+            .iter()
+            .find(|slot| slot.spec.tier == "tiny")
+            .unwrap();
         assert!(tiny.installed);
         assert!(tiny.active);
-        let small = inv.slots.iter().find(|slot| slot.spec.tier == "small").unwrap();
+        let small = inv
+            .slots
+            .iter()
+            .find(|slot| slot.spec.tier == "small")
+            .unwrap();
         assert!(!small.installed);
         assert!(!small.active);
         fs::remove_dir_all(&dir).unwrap();

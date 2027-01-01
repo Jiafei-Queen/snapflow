@@ -82,12 +82,12 @@ mod tests {
     fn parses_default_bindings() {
         let bindings = parse_bindings(&HotkeysConfig::default()).unwrap();
         assert_eq!(
-            bindings.chord(HotkeyAction::OcrToClipboard).to_string(),
-            crate::config::DEFAULT_OCR_TO_CLIPBOARD
+            bindings.chord(HotkeyAction::OcrToClipboard),
+            parse_chord(crate::config::DEFAULT_OCR_TO_CLIPBOARD).unwrap()
         );
         assert_eq!(
-            bindings.chord(HotkeyAction::OcrToTranslate).to_string(),
-            crate::config::DEFAULT_OCR_TO_TRANSLATE
+            bindings.chord(HotkeyAction::OcrToTranslate),
+            parse_chord(crate::config::DEFAULT_OCR_TO_TRANSLATE).unwrap()
         );
     }
 
