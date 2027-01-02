@@ -36,6 +36,7 @@ pub struct CaptureService {
     commands: Option<Sender<Command>>,
     initial_displays: Arc<(Mutex<InitialDisplayState>, Condvar)>,
     thread: Option<thread::JoinHandle<()>>,
+    unavailable_reason: Option<String>,
 }
 
 impl CaptureService {
@@ -46,6 +47,31 @@ impl CaptureService {
         let backend = platform::create_capture_backend()?;
         let worker = CaptureWorker::spawn(backend)?;
         Self::spawn_with_worker(worker, sink, pixel_format)
+    }
+
+    /// 采集后端不可用时的降级占位服务：不启动后台线程，显示器首查立即结束，触发采集返回明确错误。
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        let initial_displays = Arc::new((
+            Mutex::new(InitialDisplayState {
+                completed: true,
+                snapshot: None,
+            }),
+            Condvar::new(),
+        ));
+        Self {
+            capabilities: CaptureCapabilities {
+                cursor_target: false,
+                excludes_own_windows: true,
+            },
+            commands: None,
+            initial_displays,
+            thread: None,
+            unavailable_reason: Some(reason.into()),
+        }
+    }
+
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        self.unavailable_reason.as_deref()
     }
 
     fn spawn_with_worker(
@@ -71,6 +97,7 @@ impl CaptureService {
             commands: Some(commands),
             initial_displays,
             thread: Some(thread),
+            unavailable_reason: None,
         };
         service.refresh_displays();
         Ok(service)
@@ -90,6 +117,9 @@ impl CaptureService {
     }
 
     pub fn trigger(&self, generation: u64, target: CaptureTarget) -> Result<(), CaptureError> {
+        if let Some(reason) = &self.unavailable_reason {
+            return Err(CaptureError::Unavailable(reason.clone()));
+        }
         self.commands
             .as_ref()
             .ok_or_else(|| CaptureError::Unavailable("capture service thread exited".into()))?
@@ -262,6 +292,20 @@ mod tests {
             service.trigger(1, CaptureTarget::Auto),
             Err(CaptureError::Unavailable(_))
         ));
+        service.close();
+    }
+
+    #[test]
+    fn unavailable_service_returns_immediately_without_blocking() {
+        let mut service = CaptureService::unavailable("backend unsupported");
+        assert_eq!(service.unavailable_reason(), Some("backend unsupported"));
+        let started = Instant::now();
+        assert!(service.wait_initial_displays(Duration::from_millis(500)).is_none());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        match service.trigger(1, CaptureTarget::Auto) {
+            Err(CaptureError::Unavailable(reason)) => assert_eq!(reason, "backend unsupported"),
+            other => panic!("expected Unavailable, got {other:?}"),
+        }
         service.close();
     }
 }

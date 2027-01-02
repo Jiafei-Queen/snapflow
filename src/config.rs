@@ -195,23 +195,115 @@ fn resolve_config_path(
     Ok(base.join("snapflow").join("config.toml"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadOrigin {
+    /// 成功读取并解析了已有配置文件。
+    File,
+    /// 配置文件尚不存在，使用默认配置。
+    DefaultNew,
+}
+
 pub fn load() -> Result<Config, ConfigError> {
     let path = config_path()?;
     load_from(&path)
 }
 
 pub fn load_from(path: &Path) -> Result<Config, ConfigError> {
+    load_from_with_origin(path).map(|(config, _)| config)
+}
+
+pub fn load_from_with_origin(path: &Path) -> Result<(Config, LoadOrigin), ConfigError> {
     match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|source| ConfigError::Parse {
-            path: path.to_path_buf(),
-            source,
-        }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Ok(text) => toml::from_str(&text)
+            .map(|config| (config, LoadOrigin::File))
+            .map_err(|source| ConfigError::Parse {
+                path: path.to_path_buf(),
+                source,
+            }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Ok((Config::default(), LoadOrigin::DefaultNew))
+        }
         Err(source) => Err(ConfigError::Read {
             path: path.to_path_buf(),
             source,
         }),
     }
+}
+
+/// 将已有的配置文件复制到同目录不冲突的 `.bak` 文件中（例如 `config.toml.bak`），
+/// 避免在覆盖损坏或修正后的配置时丢失用户原文件。
+pub fn backup_existing(path: &Path) -> Result<PathBuf, ConfigError> {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(path).map_err(|source| ConfigError::Read {
+                path: path.to_path_buf(),
+                source,
+            })?
+        }
+        Ok(_) => path.to_path_buf(),
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let bytes = fs::read(&target).map_err(|source| ConfigError::Read {
+        path: target.clone(),
+        source,
+    })?;
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+
+    let mut candidates = vec![parent.join(format!("{file_name}.bak"))];
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    candidates.push(parent.join(format!("{file_name}.{stamp}.bak")));
+    for index in 1..=32u32 {
+        candidates.push(parent.join(format!("{file_name}.{stamp}-{index}.bak")));
+    }
+
+    for candidate in candidates {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(ConfigError::Write {
+                        path: candidate,
+                        source,
+                    });
+                }
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => {
+                return Err(ConfigError::Write {
+                    path: candidate,
+                    source,
+                });
+            }
+        }
+    }
+
+    Err(ConfigError::Write {
+        path: parent.join(format!("{file_name}.bak")),
+        source: io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate non-colliding backup path",
+        ),
+    })
 }
 
 pub fn save(config: &Config) -> Result<PathBuf, ConfigError> {
@@ -553,5 +645,25 @@ mod tests {
         let error = load_from(&path).unwrap_err();
         fs::remove_file(&path).unwrap();
         assert!(matches!(error, ConfigError::Parse { .. }));
+    }
+
+    #[test]
+    fn backup_existing_preserves_original_and_avoids_overwriting_existing_bak() {
+        let dir = temp_config_path("backup-dir");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "broken = [toml").unwrap();
+
+        let first = backup_existing(&path).unwrap();
+        assert_eq!(first, dir.join("config.toml.bak"));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "broken = [toml");
+
+        fs::write(&path, "second = [broken").unwrap();
+        let second = backup_existing(&path).unwrap();
+        assert_ne!(second, first);
+        assert_eq!(fs::read_to_string(&first).unwrap(), "broken = [toml");
+        assert_eq!(fs::read_to_string(&second).unwrap(), "second = [broken");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

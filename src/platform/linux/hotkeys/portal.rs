@@ -292,6 +292,10 @@ impl HotkeyService for PortalHotkeyService {
         true
     }
 
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
     fn set_paused(&mut self, paused: bool) -> Result<(), HotkeyError> {
         self.paused.store(paused, Ordering::SeqCst);
         Ok(())
@@ -818,5 +822,26 @@ mod tests {
         assert!(!should_bind_on_startup(&DesktopEnvironment::Gnome, true));
         assert!(should_bind_on_startup(&DesktopEnvironment::Hyprland, false));
         assert!(!should_bind_on_startup(&DesktopEnvironment::Hyprland, true));
+    }
+
+    #[test]
+    fn tracks_paused_state_through_hotkey_service_trait() {
+        let (tx, _rx) = mpsc::channel();
+        let mut service = PortalHotkeyService {
+            version: 2,
+            paused: Arc::new(AtomicBool::new(false)),
+            effective: Arc::new(Mutex::new(HotkeyDisplayBindings {
+                ocr_to_clipboard: "Alt+Shift+S".into(),
+                ocr_to_translate: "Alt+Shift+T".into(),
+            })),
+            commands: tx,
+            desired: crate::hotkey::parse_bindings(&crate::config::HotkeysConfig::default())
+                .unwrap(),
+        };
+        assert!(!service.is_paused());
+        service.set_paused(true).unwrap();
+        assert!(service.is_paused());
+        service.set_paused(false).unwrap();
+        assert!(!service.is_paused());
     }
 }

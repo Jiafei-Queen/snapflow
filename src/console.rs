@@ -123,6 +123,7 @@ pub struct DiagnosticsInfo<'a> {
     pub hotkeys: &'a str,
     pub hotkeys_paused: bool,
     pub launch_at_login: bool,
+    pub startup_warnings: &'a [String],
     pub last_error: Option<&'a str>,
 }
 
@@ -159,6 +160,12 @@ pub fn diagnostics_text(info: &DiagnosticsInfo<'_>) -> String {
             }
         ),
     ];
+    if !info.startup_warnings.is_empty() {
+        lines.push("启动降级告警：".into());
+        for warning in info.startup_warnings {
+            lines.push(format!("  {warning}"));
+        }
+    }
     if let Some(error) = info.last_error {
         let trimmed: String = error.chars().take(400).collect();
         lines.push(format!("最近错误：{trimmed}"));
@@ -526,6 +533,7 @@ mod tests {
             hotkeys: "OCR 到剪贴板 Option+Shift+S；OCR 到翻译窗口 Option+Shift+T",
             hotkeys_paused: false,
             launch_at_login: true,
+            startup_warnings: &["1. 全局快捷键注册失败：Alt+Shift+S 已被占用".into()],
             last_error: Some("识别失败"),
         });
         assert!(text.contains("SnapFlow 0.1.0"));
@@ -540,6 +548,8 @@ mod tests {
         assert!(text.contains("翻译加载/释放策略：启动时预加载 / 空闲 5 分钟后释放"));
         assert!(text.contains("推理线程：自动（7 线程）"));
         assert!(text.contains("登录时启动：开启"));
+        assert!(text.contains("启动降级告警："));
+        assert!(text.contains("Alt+Shift+S 已被占用"));
         assert!(text.contains("最近错误：识别失败"));
     }
 

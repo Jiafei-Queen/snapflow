@@ -73,7 +73,7 @@ impl TranslateWorker {
         on_result: impl Fn(TranslateReady) + Send + 'static,
     ) -> Result<Self, TranslateError> {
         Self::spawn_with_lifecycle(
-            models_root,
+            Some(models_root.as_ref().to_path_buf()),
             threads,
             ModelLifecycleConfig::default(),
             on_result,
@@ -82,13 +82,12 @@ impl TranslateWorker {
     }
 
     pub fn spawn_with_lifecycle(
-        models_root: impl AsRef<Path>,
+        models_root: Option<PathBuf>,
         threads: usize,
         lifecycle: ModelLifecycleConfig,
         on_result: impl Fn(TranslateReady) + Send + 'static,
         on_state: impl Fn(ModelRuntimeState) + Send + 'static,
     ) -> Result<Self, TranslateError> {
-        let models_root = models_root.as_ref().to_path_buf();
         let threads = threads.max(1);
         let (messages, receiver) = mpsc::channel::<WorkerMessage>();
         let thread = thread::Builder::new()
@@ -219,7 +218,7 @@ fn is_loaded(translator: &Option<LocalTranslator>) -> bool {
 }
 
 fn worker_loop(
-    models_root: PathBuf,
+    models_root: Option<PathBuf>,
     mut threads: usize,
     lifecycle: ModelLifecycleConfig,
     receiver: Receiver<WorkerMessage>,
@@ -250,7 +249,7 @@ fn worker_loop(
                 let mut timings = TranslateTimings::default();
                 let outcome = match catch_unwind(AssertUnwindSafe(|| {
                     process_job(
-                        &models_root,
+                        models_root.as_deref(),
                         threads,
                         &mut translator,
                         &job,
@@ -295,12 +294,17 @@ fn worker_loop(
                 reporter.set(ModelRuntimeState::Loading);
                 let started = Instant::now();
                 match catch_unwind(AssertUnwindSafe(|| {
+                    let root = models_root.as_deref().ok_or_else(|| {
+                        TranslateError::Model(crate::model::ModelError::NotInstalled(
+                            "翻译模型目录不可用（配置目录缺失）".into(),
+                        ))
+                    })?;
                     let instance = match &mut translator {
                         Some(instance) => instance,
                         None => {
                             let env = crate::runtime::shared_environment()
                                 .map_err(TranslateError::Runtime)?;
-                            translator.insert(LocalTranslator::new(env, &models_root, threads))
+                            translator.insert(LocalTranslator::new(env, root, threads))
                         }
                     };
                     instance.preload(pair)
@@ -323,7 +327,14 @@ fn worker_loop(
                             translator = None;
                             tracker.on_unloaded();
                         }
-                        if silent_if_missing && matches!(error, TranslateError::NotInstalled(_, _))
+                        if silent_if_missing
+                            && matches!(
+                                error,
+                                TranslateError::NotInstalled(_, _)
+                                    | TranslateError::Model(
+                                        crate::model::ModelError::NotInstalled(_)
+                                    )
+                            )
                         {
                             reporter.set(ModelRuntimeState::Unloaded);
                         } else {
@@ -379,7 +390,7 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
 }
 
 fn process_job<F: Fn(ModelRuntimeState)>(
-    models_root: &Path,
+    models_root: Option<&Path>,
     threads: usize,
     translator: &mut Option<LocalTranslator>,
     job: &TranslateJob,
@@ -430,6 +441,18 @@ fn process_job<F: Fn(ModelRuntimeState)>(
         let instance = match translator {
             Some(instance) => instance,
             None => {
+                let root = match models_root {
+                    Some(root) => root,
+                    None => {
+                        let error = TranslateError::Model(crate::model::ModelError::NotInstalled(
+                            "翻译模型目录不可用（配置目录缺失）".into(),
+                        ));
+                        reporter.set(ModelRuntimeState::Failed {
+                            message: error.to_string(),
+                        });
+                        return Err(error);
+                    }
+                };
                 let env = match crate::runtime::shared_environment() {
                     Ok(env) => env,
                     Err(error) => {
@@ -440,7 +463,7 @@ fn process_job<F: Fn(ModelRuntimeState)>(
                         return Err(error);
                     }
                 };
-                translator.insert(LocalTranslator::new(env, models_root, threads))
+                translator.insert(LocalTranslator::new(env, root, threads))
             }
         };
         if needs_load {
@@ -515,7 +538,7 @@ mod tests {
         let mut timings = TranslateTimings::default();
         let mut reporter = StateReporter::new(|_| {});
         let result = process_job(
-            Path::new("models"),
+            Some(Path::new("models")),
             1,
             &mut translator,
             &job,
@@ -547,7 +570,7 @@ mod tests {
         let mut timings = TranslateTimings::default();
         let mut reporter = StateReporter::new(|_| {});
         let result = process_job(
-            Path::new("models"),
+            Some(Path::new("models")),
             1,
             &mut translator,
             &job,
@@ -555,6 +578,73 @@ mod tests {
             &mut reporter,
         );
         assert!(matches!(result, Err(TranslateError::Cancelled)));
+    }
+
+    #[test]
+    fn missing_models_root_reports_model_not_installed_without_cli_install_hint() {
+        let job = TranslateJob {
+            generation: 1,
+            blocks: vec![OcrBlock {
+                rect: RectF::new(0.0, 0.0, 10.0, 10.0),
+                text: "Hello".into(),
+            }],
+            crop: CropRgba {
+                width: 2,
+                height: 2,
+                data: vec![0; 16],
+            },
+            display_scale: 2.0,
+            target: Language::Zh,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let mut translator = None;
+        let mut timings = TranslateTimings::default();
+        let mut reporter = StateReporter::new(|_| {});
+        let error = process_job(None, 1, &mut translator, &job, &mut timings, &mut reporter)
+            .expect_err("missing models_root must return error");
+        assert!(matches!(
+            error,
+            TranslateError::Model(crate::model::ModelError::NotInstalled(_))
+        ));
+        assert!(!error.to_string().contains("snapflow models install"));
+    }
+
+    #[test]
+    fn preload_with_missing_models_root_respects_silent_if_missing() {
+        let (state_tx, state_rx) = mpsc::channel();
+        let mut worker = TranslateWorker::spawn_with_lifecycle(
+            None,
+            1,
+            ModelLifecycleConfig::default(),
+            |_| {},
+            move |state| {
+                let _ = state_tx.send(state);
+            },
+        )
+        .unwrap();
+
+        let pair = TranslatePair::new(Language::En, Language::Zh);
+        worker.preload(pair, true).unwrap();
+        let mut states = Vec::new();
+        while let Ok(state) = state_rx.recv_timeout(Duration::from_secs(2)) {
+            let done = matches!(state, ModelRuntimeState::Unloaded);
+            states.push(state);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(states.last(), Some(&ModelRuntimeState::Unloaded));
+
+        worker.preload(pair, false).unwrap();
+        let mut failed_state = None;
+        while let Ok(state) = state_rx.recv_timeout(Duration::from_secs(2)) {
+            if matches!(state, ModelRuntimeState::Failed { .. }) {
+                failed_state = Some(state);
+                break;
+            }
+        }
+        assert!(matches!(failed_state, Some(ModelRuntimeState::Failed { .. })));
+        worker.close();
     }
 
     #[test]
@@ -602,7 +692,7 @@ mod tests {
     fn preload_missing_model_respects_silent_flag() {
         let (state_tx, state_rx) = mpsc::channel();
         let mut worker = TranslateWorker::spawn_with_lifecycle(
-            "/nonexistent-snapflow-translate-models",
+            Some(PathBuf::from("/nonexistent-snapflow-translate-models")),
             1,
             ModelLifecycleConfig::default(),
             |_| {},

@@ -12,8 +12,40 @@ use super::App;
 pub(super) fn wire_ui(app: &Rc<RefCell<App>>) {
     let weak = Rc::downgrade(app);
     wire_permission_dialog(app, &weak);
+    wire_startup_notice_dialog(app, &weak);
     wire_translate_window(app, &weak);
     wire_console_window(app, &weak);
+}
+
+fn wire_startup_notice_dialog(app: &Rc<RefCell<App>>, weak: &Weak<RefCell<App>>) {
+    app.borrow().startup_notice_dialog.on_confirm_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().confirm_startup_notice();
+            }
+        }
+    });
+    app.borrow().startup_notice_dialog.on_quit_clicked({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().quit_from_startup_notice();
+            }
+        }
+    });
+    app.borrow()
+        .startup_notice_dialog
+        .window()
+        .on_close_requested({
+            let weak = weak.clone();
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.borrow_mut().confirm_startup_notice();
+                }
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
 }
 
 fn wire_permission_dialog(app: &Rc<RefCell<App>>, weak: &Weak<RefCell<App>>) {
@@ -125,6 +157,14 @@ fn wire_console_window(app: &Rc<RefCell<App>>, weak: &Weak<RefCell<App>>) {
         move |page| {
             if let Some(app) = weak.upgrade() {
                 app.borrow_mut().console_navigate(page);
+            }
+        }
+    });
+    app.borrow().console_window.on_dismiss_startup_banner({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().dismiss_startup_banner();
             }
         }
     });

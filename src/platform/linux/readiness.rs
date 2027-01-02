@@ -11,34 +11,19 @@ pub fn screen_capture_readiness(
     session: &LinuxSession,
     identity: &DesktopIdentityStatus,
 ) -> Readiness {
-    if session.is_wayland() {
-        match &session.desktop {
-            DesktopEnvironment::Kde => match identity {
-                DesktopIdentityStatus::Ready => Readiness::Ready,
-                DesktopIdentityStatus::Missing
-                | DesktopIdentityStatus::MissingRestrictedInterface
-                | DesktopIdentityStatus::ExecMismatch { .. }
-                | DesktopIdentityStatus::Unreadable(_) => {
-                    Readiness::NeedsSetup(SetupRequirement::DesktopIntegration {
-                        desktop_id: desktop::DESKTOP_ID.to_string(),
-                    })
-                }
-            },
-            DesktopEnvironment::Other(name) => Readiness::Unavailable(format!(
-                "该 Wayland 合成器尚未支持：{name}（当前已支持：KDE Plasma Wayland）"
-            )),
-            DesktopEnvironment::Unknown => Readiness::Unavailable(
-                "该 Wayland 合成器尚未支持（当前已支持：KDE Plasma Wayland）".into(),
-            ),
-            other => Readiness::Unavailable(format!(
-                "{} Wayland 采集尚未实现（当前已支持：KDE Plasma Wayland）",
-                other.as_str()
-            )),
+    if let Some(reason) = crate::platform::linux::unsupported_capture_reason(session) {
+        return Readiness::Unavailable(reason);
+    }
+    match identity {
+        DesktopIdentityStatus::Ready => Readiness::Ready,
+        DesktopIdentityStatus::Missing
+        | DesktopIdentityStatus::MissingRestrictedInterface
+        | DesktopIdentityStatus::ExecMismatch { .. }
+        | DesktopIdentityStatus::Unreadable(_) => {
+            Readiness::NeedsSetup(SetupRequirement::DesktopIntegration {
+                desktop_id: desktop::DESKTOP_ID.to_string(),
+            })
         }
-    } else if session.is_x11() {
-        Readiness::Unavailable("X11 采集后端尚未实现（当前已支持：KDE Plasma Wayland）".into())
-    } else {
-        Readiness::Unavailable("未检测到受支持的图形会话（当前已支持：KDE Plasma Wayland）".into())
     }
 }
 

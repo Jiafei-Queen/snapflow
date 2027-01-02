@@ -131,6 +131,16 @@ pub trait HotkeyService {
     fn pause_supported(&self) -> bool;
     fn set_paused(&mut self, paused: bool) -> Result<(), HotkeyError>;
 
+    /// 当前是否处于暂停或注册失败未生效态（用于初始化 UI 与托盘状态）。
+    fn is_paused(&self) -> bool {
+        false
+    }
+
+    /// 启动期降级或回退原因（如有）；用于在启动提示卡片与控制台横幅展示。
+    fn startup_error(&self) -> Option<String> {
+        None
+    }
+
     /// 录键时捕获下一次按键；External 或无录制能力时返回 Unsupported。
     fn capture_supported(&self) -> bool;
     fn begin_capture(

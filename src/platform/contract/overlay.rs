@@ -151,6 +151,33 @@ pub trait OverlayHost {
     fn dismiss(&mut self, generation: u64, focus: DismissFocus);
 }
 
+/// 覆盖层宿主初始化失败时的降级占位实现。
+pub struct UnavailableOverlayHost {
+    reason: String,
+}
+
+impl UnavailableOverlayHost {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl OverlayHost for UnavailableOverlayHost {
+    fn preferred_pixels(&self) -> OverlayPixelFormat {
+        OverlayPixelFormat::Rgba8
+    }
+
+    fn present(&mut self, _request: OverlayRequest) -> Result<(), OverlayError> {
+        Err(OverlayError::unavailable(self.reason.clone()))
+    }
+
+    fn update(&mut self, _generation: u64, _visual: &OverlayVisual) {}
+
+    fn dismiss(&mut self, _generation: u64, _focus: DismissFocus) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

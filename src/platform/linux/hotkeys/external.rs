@@ -171,6 +171,10 @@ impl HotkeyService for ExternalHotkeyService {
         ))
     }
 
+    fn startup_error(&self) -> Option<String> {
+        self.reason.clone()
+    }
+
     fn capture_supported(&self) -> bool {
         false
     }

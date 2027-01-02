@@ -7,6 +7,7 @@ use crate::platform::contract::HotkeyMode;
 
 use super::App;
 use super::events::AppEvent;
+use super::startup::StartupWarningKind;
 
 impl App {
     pub(super) fn clear_hotkey_capture(&mut self) {
@@ -51,7 +52,9 @@ impl App {
                 }
             }
         } else {
-            None
+            self.hotkey_message = Some("全局快捷键服务当前不可用，请查看「诊断」页排查原因".into());
+            self.sync_console();
+            return;
         };
         self.hotkey_capture = Some(action);
         self.hotkey_capture_guard = capture_guard;
@@ -134,7 +137,7 @@ impl App {
             self.set_toast("快捷键已被占用或无法注册，已保留原键位");
             return;
         }
-        if let Err(error) = config::save_to(&self.config_path, &proposed) {
+        if let Err(error) = self.save_config_value(&proposed) {
             let mut rollback_failed = None;
             if let (Some(service), Some(previous)) =
                 (self.hotkey_service.as_mut(), previous_bindings.as_ref())
@@ -163,6 +166,13 @@ impl App {
         }
         self.config = proposed;
         self.clear_hotkey_capture();
+        if let Some(service) = self.hotkey_service.as_ref() {
+            self.hotkeys_paused = service.is_paused();
+            if !self.hotkeys_paused && service.startup_error().is_none() {
+                self.clear_startup_warnings_of_kind(StartupWarningKind::Hotkey);
+            }
+            self.update_tray();
+        }
         self.set_toast(success_toast);
     }
 

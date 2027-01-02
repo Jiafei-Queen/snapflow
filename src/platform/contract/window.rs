@@ -16,6 +16,7 @@ pub enum WindowRole {
     Console,
     Translate,
     Permission,
+    StartupNotice,
     Hud,
 }
 
@@ -26,6 +27,7 @@ impl WindowRole {
             Self::Console => "SnapFlow Console",
             Self::Translate => "SnapFlow Translate",
             Self::Permission => "SnapFlow Permission",
+            Self::StartupNotice => "SnapFlow Startup Notice",
             Self::Hud => "SnapFlow Status",
         }
     }
@@ -117,6 +119,7 @@ mod tests {
             WindowRole::Console,
             WindowRole::Translate,
             WindowRole::Permission,
+            WindowRole::StartupNotice,
             WindowRole::Hud,
         ];
         let titles: HashSet<&str> = roles.iter().map(|role| role.title()).collect();

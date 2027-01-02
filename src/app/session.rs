@@ -62,7 +62,11 @@ pub(super) struct SessionDiag {
 
 impl App {
     pub(super) fn refresh_capture_readiness(&mut self) -> Readiness {
-        let readiness = self.readiness.screen_capture();
+        let readiness = if let Some(reason) = self.capture_service.unavailable_reason() {
+            Readiness::Unavailable(reason.to_string())
+        } else {
+            self.readiness.screen_capture()
+        };
         self.permission_granted = readiness.is_ready();
         self.capture_readiness = readiness.clone();
         readiness
@@ -103,6 +107,13 @@ impl App {
             }
             HotkeyEvent::Applied { effective } => {
                 self.effective_hotkeys = effective;
+                if self
+                    .hotkey_service
+                    .as_ref()
+                    .is_some_and(|service| !service.is_paused())
+                {
+                    self.hotkeys_paused = false;
+                }
                 self.sync_console();
             }
             HotkeyEvent::Failed { error } => {
@@ -127,6 +138,7 @@ impl App {
             || self.overlay_session.is_some()
             || self.awaiting_capture.is_some()
             || self.permission_visible
+            || self.startup_notice_visible
         {
             return;
         }
@@ -386,6 +398,16 @@ impl App {
                     eprintln!("Failed to focus permission window: {error}");
                 }
                 self.permission_dialog.invoke_grab_focus();
+            }
+            WindowRole::StartupNotice => {
+                self.startup_notice_presentation_pending = false;
+                if !self.startup_notice_visible {
+                    return;
+                }
+                if let Err(error) = self.window_host.focus(self.startup_notice_dialog.window()) {
+                    eprintln!("Failed to focus startup notice dialog: {error}");
+                }
+                self.startup_notice_dialog.invoke_grab_focus();
             }
             WindowRole::Translate => {
                 if !self.translate_visible {

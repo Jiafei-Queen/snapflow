@@ -2,12 +2,12 @@
 
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::capture::LogicalRect;
-use crate::config;
+use crate::config::{self, Config};
 use crate::console::{
     ConsolePage, DiagnosticsInfo, OnboardingContext, OnboardingStep, diagnostics_text,
     onboarding_view,
@@ -24,19 +24,28 @@ use crate::translate::Language;
 
 use super::events::AppEvent;
 use super::model_lifecycle_ui::lifecycle_summary;
+use super::startup::{self, ConfigLoadState, StartupWarningKind};
 use super::{App, CONSOLE_HEIGHT, CONSOLE_WIDTH, TOAST_HOLD, dialog_position};
+
+fn display_optional_path(path: Option<&Path>) -> String {
+    path.map(|path| path.display().to_string())
+        .unwrap_or_else(|| "不可用".to_string())
+}
 
 impl App {
     pub(super) fn show_console(&mut self) {
         if !self.mode.is_resident() {
             return;
         }
+        self.hide_startup_notice();
         // 打开控制台前主动结束当前覆盖层/采集等待，避免焦点切走触发 FocusLost 抢回之前应用焦点。
         self.awaiting_capture = None;
         self.hide_overlay_without_restore();
         if !self.onboarding_offered {
             self.onboarding_offered = true;
-            if !self.config.general.onboarding_completed {
+            if !self.config.general.onboarding_completed
+                && !self.config_state.suppresses_onboarding()
+            {
                 self.console_onboarding = Some(OnboardingStep::Welcome);
             }
         }
@@ -128,13 +137,14 @@ impl App {
         });
         console.set_onboarding_active(self.console_onboarding.is_some());
         if let Some(step) = self.console_onboarding {
+            let model_path = self.model_path.as_deref().unwrap_or_else(|| Path::new("不可用"));
             let view = {
                 let context = OnboardingContext {
                     permission_granted: self.permission_granted,
                     permission_requested: self.permission_requested,
                     model_status: &self.model_status,
-                    model_path: &self.model_path,
-                    model_installed: self.model_path.is_dir(),
+                    model_path,
+                    model_installed: self.model_path.as_deref().is_some_and(Path::is_dir),
                     model_overridden: self.model_overridden,
                     model_download: self.model_download.as_ref().map(|state| &state.info),
                     model_download_error: self.model_download_error.as_deref(),
@@ -189,23 +199,21 @@ impl App {
             .is_some_and(|(download, spec)| download.info.tier == spec.tier);
         let download_label = if active_busy {
             "下载中…"
-        } else if self.model_path.is_dir() {
+        } else if self.model_path.as_deref().is_some_and(Path::is_dir) {
             "重新下载模型"
         } else {
             "下载模型"
         };
+        let model_path_text = display_optional_path(self.model_path.as_deref());
+        let models_root_text = display_optional_path(self.models_root.as_deref());
         let models_note = if self.model_overridden {
             format!(
-                "由 SNAPFLOW_MODEL_DIR 指定，只加载该目录：{}\n配置目录：{}",
-                self.model_path.display(),
-                self.models_root.display()
+                "由 SNAPFLOW_MODEL_DIR 指定，只加载该目录：{model_path_text}\n配置目录：{models_root_text}"
             )
         } else {
             format!(
-                "当前模型：{}（{}）\n模型目录：{}",
-                self.config.models.active,
-                self.model_path.display(),
-                self.models_root.display()
+                "当前模型：{}（{model_path_text}）\n模型目录：{models_root_text}",
+                self.config.models.active
             )
         };
         let mut model_items = self.model_items.clone();
@@ -221,10 +229,10 @@ impl App {
             }
         }
         console.set_model_status(self.model_status.summary().into());
-        console.set_model_path(self.model_path.display().to_string().into());
+        console.set_model_path(model_path_text.into());
         console.set_model_ready(model_ready);
         console.set_model_download_label(download_label.into());
-        console.set_models_root(self.models_root.display().to_string().into());
+        console.set_models_root(models_root_text.into());
         console.set_models_note(models_note.into());
         console.set_models_overridden(self.model_overridden);
         console.set_model_items(ModelRc::new(VecModel::from(model_items)));
@@ -232,16 +240,14 @@ impl App {
             Language::Zh => "中文",
             Language::En => "English",
         };
+        let translate_models_root_text =
+            display_optional_path(self.translate_models_root.as_deref());
         let translate_note = if self.translate_models_overridden {
             format!(
-                "翻译模型目录由 SNAPFLOW_TRANSLATE_MODEL_DIR 指定：{}",
-                self.translate_models_root.display()
+                "翻译模型目录由 SNAPFLOW_TRANSLATE_MODEL_DIR 指定：{translate_models_root_text}"
             )
         } else {
-            format!(
-                "翻译模型目录：{}（目标：{translate_label}）",
-                self.translate_models_root.display()
-            )
+            format!("翻译模型目录：{translate_models_root_text}（目标：{translate_label}）")
         };
         let mut translate_items = self.translate_model_items.clone();
         for item in &mut translate_items {
@@ -262,7 +268,7 @@ impl App {
             slint::Color::from_rgb_u8(181, 67, 74)
         };
         console.set_translate_target(self.translate_target.code().into());
-        console.set_translate_models_root(self.translate_models_root.display().to_string().into());
+        console.set_translate_models_root(translate_models_root_text.into());
         console.set_translate_models_note(translate_note.into());
         console.set_translate_models_overridden(self.translate_models_overridden);
         console.set_translate_model_items(ModelRc::new(VecModel::from(translate_items)));
@@ -281,11 +287,11 @@ impl App {
         let pause_supported = self
             .hotkey_service
             .as_ref()
-            .is_none_or(|service| service.pause_supported());
+            .is_some_and(|service| service.pause_supported());
         let capture_supported = self
             .hotkey_service
             .as_ref()
-            .is_none_or(|service| service.capture_supported());
+            .is_some_and(|service| service.capture_supported());
         let configure_supported = self
             .hotkey_service
             .as_ref()
@@ -338,6 +344,17 @@ impl App {
             }
         }
         console.set_diagnostics_text(self.diagnostics_content().into());
+        if !self.startup_banner_dismissed
+            && let Some(banner) = startup::format_startup_banner(&self.startup_warnings)
+        {
+            console.set_has_startup_banner(true);
+            console.set_startup_banner_title(banner.title.into());
+            console.set_startup_banner_body(banner.body.into());
+        } else {
+            console.set_has_startup_banner(false);
+            console.set_startup_banner_title("".into());
+            console.set_startup_banner_body("".into());
+        }
         console.set_toast_text(self.toast.clone().unwrap_or_default().into());
         console.set_has_toast(self.toast.is_some());
     }
@@ -357,7 +374,11 @@ impl App {
     }
 
     pub(super) fn set_toast(&mut self, text: impl Into<String>) {
-        self.toast = Some(text.into());
+        let mut message = text.into();
+        if let Some(backup_note) = self.pending_backup_note.take() {
+            message.push_str(&backup_note);
+        }
+        self.toast = Some(message);
         self.toast_token = self.toast_token.wrapping_add(1);
         let token = self.toast_token;
         let sink = self.sink.clone();
@@ -392,8 +413,9 @@ impl App {
             Readiness::NeedsSetup(requirement) => describe_requirement(requirement),
             Readiness::Unavailable(reason) => format!("不可用（{reason}）"),
         };
-        let config_path = self.config_path.display().to_string();
-        let model_path = self.model_path.display().to_string();
+        let config_path = display_optional_path(self.config_path.as_deref());
+        let config_note = self.config_state.diagnostics_note();
+        let model_path = display_optional_path(self.model_path.as_deref());
         let model_status = self.model_status.summary();
         let model_status = model_status.as_str();
         let ocr_device = self.ocr_device_summary();
@@ -402,7 +424,7 @@ impl App {
             Language::Zh => "中文（zh）".to_string(),
             Language::En => "English（en）".to_string(),
         };
-        let translate_models_root = self.translate_models_root.display().to_string();
+        let translate_models_root = display_optional_path(self.translate_models_root.as_deref());
         let translate_models_status = if self.translate_model_items.is_empty() {
             self.translate_models_summary.clone()
         } else {
@@ -417,6 +439,7 @@ impl App {
             Some(threads) => format!("{threads} 线程"),
             None => format!("自动（{} 线程）", config::default_threads()),
         };
+        let startup_warnings = startup::format_warnings_for_diagnostics(&self.startup_warnings);
         #[cfg(target_os = "linux")]
         let os = format!(
             "{} {} ({})",
@@ -430,7 +453,7 @@ impl App {
             version: env!("CARGO_PKG_VERSION"),
             os: &os,
             config_path: &config_path,
-            config_note: "（已加载）",
+            config_note: &config_note,
             permission: &permission,
             model_path: &model_path,
             model_status,
@@ -444,6 +467,7 @@ impl App {
             hotkeys: &hotkeys,
             hotkeys_paused: self.hotkeys_paused,
             launch_at_login: self.config.general.launch_at_login,
+            startup_warnings: &startup_warnings,
             last_error: self.last_error.as_deref(),
         })
     }
@@ -476,16 +500,23 @@ impl App {
 
     pub(super) fn open_model_folder(&mut self) {
         self.refresh_checks();
-        let path = self.models_root.clone();
+        let Some(path) = self.models_root.clone() else {
+            self.set_toast("模型目录不可用，请检查系统配置目录后重启");
+            return;
+        };
         self.open_folder(path, "模型文件夹");
     }
 
     pub(super) fn open_config_folder(&mut self) {
-        let path = self
+        let Some(path) = self
             .config_path
-            .parent()
+            .as_deref()
+            .and_then(Path::parent)
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        else {
+            self.set_toast("配置目录不可用，请检查系统环境变量后重启");
+            return;
+        };
         self.open_folder(path, "配置文件夹");
     }
 
@@ -496,6 +527,7 @@ impl App {
 
     pub(super) fn toggle_pause(&mut self) {
         let Some(service) = self.hotkey_service.as_mut() else {
+            self.set_toast("全局快捷键服务当前不可用，请查看「诊断」页排查原因");
             return;
         };
         if !service.pause_supported() {
@@ -506,6 +538,10 @@ impl App {
         match service.set_paused(target_paused) {
             Ok(()) => {
                 self.hotkeys_paused = target_paused;
+                if !target_paused {
+                    self.hotkey_message = None;
+                    self.clear_startup_warnings_of_kind(StartupWarningKind::Hotkey);
+                }
                 self.update_tray();
                 if target_paused {
                     self.set_toast("已暂停热键监听；控制台和托盘按钮仍可使用");
@@ -529,7 +565,39 @@ impl App {
     }
 
     pub(super) fn save_config(&mut self) -> Result<(), String> {
-        config::save_to(&self.config_path, &self.config).map_err(|error| error.to_string())
+        let snapshot = self.config.clone();
+        self.save_config_value(&snapshot)
+    }
+
+    pub(super) fn save_config_value(&mut self, config_to_save: &Config) -> Result<(), String> {
+        if let Some(reason) = self.config_state.write_block_reason() {
+            return Err(format!("配置处于只读降级态，无法保存：{reason}"));
+        }
+        let Some(path) = self.config_path.as_deref() else {
+            return Err("无法定位配置文件路径".into());
+        };
+        let mut backed_up = None;
+        if self.config_state.needs_backup_before_write() && path.exists() {
+            let backup_path = config::backup_existing(path)
+                .map_err(|error| format!("备份原配置文件失败，已中止保存：{error}"))?;
+            backed_up = Some(backup_path);
+        }
+        config::save_to(path, config_to_save).map_err(|error| error.to_string())?;
+        if let Some(backup_path) = backed_up {
+            let name = backup_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("config.toml.bak");
+            self.pending_backup_note = Some(format!("（原配置已备份为 {name}）"));
+            self.config_state = ConfigLoadState::Recovered { backup_path };
+            self.clear_startup_warnings_of_kind(StartupWarningKind::Config);
+        } else if self.config_state.needs_backup_before_write() {
+            self.config_state = ConfigLoadState::Loaded;
+            self.clear_startup_warnings_of_kind(StartupWarningKind::Config);
+        } else if matches!(self.config_state, ConfigLoadState::DefaultNew) {
+            self.config_state = ConfigLoadState::Loaded;
+        }
+        Ok(())
     }
 
     pub(super) fn toggle_open_console_on_launch(&mut self) {
@@ -906,7 +974,11 @@ impl App {
         self.console_onboarding = Some(OnboardingStep::Welcome);
         self.console_page = ConsolePage::Overview;
         self.clear_hotkey_capture();
-        self.toast = None;
+        if let Some(note) = self.pending_backup_note.take() {
+            self.set_toast(format!("已重置引导状态{note}"));
+        } else {
+            self.toast = None;
+        }
         self.refresh_checks();
         self.sync_console();
         self.console_window.invoke_grab_focus();

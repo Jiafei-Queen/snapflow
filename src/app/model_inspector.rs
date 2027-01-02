@@ -23,18 +23,18 @@ pub enum ModelKind {
 #[derive(Clone, Debug)]
 pub struct ModelInspectionRequest {
     pub generation: u64,
-    pub active_ocr_path: PathBuf,
+    pub active_ocr_path: Option<PathBuf>,
     pub ocr_slots: Vec<PathBuf>,
-    pub translate_root: PathBuf,
+    pub translate_root: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ModelInspectionResult {
     pub generation: u64,
-    pub active_ocr_path: PathBuf,
-    pub active_ocr_status: ModelStatus,
+    pub active_ocr_path: Option<PathBuf>,
+    pub active_ocr_status: Option<ModelStatus>,
     pub ocr_statuses: HashMap<PathBuf, ModelStatus>,
-    pub translate_root: PathBuf,
+    pub translate_root: Option<PathBuf>,
     pub translate_statuses: HashMap<TranslatePair, ModelStatus>,
 }
 
@@ -171,9 +171,12 @@ fn run_inspection(
     cache: &mut InspectionCache,
     request: ModelInspectionRequest,
 ) -> ModelInspectionResult {
-    let active_ocr_status = cache.inspect(ModelKind::Ocr, &request.active_ocr_path);
     let mut ocr_statuses = HashMap::new();
-    ocr_statuses.insert(request.active_ocr_path.clone(), active_ocr_status.clone());
+    let active_ocr_status = request.active_ocr_path.as_ref().map(|path| {
+        let status = cache.inspect(ModelKind::Ocr, path);
+        ocr_statuses.insert(path.clone(), status.clone());
+        status
+    });
     for slot_path in &request.ocr_slots {
         if ocr_statuses.contains_key(slot_path) {
             continue;
@@ -187,14 +190,16 @@ fn run_inspection(
     }
 
     let mut translate_statuses = HashMap::new();
-    for pair in translate_catalog::ALL {
-        let dir = translate_catalog::model_dir(&request.translate_root, pair);
-        let status = if dir.is_dir() {
-            cache.inspect(ModelKind::Translate, &dir)
-        } else {
-            ModelStatus::Missing("manifest.json not found".into())
-        };
-        translate_statuses.insert(pair, status);
+    if let Some(translate_root) = &request.translate_root {
+        for pair in translate_catalog::ALL {
+            let dir = translate_catalog::model_dir(translate_root, pair);
+            let status = if dir.is_dir() {
+                cache.inspect(ModelKind::Translate, &dir)
+            } else {
+                ModelStatus::Missing("manifest.json not found".into())
+            };
+            translate_statuses.insert(pair, status);
+        }
     }
 
     ModelInspectionResult {
@@ -288,14 +293,17 @@ mod tests {
 
         inspector.submit(ModelInspectionRequest {
             generation: 3,
-            active_ocr_path: root.join("missing-ocr"),
+            active_ocr_path: Some(root.join("missing-ocr")),
             ocr_slots: vec![root.join("missing-ocr")],
-            translate_root: root.clone(),
+            translate_root: Some(root.clone()),
         });
 
         let result = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(result.generation, 3);
-        assert!(matches!(result.active_ocr_status, ModelStatus::Missing(_)));
+        assert!(matches!(
+            result.active_ocr_status,
+            Some(ModelStatus::Missing(_))
+        ));
         assert!(
             result
                 .translate_statuses

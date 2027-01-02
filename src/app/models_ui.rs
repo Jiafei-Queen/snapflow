@@ -25,37 +25,56 @@ pub(super) struct TranslateModelDownloadState {
 impl App {
     pub(super) fn refresh_models(&mut self) {
         self.pending_model_delete = None;
-        let ocr_slots = match model_store::inventory(&self.config, &self.config_path) {
-            Ok(inventory) => {
-                self.models_root = inventory.root.clone();
-                self.model_overridden = inventory.overridden;
-                self.model_path = inventory.active_path.clone();
-                self.model_status = self
-                    .ocr_model_statuses
-                    .get(&self.model_path)
-                    .cloned()
-                    .unwrap_or_else(|| quick_dir_status(&self.model_path));
-                self.model_items = build_model_items(
-                    &inventory,
-                    &self.ocr_model_statuses,
-                    self.pending_model_delete.as_deref(),
-                );
-                inventory
-                    .slots
-                    .into_iter()
-                    .map(|slot| slot.path)
-                    .collect::<Vec<_>>()
-            }
-            Err(error) => {
-                let message = error.to_string();
-                self.model_status = ModelStatus::Corrupt(message.clone());
-                self.last_error = Some(message);
-                if let Ok(root) = model_store::models_root(&self.config_path) {
-                    self.models_root = root;
+        let ocr_slots = if let Some(config_path) = self.config_path.as_deref() {
+            match model_store::inventory(&self.config, config_path) {
+                Ok(inventory) => {
+                    self.models_root = Some(inventory.root.clone());
+                    self.model_overridden = inventory.overridden;
+                    self.model_path = Some(inventory.active_path.clone());
+                    self.model_status = self
+                        .ocr_model_statuses
+                        .get(&inventory.active_path)
+                        .cloned()
+                        .unwrap_or_else(|| quick_dir_status(&inventory.active_path));
+                    self.model_items = build_model_items(
+                        &inventory,
+                        &self.ocr_model_statuses,
+                        self.pending_model_delete.as_deref(),
+                    );
+                    inventory
+                        .slots
+                        .into_iter()
+                        .map(|slot| slot.path)
+                        .collect::<Vec<_>>()
                 }
-                self.model_items.clear();
-                Vec::new()
+                Err(error) => {
+                    let message = error.to_string();
+                    self.model_status = ModelStatus::Corrupt(message.clone());
+                    self.model_path = None;
+                    self.last_error = Some(message);
+                    self.models_root = model_store::models_root(config_path).ok();
+                    self.model_items.clear();
+                    Vec::new()
+                }
             }
+        } else if let Some(override_dir) = model_store::override_dir() {
+            self.models_root = None;
+            self.model_overridden = true;
+            self.model_path = Some(override_dir.clone());
+            self.model_status = self
+                .ocr_model_statuses
+                .get(&override_dir)
+                .cloned()
+                .unwrap_or_else(|| quick_dir_status(&override_dir));
+            self.model_items.clear();
+            Vec::new()
+        } else {
+            self.models_root = None;
+            self.model_overridden = false;
+            self.model_path = None;
+            self.model_status = ModelStatus::Missing("配置目录不可用".into());
+            self.model_items.clear();
+            Vec::new()
         };
         self.refresh_translate_models_local();
         self.schedule_model_inspection(ocr_slots);
@@ -63,7 +82,10 @@ impl App {
 
     pub(super) fn refresh_translate_models(&mut self) {
         self.refresh_translate_models_local();
-        let ocr_slots = model_store::inventory(&self.config, &self.config_path)
+        let ocr_slots = self
+            .config_path
+            .as_deref()
+            .and_then(|path| model_store::inventory(&self.config, path).ok())
             .map(|inventory| inventory.slots.into_iter().map(|slot| slot.path).collect())
             .unwrap_or_default();
         self.schedule_model_inspection(ocr_slots);
@@ -72,13 +94,20 @@ impl App {
     pub(super) fn refresh_translate_models_local(&mut self) {
         self.pending_translate_model_delete = None;
         self.translate_models_overridden = translate_store::is_overridden();
-        match translate_store::models_root(&self.config_path) {
+        let resolved = if let Some(override_root) = translate_store::override_root() {
+            Ok(override_root)
+        } else if let Some(config_path) = self.config_path.as_deref() {
+            translate_store::models_root(config_path).map_err(|error| error.to_string())
+        } else {
+            Err("配置目录不可用".into())
+        };
+        match resolved {
             Ok(root) => {
-                self.translate_models_root = root;
+                self.translate_models_root = Some(root);
                 self.refresh_translate_model_items();
             }
-            Err(error) => {
-                let message = error.to_string();
+            Err(message) => {
+                self.translate_models_root = None;
                 self.last_error = Some(message);
                 self.translate_model_items.clear();
                 self.translate_models_ready = false;
@@ -88,6 +117,10 @@ impl App {
     }
 
     pub(super) fn schedule_model_inspection(&mut self, ocr_slots: Vec<PathBuf>) {
+        if self.model_path.is_none() && ocr_slots.is_empty() && self.translate_models_root.is_none()
+        {
+            return;
+        }
         self.model_inspect_generation = self.model_inspect_generation.wrapping_add(1).max(1);
         self.model_inspector.submit(ModelInspectionRequest {
             generation: self.model_inspect_generation,
@@ -101,8 +134,10 @@ impl App {
         if result.generation != self.model_inspect_generation {
             return;
         }
-        if result.active_ocr_path == self.model_path {
-            self.model_status = result.active_ocr_status;
+        if result.active_ocr_path == self.model_path
+            && let Some(status) = result.active_ocr_status
+        {
+            self.model_status = status;
         }
         self.ocr_model_statuses = result.ocr_statuses;
         if result.translate_root == self.translate_models_root {
@@ -114,8 +149,14 @@ impl App {
     }
 
     pub(super) fn refresh_translate_model_items(&mut self) {
+        let Some(root) = self.translate_models_root.as_deref() else {
+            self.translate_model_items.clear();
+            self.translate_models_ready = false;
+            self.translate_models_summary = "翻译模型目录不可用".into();
+            return;
+        };
         let (items, ready, summary) = build_translate_model_items(
-            &self.translate_models_root,
+            root,
             &self.translate_model_statuses,
             self.pending_translate_model_delete.as_deref(),
         );
@@ -125,9 +166,13 @@ impl App {
     }
 
     pub(super) fn refresh_model_items(&mut self) {
-        match model_store::inventory(&self.config, &self.config_path) {
+        let Some(config_path) = self.config_path.as_deref() else {
+            self.model_items.clear();
+            return;
+        };
+        match model_store::inventory(&self.config, config_path) {
             Ok(inventory) => {
-                self.models_root = inventory.root.clone();
+                self.models_root = Some(inventory.root.clone());
                 self.model_overridden = inventory.overridden;
                 self.model_items = build_model_items(
                     &inventory,
@@ -152,7 +197,10 @@ impl App {
             self.set_toast("SNAPFLOW_MODEL_DIR 已设置，不能在此下载模型");
             return;
         }
-        let root = self.models_root.clone();
+        let Some(root) = self.models_root.clone() else {
+            self.set_toast("模型目录不可用，请检查系统配置目录后重启");
+            return;
+        };
         let target = model_store::spec_path(&root, spec);
         let force = target.exists();
         let activate_if_missing = !self.model_status.is_ready();
@@ -258,7 +306,7 @@ impl App {
                 }
                 self.refresh_checks();
                 let active_changed = previous_path != self.model_path;
-                if (active_changed || path == self.model_path)
+                if (active_changed || self.model_path.as_deref() == Some(path.as_path()))
                     && let Err(error) = self.ocr_worker.switch_model(self.model_path.clone())
                 {
                     warning = Some(format!("OCR 线程无法切换模型：{error}"));
@@ -296,7 +344,11 @@ impl App {
                 return;
             }
         };
-        let path = model_store::spec_path(&self.models_root, spec);
+        let Some(root) = self.models_root.as_deref() else {
+            self.set_toast("模型目录不可用，请检查系统配置目录后重启");
+            return;
+        };
+        let path = model_store::spec_path(root, spec);
         if !path.is_dir() {
             self.set_toast(format!("模型尚未下载：{}", spec.name));
             return;
@@ -330,11 +382,12 @@ impl App {
         if let Err(error) = self.ocr_worker.switch_model(self.model_path.clone()) {
             self.last_error = Some(format!("OCR 线程无法切换模型：{error}"));
         }
-        self.set_toast(format!(
-            "当前模型已切换为 {}（{}）",
-            spec.name,
-            self.model_path.display()
-        ));
+        let shown_path = self
+            .model_path
+            .as_deref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "不可用".into());
+        self.set_toast(format!("当前模型已切换为 {}（{shown_path}）", spec.name));
     }
 
     pub(super) fn remove_model(&mut self, tier: &str) {
@@ -342,6 +395,10 @@ impl App {
             self.set_toast("SNAPFLOW_MODEL_DIR 已设置，不能在此删除模型");
             return;
         }
+        let Some(root) = self.models_root.clone() else {
+            self.set_toast("模型目录不可用，请检查系统配置目录后重启");
+            return;
+        };
         let spec = match crate::model::catalog::resolve(tier) {
             Some(spec) => spec,
             None => {
@@ -349,7 +406,7 @@ impl App {
                 return;
             }
         };
-        let target = model_store::spec_path(&self.models_root, spec);
+        let target = model_store::spec_path(&root, spec);
         if !target.is_dir() {
             self.refresh_checks();
             self.set_toast(format!("模型尚未安装：{}", spec.name));
@@ -357,8 +414,8 @@ impl App {
         }
         let active = self
             .model_path
-            .canonicalize()
-            .ok()
+            .as_deref()
+            .and_then(|path| path.canonicalize().ok())
             .zip(target.canonicalize().ok())
             .is_some_and(|(left, right)| left == right);
         if self.pending_model_delete.as_deref() != Some(spec.tier) {
@@ -375,7 +432,8 @@ impl App {
         if active {
             let _ = self.ocr_worker.unload_model();
         }
-        match model_store::uninstall(spec, &self.models_root, active, &self.model_path) {
+        let active_path = self.model_path.clone().unwrap_or_default();
+        match model_store::uninstall(spec, &root, active, &active_path) {
             Ok(path) => {
                 self.model_download_error = None;
                 self.refresh_checks();
@@ -406,7 +464,10 @@ impl App {
             self.set_toast("SNAPFLOW_TRANSLATE_MODEL_DIR 已设置，不能在此下载翻译模型");
             return;
         }
-        let root = self.translate_models_root.clone();
+        let Some(root) = self.translate_models_root.clone() else {
+            self.set_toast("翻译模型目录不可用，请检查系统配置目录后重启");
+            return;
+        };
         let target = translate_catalog::model_dir(&root, pair_spec);
         let force = target.exists();
         let code = pair_spec.code().to_string();
@@ -500,11 +561,15 @@ impl App {
             self.set_toast("SNAPFLOW_TRANSLATE_MODEL_DIR 已设置，不能在此删除翻译模型");
             return;
         }
+        let Some(root) = self.translate_models_root.clone() else {
+            self.set_toast("翻译模型目录不可用，请检查系统配置目录后重启");
+            return;
+        };
         let Some(pair_spec) = translate_catalog::resolve(pair) else {
             self.set_toast(format!("未知翻译模型：{pair}"));
             return;
         };
-        let target = translate_catalog::model_dir(&self.translate_models_root, pair_spec);
+        let target = translate_catalog::model_dir(&root, pair_spec);
         if !target.is_dir() {
             self.refresh_translate_models();
             self.set_toast(format!("翻译模型尚未安装：{}", pair_spec.code()));
@@ -522,7 +587,7 @@ impl App {
         }
         self.pending_translate_model_delete = None;
         let _ = self.translate_worker.unload_model();
-        match translate_store::uninstall(&self.translate_models_root, pair_spec) {
+        match translate_store::uninstall(&root, pair_spec) {
             Ok(path) => {
                 self.refresh_translate_models();
                 self.set_toast(format!("已删除翻译模型：{}", path.display()));

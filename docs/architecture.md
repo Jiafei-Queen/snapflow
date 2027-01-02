@@ -174,7 +174,9 @@ Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口�
 
 macOS 等桌面平台使用 `global-hotkey` 注册全局热键；当前实现提供 `snapflow desktop start` / `snapflow desktop background` 常驻进程，加载用户配置后监听两个动作：OCR 到剪贴板与 OCR 到翻译窗口。键位采用 Vim 记法，配置位于 `$XDG_CONFIG_HOME/snapflow/config.toml`（Windows 为 `%APPDATA%\snapflow\config.toml`）。Wayland 没有通用全局快捷键接口：KWin 上优先验证 KGlobalAccel；其他合成器可选 xdg-desktop-portal 的 GlobalShortcuts（依赖桌面环境实现），或者让用户在桌面设置里绑定一条命令。
 
-单实例机制分平台实现：Linux/macOS 使用 Unix socket，Windows 使用命名管道。命令行的 `snapflow desktop capture` 把请求转给已运行实例。这个通道只传控制命令，不传图像或推理数据，和前面取消的 AI IPC 不是一回事。
+单实例机制分平台实现：Linux/macOS 使用 Unix socket（按 `$XDG_RUNTIME_DIR` → `~/.local/run/snapflow` → `/tmp/snapflow-{uid}` 顺序回退），Windows 后续规划使用命名管道。命令行的 `snapflow desktop capture` 把请求转给已运行实例。这个通道只传控制命令，不传图像或推理数据，和前面取消的 AI IPC 不是一回事。
+
+常驻桌面启动遵循**可降级启动**原则：配置文件解析/字段异常、全局热键被占用或门户不可用、采集后端不可用、单实例通道异常、HUD/覆盖层宿主初始化失败或托盘不可用等非 UI 致命问题一律降级启动，先弹出启动提示卡片（`StartupNoticeDialog`），用户确认后打开控制台并在顶部横幅与诊断页给出原因与解决提示。`ManagedHotkeyService` 将内部激活状态拆分为 `Active` / `UserPaused` / `RegistrationFailed`，确保启动热键冲突降级后在设置页改键或恢复热键时能重新向系统注册并自动解除降级态。
 
 ### 3.4 剪贴板与文件路径
 

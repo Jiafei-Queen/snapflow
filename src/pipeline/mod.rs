@@ -89,7 +89,7 @@ pub struct OcrWorker {
 enum WorkerMessage {
     Job(OcrJob),
     Preload { silent_if_missing: bool },
-    Switch(PathBuf),
+    Switch(Option<PathBuf>),
     SetUseGpu(bool),
     SetThreads(usize),
     SetLifecycle(ModelLifecycleConfig),
@@ -104,7 +104,7 @@ impl OcrWorker {
         on_result: impl Fn(OcrReady) + Send + 'static,
     ) -> Result<Self, PipelineError> {
         Self::spawn_with_lifecycle(
-            model_dir,
+            Some(model_dir.as_ref().to_path_buf()),
             threads,
             use_gpu,
             ModelLifecycleConfig::default(),
@@ -114,14 +114,13 @@ impl OcrWorker {
     }
 
     pub fn spawn_with_lifecycle(
-        model_dir: impl AsRef<Path>,
+        model_dir: Option<PathBuf>,
         threads: usize,
         use_gpu: bool,
         lifecycle: ModelLifecycleConfig,
         on_result: impl Fn(OcrReady) + Send + 'static,
         on_state: impl Fn(ModelRuntimeState) + Send + 'static,
     ) -> Result<Self, PipelineError> {
-        let model_dir = model_dir.as_ref().to_path_buf();
         let threads = threads.max(1);
         let (messages, message_rx) = mpsc::channel();
         let thread = thread::Builder::new()
@@ -156,11 +155,11 @@ impl OcrWorker {
     }
 
     /// 切换模型目录；下一次任务会重新打开模型。
-    pub fn switch_model(&self, model_dir: impl Into<PathBuf>) -> Result<(), PipelineError> {
+    pub fn switch_model(&self, model_dir: Option<PathBuf>) -> Result<(), PipelineError> {
         self.messages
             .as_ref()
             .ok_or(PipelineError::WorkerExited)?
-            .send(WorkerMessage::Switch(model_dir.into()))
+            .send(WorkerMessage::Switch(model_dir))
             .map_err(|_| PipelineError::WorkerExited)
     }
 
@@ -273,7 +272,7 @@ impl<F: Fn(ModelRuntimeState)> StateReporter<F> {
 }
 
 fn worker_loop(
-    mut model_dir: PathBuf,
+    mut model_dir: Option<PathBuf>,
     mut threads: usize,
     mut use_gpu: bool,
     lifecycle: ModelLifecycleConfig,
@@ -304,7 +303,7 @@ fn worker_loop(
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     process_job(
                         &mut session,
-                        &model_dir,
+                        model_dir.as_deref(),
                         threads,
                         use_gpu,
                         &job,
@@ -370,7 +369,7 @@ fn worker_loop(
                 reporter.set(ModelRuntimeState::Loading);
                 let started = Instant::now();
                 match catch_unwind(AssertUnwindSafe(|| {
-                    open_session(&model_dir, threads, use_gpu)
+                    open_session(model_dir.as_deref(), threads, use_gpu)
                 })) {
                     Ok(Ok(loaded)) => {
                         let label = loaded.label.clone();
@@ -444,10 +443,15 @@ fn worker_loop(
 }
 
 fn open_session(
-    model_dir: &Path,
+    model_dir: Option<&Path>,
     threads: usize,
     force_gpu: bool,
 ) -> Result<Session, PipelineError> {
+    let model_dir = model_dir.ok_or_else(|| {
+        PipelineError::Ocr(OcrError::Model(ModelError::NotInstalled(
+            "OCR 模型目录不可用（配置目录缺失）".into(),
+        )))
+    })?;
     let env = crate::runtime::shared_environment().map_err(PipelineError::Runtime)?;
     let label = model_label(model_dir);
     let engine = OcrEngine::open_with_options(
@@ -502,7 +506,7 @@ type ProcessFailure = (PipelineError, Duration, Duration);
 #[allow(clippy::result_large_err)]
 fn process_job<F: Fn(ModelRuntimeState)>(
     session: &mut Option<Session>,
-    model_dir: &Path,
+    model_dir: Option<&Path>,
     threads: usize,
     force_gpu: bool,
     job: &OcrJob,
@@ -644,7 +648,7 @@ mod tests {
     fn preload_missing_model_respects_silent_flag() {
         let (state_tx, state_rx) = mpsc::channel();
         let mut worker = OcrWorker::spawn_with_lifecycle(
-            "/nonexistent-snapflow-ocr-model-dir",
+            Some(PathBuf::from("/nonexistent-snapflow-ocr-model-dir")),
             1,
             false,
             ModelLifecycleConfig::default(),

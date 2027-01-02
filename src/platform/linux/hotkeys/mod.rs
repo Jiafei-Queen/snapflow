@@ -55,37 +55,22 @@ pub fn create_hotkey_service(
         LinuxHotkeyStrategy::WaylandPortal => {
             match portal::PortalHotkeyService::connect(sink.clone(), bindings, &session.desktop) {
                 Ok(service) => Ok(Box::new(service)),
-                Err(error)
-                    if error.is_unavailable()
-                        || error.kind() == crate::platform::contract::ErrorKind::Unsupported =>
-                {
+                Err(error) => {
                     diag::log_error(
                         "portal",
                         &format!(
-                            "GlobalShortcuts unavailable ({error}); falling back to External mode"
+                            "GlobalShortcuts portal failed ({error}); falling back to External mode"
                         ),
                     );
-                    let reason = match session.desktop {
-                        DesktopEnvironment::Hyprland => Some(
-                            "未检测到可用的 xdg-desktop-portal-hyprland GlobalShortcuts 服务，已切换为外部快捷键模式。".to_string(),
-                        ),
-                        DesktopEnvironment::Kde => Some(
-                            "未检测到可用的 xdg-desktop-portal-kde GlobalShortcuts 服务，暂以命令绑定模式运行。".to_string(),
-                        ),
-                        DesktopEnvironment::Gnome => Some(
-                            "未检测到可用的 xdg-desktop-portal-gnome GlobalShortcuts 服务（或需 GNOME 扩展），暂以命令绑定模式运行。".to_string(),
-                        ),
-                        _ => None,
-                    };
+                    let reason = portal_fallback_reason(&session.desktop, &error);
                     Ok(Box::new(external::ExternalHotkeyService::new(
                         session.desktop,
                         exe,
                         bindings,
-                        reason,
+                        Some(reason),
                         sink,
                     )))
                 }
-                Err(error) => Err(error),
             }
         }
         LinuxHotkeyStrategy::ExternalOnly => Ok(Box::new(external::ExternalHotkeyService::new(
@@ -96,6 +81,30 @@ pub fn create_hotkey_service(
             sink,
         ))),
     }
+}
+
+fn portal_fallback_reason(desktop: &DesktopEnvironment, error: &HotkeyError) -> String {
+    if error.is_cancelled() {
+        return "系统快捷键授权已取消，已切换为外部快捷键模式。".to_string();
+    }
+    if error.is_unavailable() || error.kind() == crate::platform::contract::ErrorKind::Unsupported {
+        return match desktop {
+            DesktopEnvironment::Hyprland => {
+                "未检测到可用的 xdg-desktop-portal-hyprland GlobalShortcuts 服务，已切换为外部快捷键模式。"
+                    .to_string()
+            }
+            DesktopEnvironment::Kde => {
+                "未检测到可用的 xdg-desktop-portal-kde GlobalShortcuts 服务，暂以命令绑定模式运行。"
+                    .to_string()
+            }
+            DesktopEnvironment::Gnome => {
+                "未检测到可用的 xdg-desktop-portal-gnome GlobalShortcuts 服务（或需 GNOME 扩展），暂以命令绑定模式运行。"
+                    .to_string()
+            }
+            _ => format!("系统快捷键门户不可用（{error}），暂以命令绑定模式运行。"),
+        };
+    }
+    format!("系统快捷键门户初始化失败（{error}），暂以命令绑定模式运行。")
 }
 
 #[cfg(test)]
@@ -140,5 +149,22 @@ mod tests {
             choose_hotkey_strategy(&sway),
             LinuxHotkeyStrategy::ExternalOnly
         );
+    }
+
+    #[test]
+    fn portal_fallback_reason_covers_cancelled_unavailable_and_failed() {
+        let cancelled =
+            portal_fallback_reason(&DesktopEnvironment::Kde, &HotkeyError::cancelled("user"));
+        assert!(cancelled.contains("已取消"));
+
+        let unavailable = portal_fallback_reason(
+            &DesktopEnvironment::Kde,
+            &HotkeyError::unavailable("no portal"),
+        );
+        assert!(unavailable.contains("xdg-desktop-portal-kde"));
+
+        let failed =
+            portal_fallback_reason(&DesktopEnvironment::Gnome, &HotkeyError::failed("dbus err"));
+        assert!(failed.contains("dbus err"));
     }
 }

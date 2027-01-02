@@ -28,3 +28,24 @@ pub trait HudHost {
         self.dismiss(token);
     }
 }
+
+/// 状态提示宿主初始化失败时的降级占位实现。
+pub struct UnavailableHudHost {
+    reason: String,
+}
+
+impl UnavailableHudHost {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl HudHost for UnavailableHudHost {
+    fn show(&mut self, _request: HudRequest) -> Result<(), HudError> {
+        Err(HudError::unavailable(self.reason.clone()))
+    }
+
+    fn dismiss(&mut self, _token: u64) {}
+}

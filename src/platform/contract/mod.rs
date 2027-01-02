@@ -20,10 +20,10 @@ pub use hotkey::{
     CapturedHotkey, ExternalHotkeyGuide, HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyEvent,
     HotkeyEventSink, HotkeyMode, HotkeyService,
 };
-pub use hud::{HudHost, HudKind, HudRequest};
+pub use hud::{HudHost, HudKind, HudRequest, UnavailableHudHost};
 pub use overlay::{
     DismissFocus, OverlayEvent, OverlayEventSink, OverlayHost, OverlayPixelFormat, OverlayPixels,
-    OverlayRequest, PointerPhase, RgbaDisplayFrame,
+    OverlayRequest, PointerPhase, RgbaDisplayFrame, UnavailableOverlayHost,
 };
 pub use readiness::{ExtensionState, Readiness, ReadinessService, SetupRequirement};
 pub use tray::{TrayAction, TrayService};

@@ -1,0 +1,186 @@
+import { Theme } from "theme.slint";
+import { ActionButton } from "components/action-button.slint";
+
+export component StartupNoticeDialog inherits Window {
+    in property <string> title-text;
+    in property <string> body-text;
+    in property <string> note-text;
+    in property <bool> has-note: true;
+    in property <string> confirm-label: "确认并打开控制台";
+    in property <string> quit-label: "退出 SnapFlow";
+    in-out property <int> focused-action: 0;
+
+    callback confirm-clicked();
+    callback quit-clicked();
+
+    public function grab-focus() {
+        key-focus.focus();
+    }
+
+    title: "SnapFlow Startup Notice";
+    no-frame: true;
+    width: 500px;
+    height: 340px;
+    background: Theme.bg;
+    forward-focus: key-focus;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.line;
+
+        VerticalLayout {
+            x: 24px;
+            y: 22px;
+            width: parent.width - 48px;
+            height: parent.height - 65px - 34px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                Rectangle {
+                    min-width: 10px;
+                    max-width: 10px;
+
+                    Rectangle {
+                        x: 0;
+                        y: (parent.height - self.height) / 2 + 1px;
+                        width: 10px;
+                        height: 10px;
+                        background: Theme.danger;
+                    }
+                }
+
+                Text {
+                    text: root.title-text;
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 16px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: max(self.height, body-label.preferred-height);
+
+                body-label := Text {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    text: root.body-text;
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.has-note : Text {
+                text: root.note-text;
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 400;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            x: 1px;
+            y: parent.height - 65px;
+            width: parent.width - 2px;
+            height: 64px;
+            background: Theme.surface;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: Theme.line;
+            }
+
+            HorizontalLayout {
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: parent.width;
+                height: 32px;
+                alignment: end;
+                spacing: 8px;
+                padding-left: 24px;
+                padding-right: 24px;
+
+                ActionButton {
+                    label: root.quit-label;
+                    focused: root.focused-action == 1;
+                    clicked => {
+                        root.quit-clicked();
+                    }
+                }
+
+                ActionButton {
+                    label: root.confirm-label;
+                    primary: true;
+                    focused: root.focused-action == 0;
+                    clicked => {
+                        root.confirm-clicked();
+                    }
+                }
+            }
+        }
+    }
+
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 24px;
+        mouse-cursor: move;
+    }
+
+    WindowMoveArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 24px;
+    }
+
+    key-focus := FocusScope {
+        x: 0;
+        y: 0;
+        width: 0;
+        height: 0;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.confirm-clicked();
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == Key.Space) {
+                if (root.focused-action == 1) {
+                    root.quit-clicked();
+                } else {
+                    root.confirm-clicked();
+                }
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.LeftArrow || event.text == Key.RightArrow
+                || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.focused-action = root.focused-action == 0 ? 1 : 0;
+                return accept;
+            }
+            reject
+        }
+    }
+}

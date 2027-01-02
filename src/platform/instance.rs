@@ -185,17 +185,17 @@ mod platform {
         ensure_private_dir(parent)
     }
 
-    pub fn default_socket_path() -> PathBuf {
+    pub fn candidate_socket_paths() -> Vec<PathBuf> {
         let uid = current_uid();
-        let mut candidates = Vec::new();
+        let mut raw = Vec::new();
         if let Some(runtime) = env_non_empty("XDG_RUNTIME_DIR") {
             let runtime = PathBuf::from(runtime);
             if is_private_dir(&runtime) {
-                candidates.push(runtime.join("snapflow").join("snapflow.sock"));
+                raw.push(runtime.join("snapflow").join("snapflow.sock"));
             }
         }
         if let Some(home) = env_non_empty("HOME") {
-            candidates.push(
+            raw.push(
                 PathBuf::from(home)
                     .join(".local")
                     .join("run")
@@ -203,16 +203,23 @@ mod platform {
                     .join("snapflow.sock"),
             );
         }
-        candidates.push(
+        raw.push(
             PathBuf::from("/tmp")
                 .join(format!("snapflow-{uid}"))
                 .join("snapflow.sock"),
         );
-        candidates
+
+        let mut filtered: Vec<PathBuf> = raw
             .iter()
-            .find(|path| path.as_os_str().as_bytes().len() <= MAX_SOCKET_PATH)
+            .filter(|path| path.as_os_str().as_bytes().len() <= MAX_SOCKET_PATH)
             .cloned()
-            .unwrap_or_else(|| candidates.last().cloned().unwrap_or_default())
+            .collect();
+        if filtered.is_empty()
+            && let Some(last) = raw.pop()
+        {
+            filtered.push(last);
+        }
+        filtered
     }
 
     fn verify_peer(stream: &UnixStream) -> io::Result<()> {
@@ -533,8 +540,8 @@ mod platform {
 
     use super::{InstanceCommand, InstanceError};
 
-    pub fn default_socket_path() -> PathBuf {
-        PathBuf::new()
+    pub fn candidate_socket_paths() -> Vec<PathBuf> {
+        vec![PathBuf::new()]
     }
 
     pub fn send_to(_path: &Path, _command: InstanceCommand) -> Result<(), InstanceError> {
@@ -559,12 +566,38 @@ pub struct InstanceGuard {
     _inner: platform::Guard,
 }
 
-/// 尝试成为主实例；若已有实例在运行则返回 `AlreadyRunning`。
+/// 尝试成为主实例；若已有实例在运行则返回 `Ok(None)`。
+///
+/// 按候选路径顺序尝试，避免单一运行目录权限异常直接阻断单实例通道。
 pub fn bind_or_probe(
     on_command: impl Fn(InstanceCommand) + Send + Sync + 'static,
 ) -> Result<Option<InstanceGuard>, InstanceError> {
-    let path = platform::default_socket_path();
-    bind_or_probe_at(&path, on_command)
+    let paths = platform::candidate_socket_paths();
+    bind_or_probe_candidates(&paths, on_command)
+}
+
+fn bind_or_probe_candidates(
+    paths: &[std::path::PathBuf],
+    on_command: impl Fn(InstanceCommand) + Send + Sync + 'static,
+) -> Result<Option<InstanceGuard>, InstanceError> {
+    if matches!(probe_candidates(paths), Ok(true)) {
+        return Ok(None);
+    }
+    let on_command: std::sync::Arc<dyn Fn(InstanceCommand) + Send + Sync> =
+        std::sync::Arc::new(on_command);
+    let mut first_error = None;
+    for path in paths {
+        let callback = on_command.clone();
+        match bind_or_probe_at(path, move |command| callback(command)) {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    Err(first_error.unwrap_or(InstanceError::Unsupported))
 }
 
 fn bind_or_probe_at(
@@ -577,7 +610,44 @@ fn bind_or_probe_at(
 
 /// 把命令发送给已运行实例；没有实例时返回连接错误。
 pub fn send(command: InstanceCommand) -> Result<(), InstanceError> {
-    send_to(&platform::default_socket_path(), command)
+    let paths = platform::candidate_socket_paths();
+    send_candidates(&paths, command)
+}
+
+fn send_candidates(
+    paths: &[std::path::PathBuf],
+    command: InstanceCommand,
+) -> Result<(), InstanceError> {
+    let mut clean_absent_error = None;
+    let mut first_error = None;
+    for path in paths {
+        match send_to(path, command.clone()) {
+            Ok(()) => return Ok(()),
+            Err(error @ InstanceError::Io(_)) => return Err(error),
+            Err(error)
+                if matches!(
+                    &error,
+                    InstanceError::Connect { source, .. }
+                        if matches!(
+                            source.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        )
+                ) =>
+            {
+                if clean_absent_error.is_none() {
+                    clean_absent_error = Some(error);
+                }
+            }
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    Err(clean_absent_error
+        .or(first_error)
+        .unwrap_or(InstanceError::Unsupported))
 }
 
 pub fn send_to(path: &Path, command: InstanceCommand) -> Result<(), InstanceError> {
@@ -585,7 +655,29 @@ pub fn send_to(path: &Path, command: InstanceCommand) -> Result<(), InstanceErro
 }
 
 pub fn probe() -> Result<bool, InstanceError> {
-    platform::probe(&platform::default_socket_path())
+    let paths = platform::candidate_socket_paths();
+    probe_candidates(&paths)
+}
+
+fn probe_candidates(paths: &[std::path::PathBuf]) -> Result<bool, InstanceError> {
+    let mut any_clean = false;
+    let mut first_error = None;
+    for path in paths {
+        match platform::probe(path) {
+            Ok(true) => return Ok(true),
+            Ok(false) => any_clean = true,
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    if any_clean {
+        Ok(false)
+    } else {
+        Err(first_error.unwrap_or(InstanceError::Unsupported))
+    }
 }
 
 pub type Guard = InstanceGuard;
@@ -737,6 +829,42 @@ mod tests {
         let path = temp_socket("missing");
         assert!(!platform::probe(&path).unwrap());
         cleanup(&path);
+    }
+
+    #[test]
+    fn bind_or_probe_detects_existing_instance_on_fallback_candidate() {
+        let primary = temp_socket("prim");
+        let fallback = temp_socket("fall");
+        let guard = bind_at(&fallback, |_| {}).unwrap();
+
+        let second = bind_or_probe_candidates(&[primary.clone(), fallback.clone()], |_| {}).unwrap();
+        assert!(second.is_none());
+        assert!(!primary.exists());
+
+        drop(guard);
+        cleanup(&primary);
+        cleanup(&fallback);
+    }
+
+    #[test]
+    fn send_prefers_clean_absent_error_over_earlier_permission_denied() {
+        let blocked = temp_socket("block");
+        let blocked_dir = blocked.parent().unwrap().to_path_buf();
+        let clean = temp_socket("clean");
+        std::fs::set_permissions(&blocked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let err = send_candidates(&[blocked.clone(), clean.clone()], InstanceCommand::Quit)
+            .expect_err("no instance should be reachable");
+        assert!(matches!(
+            err,
+            InstanceError::Connect { ref source, .. }
+                if source.kind() == std::io::ErrorKind::NotFound
+        ));
+        assert!(!probe_candidates(&[blocked.clone(), clean.clone()]).unwrap());
+
+        std::fs::set_permissions(&blocked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        cleanup(&blocked);
+        cleanup(&clean);
     }
 
     fn probe_path(path: &Path) -> bool {

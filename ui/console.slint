@@ -85,12 +85,17 @@ export component ConsoleWindow inherits Window {
 
     in property <string> diagnostics-text;
 
+    in property <bool> has-startup-banner: false;
+    in property <string> startup-banner-title;
+    in property <string> startup-banner-body;
+
     in property <string> toast-text;
     in property <bool> has-toast;
 
     callback close-clicked();
     callback quit-clicked();
     callback navigate(page: int);
+    callback dismiss-startup-banner();
 
     callback onboarding-primary();
     callback onboarding-secondary();
@@ -381,160 +386,249 @@ export component ConsoleWindow inherits Window {
             height: parent.height - 41px;
             background: Theme.bg;
 
-            // 首次引导
-            if root.onboarding-active : OnboardingView {
+            VerticalLayout {
                 x: 0;
                 y: 0;
                 width: parent.width;
                 height: parent.height;
-                step: root.onboarding-step;
-                title: root.onboarding-title;
-                body: root.onboarding-body;
-                primary-label: root.onboarding-primary-label;
-                primary-enabled: root.onboarding-primary-enabled;
-                secondary-label: root.onboarding-secondary-label;
-                has-secondary: root.onboarding-has-secondary;
-                skip => { root.onboarding-skip(); }
-                back => { root.onboarding-back(); }
-                back-to(step) => { root.onboarding-back-to(step); }
-                primary => { root.onboarding-primary(); }
-                secondary => { root.onboarding-secondary(); }
-            }
+                spacing: 0px;
 
-            // 概览
-            if !root.onboarding-active && root.page == 0 : OverviewPage {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                hotkeys-paused: root.hotkeys-paused;
-                hotkey-pause-supported: root.hotkey-pause-supported;
-                permission-dot: root.permission-dot;
-                permission-status: root.permission-status;
-                permission-granted: root.permission-granted;
-                model-dot: root.model-dot;
-                model-status: root.model-status;
-                model-ready: root.model-ready;
-                models-overridden: root.models-overridden;
-                model-download-label: root.model-download-label;
-                translate-model-dot: root.translate-model-dot;
-                translate-model-status: root.translate-model-status;
-                translate-model-ready: root.translate-model-ready;
-                translate-models-overridden: root.translate-models-overridden;
-                hotkey-clipboard-text: root.hotkey-clipboard-text;
-                hotkey-translate-text: root.hotkey-translate-text;
-                last-result-text: root.last-result-text;
-                capture-clipboard => { root.capture-clipboard(); }
-                capture-translate => { root.capture-translate(); }
-                toggle-pause => { root.toggle-pause(); }
-                permission-request => { root.permission-request(); }
-                permission-settings => { root.permission-settings(); }
-                permission-recheck => { root.permission-recheck(); }
-                download-active-model => { root.download-active-model(); }
-                open-model-folder => { root.open-model-folder(); }
-                navigate(page) => { root.navigate(page); }
-                refresh-checks => { root.refresh-checks(); }
-            }
+                // 启动降级持久提示横幅（仅展示原因与解决提示，不做一键修复）
+                if root.has-startup-banner : Rectangle {
+                    background: Theme.danger-soft;
 
-            // 设置
-            if !root.onboarding-active && root.page == 1 : SettingsPage {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                open-console-on-launch: root.open-console-on-launch;
-                launch-at-login: root.launch-at-login;
-                ocr-use-gpu: root.ocr-use-gpu;
-                ocr-gpu-enabled: root.ocr-gpu-enabled;
-                ocr-gpu-description: root.ocr-gpu-description;
-                inference-threads: root.inference-threads;
-                inference-threads-auto: root.inference-threads-auto;
-                inference-threads-default: root.inference-threads-default;
-                inference-threads-max: root.inference-threads-max;
-                autostart-managed: root.autostart-managed;
-                autostart-snippet-summary: root.autostart-snippet-summary;
-                autostart-snippet: root.autostart-snippet;
-                hotkey-clipboard-text: root.hotkey-clipboard-text;
-                hotkey-translate-text: root.hotkey-translate-text;
-                hotkey-capturing: root.hotkey-capturing;
-                hotkey-message: root.hotkey-message;
-                has-hotkey-message: root.has-hotkey-message;
-                hotkey-capture-supported: root.hotkey-capture-supported;
-                hotkey-configure-supported: root.hotkey-configure-supported;
-                hotkey-external-mode: root.hotkey-external-mode;
-                hotkey-external-summary: root.hotkey-external-summary;
-                hotkey-external-snippet: root.hotkey-external-snippet;
-                toggle-open-console => { root.toggle-open-console(); }
-                toggle-launch-at-login => { root.toggle-launch-at-login(); }
-                toggle-ocr-use-gpu => { root.toggle-ocr-use-gpu(); }
-                set-inference-threads(threads) => { root.set-inference-threads(threads); }
-                copy-autostart-snippet => { root.copy-autostart-snippet(); }
-                edit-hotkey(action) => { root.edit-hotkey(action); }
-                cancel-hotkey-edit => { root.cancel-hotkey-edit(); }
-                reset-hotkeys => { root.reset-hotkeys(); }
-                configure-hotkeys => { root.configure-hotkeys(); }
-                copy-hotkey-snippet => { root.copy-hotkey-snippet(); }
-            }
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        width: 4px;
+                        height: parent.height;
+                        background: Theme.danger;
+                    }
 
-            // 模型管理：OCR 模型与翻译模型统一在此管理
-            if !root.onboarding-active && root.page == 2 : ModelsPage {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                active-tab: root.models-tab;
-                models-note: root.models-note;
-                models-overridden: root.models-overridden;
-                model-items: root.model-items;
-                translate-target: root.translate-target;
-                translate-models-note: root.translate-models-note;
-                translate-models-overridden: root.translate-models-overridden;
-                translate-model-items: root.translate-model-items;
-                ocr-runtime-kind: root.ocr-runtime-kind;
-                ocr-runtime-label: root.ocr-runtime-label;
-                ocr-can-preload: root.ocr-can-preload;
-                ocr-load-eager: root.ocr-load-eager;
-                ocr-startup-description: root.ocr-startup-description;
-                ocr-retention: root.ocr-retention;
-                ocr-idle-timeout-secs: root.ocr-idle-timeout-secs;
-                translate-runtime-kind: root.translate-runtime-kind;
-                translate-runtime-label: root.translate-runtime-label;
-                translate-can-preload: root.translate-can-preload;
-                translate-load-eager: root.translate-load-eager;
-                translate-startup-description: root.translate-startup-description;
-                translate-retention: root.translate-retention;
-                translate-idle-timeout-secs: root.translate-idle-timeout-secs;
-                select-tab(index) => { root.select-models-tab(index); }
-                download-model(tier) => { root.download-model(tier); }
-                remove-model(tier) => { root.remove-model(tier); }
-                activate-model(tier) => { root.activate-model(tier); }
-                download-translate-model(pair) => { root.download-translate-model(pair); }
-                remove-translate-model(pair) => { root.remove-translate-model(pair); }
-                set-translate-target(target) => { root.set-translate-target(target); }
-                set-ocr-load-eager(eager) => { root.set-ocr-load-eager(eager); }
-                set-ocr-retention(policy) => { root.set-ocr-retention(policy); }
-                set-ocr-idle-timeout(secs) => { root.set-ocr-idle-timeout(secs); }
-                preload-ocr-now => { root.preload-ocr-now(); }
-                unload-ocr-now => { root.unload-ocr-now(); }
-                set-translate-load-eager(eager) => { root.set-translate-load-eager(eager); }
-                set-translate-retention(policy) => { root.set-translate-retention(policy); }
-                set-translate-idle-timeout(secs) => { root.set-translate-idle-timeout(secs); }
-                preload-translate-now => { root.preload-translate-now(); }
-                unload-translate-now => { root.unload-translate-now(); }
-            }
+                    Rectangle {
+                        x: 0;
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.danger;
+                    }
 
-            // 诊断
-            if !root.onboarding-active && root.page == 3 : DiagnosticsPage {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                diagnostics-text: root.diagnostics-text;
-                refresh-checks => { root.refresh-checks(); }
-                copy-diagnostics => { root.copy-diagnostics(); }
-                open-model-folder => { root.open-model-folder(); }
-                open-config-folder => { root.open-config-folder(); }
-                replay-onboarding => { root.replay-onboarding(); }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+
+                            Text {
+                                text: root.startup-banner-title;
+                                color: Theme.danger;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+
+                            Text {
+                                text: root.startup-banner-body;
+                                color: Theme.text;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 400;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        banner-close := TouchArea {
+                            width: 44px;
+                            height: 24px;
+                            mouse-cursor: pointer;
+
+                            Text {
+                                x: 0;
+                                y: 0;
+                                width: parent.width;
+                                height: parent.height;
+                                text: "关闭";
+                                color: banner-close.has-hover ? Theme.danger : Theme.primary;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            clicked => { root.dismiss-startup-banner(); }
+                        }
+                    }
+                }
+
+                content-scroll := Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: (!root.onboarding-active && root.page == 3) ? self.height : max(self.height, 579px);
+
+                    // 首次引导
+                    if root.onboarding-active : OnboardingView {
+                        x: 0;
+                        y: 0;
+                        width: content-scroll.width;
+                        height: content-scroll.content-height;
+                        step: root.onboarding-step;
+                        title: root.onboarding-title;
+                        body: root.onboarding-body;
+                        primary-label: root.onboarding-primary-label;
+                        primary-enabled: root.onboarding-primary-enabled;
+                        secondary-label: root.onboarding-secondary-label;
+                        has-secondary: root.onboarding-has-secondary;
+                        skip => { root.onboarding-skip(); }
+                        back => { root.onboarding-back(); }
+                        back-to(step) => { root.onboarding-back-to(step); }
+                        primary => { root.onboarding-primary(); }
+                        secondary => { root.onboarding-secondary(); }
+                    }
+
+                    // 概览
+                    if !root.onboarding-active && root.page == 0 : OverviewPage {
+                        x: 0;
+                        y: 0;
+                        width: content-scroll.width;
+                        height: content-scroll.content-height;
+                        hotkeys-paused: root.hotkeys-paused;
+                        hotkey-pause-supported: root.hotkey-pause-supported;
+                        permission-dot: root.permission-dot;
+                        permission-status: root.permission-status;
+                        permission-granted: root.permission-granted;
+                        model-dot: root.model-dot;
+                        model-status: root.model-status;
+                        model-ready: root.model-ready;
+                        models-overridden: root.models-overridden;
+                        model-download-label: root.model-download-label;
+                        translate-model-dot: root.translate-model-dot;
+                        translate-model-status: root.translate-model-status;
+                        translate-model-ready: root.translate-model-ready;
+                        translate-models-overridden: root.translate-models-overridden;
+                        hotkey-clipboard-text: root.hotkey-clipboard-text;
+                        hotkey-translate-text: root.hotkey-translate-text;
+                        last-result-text: root.last-result-text;
+                        capture-clipboard => { root.capture-clipboard(); }
+                        capture-translate => { root.capture-translate(); }
+                        toggle-pause => { root.toggle-pause(); }
+                        permission-request => { root.permission-request(); }
+                        permission-settings => { root.permission-settings(); }
+                        permission-recheck => { root.permission-recheck(); }
+                        download-active-model => { root.download-active-model(); }
+                        open-model-folder => { root.open-model-folder(); }
+                        navigate(page) => { root.navigate(page); }
+                        refresh-checks => { root.refresh-checks(); }
+                    }
+
+                    // 设置
+                    if !root.onboarding-active && root.page == 1 : SettingsPage {
+                        x: 0;
+                        y: 0;
+                        width: content-scroll.width;
+                        height: content-scroll.content-height;
+                        open-console-on-launch: root.open-console-on-launch;
+                        launch-at-login: root.launch-at-login;
+                        ocr-use-gpu: root.ocr-use-gpu;
+                        ocr-gpu-enabled: root.ocr-gpu-enabled;
+                        ocr-gpu-description: root.ocr-gpu-description;
+                        inference-threads: root.inference-threads;
+                        inference-threads-auto: root.inference-threads-auto;
+                        inference-threads-default: root.inference-threads-default;
+                        inference-threads-max: root.inference-threads-max;
+                        autostart-managed: root.autostart-managed;
+                        autostart-snippet-summary: root.autostart-snippet-summary;
+                        autostart-snippet: root.autostart-snippet;
+                        hotkey-clipboard-text: root.hotkey-clipboard-text;
+                        hotkey-translate-text: root.hotkey-translate-text;
+                        hotkey-capturing: root.hotkey-capturing;
+                        hotkey-message: root.hotkey-message;
+                        has-hotkey-message: root.has-hotkey-message;
+                        hotkey-capture-supported: root.hotkey-capture-supported;
+                        hotkey-configure-supported: root.hotkey-configure-supported;
+                        hotkey-external-mode: root.hotkey-external-mode;
+                        hotkey-external-summary: root.hotkey-external-summary;
+                        hotkey-external-snippet: root.hotkey-external-snippet;
+                        toggle-open-console => { root.toggle-open-console(); }
+                        toggle-launch-at-login => { root.toggle-launch-at-login(); }
+                        toggle-ocr-use-gpu => { root.toggle-ocr-use-gpu(); }
+                        set-inference-threads(threads) => { root.set-inference-threads(threads); }
+                        copy-autostart-snippet => { root.copy-autostart-snippet(); }
+                        edit-hotkey(action) => { root.edit-hotkey(action); }
+                        cancel-hotkey-edit => { root.cancel-hotkey-edit(); }
+                        reset-hotkeys => { root.reset-hotkeys(); }
+                        configure-hotkeys => { root.configure-hotkeys(); }
+                        copy-hotkey-snippet => { root.copy-hotkey-snippet(); }
+                    }
+
+                    // 模型管理：OCR 模型与翻译模型统一在此管理
+                    if !root.onboarding-active && root.page == 2 : ModelsPage {
+                        x: 0;
+                        y: 0;
+                        width: content-scroll.width;
+                        height: content-scroll.content-height;
+                        active-tab: root.models-tab;
+                        models-note: root.models-note;
+                        models-overridden: root.models-overridden;
+                        model-items: root.model-items;
+                        translate-target: root.translate-target;
+                        translate-models-note: root.translate-models-note;
+                        translate-models-overridden: root.translate-models-overridden;
+                        translate-model-items: root.translate-model-items;
+                        ocr-runtime-kind: root.ocr-runtime-kind;
+                        ocr-runtime-label: root.ocr-runtime-label;
+                        ocr-can-preload: root.ocr-can-preload;
+                        ocr-load-eager: root.ocr-load-eager;
+                        ocr-startup-description: root.ocr-startup-description;
+                        ocr-retention: root.ocr-retention;
+                        ocr-idle-timeout-secs: root.ocr-idle-timeout-secs;
+                        translate-runtime-kind: root.translate-runtime-kind;
+                        translate-runtime-label: root.translate-runtime-label;
+                        translate-can-preload: root.translate-can-preload;
+                        translate-load-eager: root.translate-load-eager;
+                        translate-startup-description: root.translate-startup-description;
+                        translate-retention: root.translate-retention;
+                        translate-idle-timeout-secs: root.translate-idle-timeout-secs;
+                        select-tab(index) => { root.select-models-tab(index); }
+                        download-model(tier) => { root.download-model(tier); }
+                        remove-model(tier) => { root.remove-model(tier); }
+                        activate-model(tier) => { root.activate-model(tier); }
+                        download-translate-model(pair) => { root.download-translate-model(pair); }
+                        remove-translate-model(pair) => { root.remove-translate-model(pair); }
+                        set-translate-target(target) => { root.set-translate-target(target); }
+                        set-ocr-load-eager(eager) => { root.set-ocr-load-eager(eager); }
+                        set-ocr-retention(policy) => { root.set-ocr-retention(policy); }
+                        set-ocr-idle-timeout(secs) => { root.set-ocr-idle-timeout(secs); }
+                        preload-ocr-now => { root.preload-ocr-now(); }
+                        unload-ocr-now => { root.unload-ocr-now(); }
+                        set-translate-load-eager(eager) => { root.set-translate-load-eager(eager); }
+                        set-translate-retention(policy) => { root.set-translate-retention(policy); }
+                        set-translate-idle-timeout(secs) => { root.set-translate-idle-timeout(secs); }
+                        preload-translate-now => { root.preload-translate-now(); }
+                        unload-translate-now => { root.unload-translate-now(); }
+                    }
+
+                    // 诊断
+                    if !root.onboarding-active && root.page == 3 : DiagnosticsPage {
+                        x: 0;
+                        y: 0;
+                        width: content-scroll.width;
+                        height: content-scroll.height;
+                        diagnostics-text: root.diagnostics-text;
+                        refresh-checks => { root.refresh-checks(); }
+                        copy-diagnostics => { root.copy-diagnostics(); }
+                        open-model-folder => { root.open-model-folder(); }
+                        open-config-folder => { root.open-config-folder(); }
+                        replay-onboarding => { root.replay-onboarding(); }
+                    }
+                }
             }
 
             // 提示条

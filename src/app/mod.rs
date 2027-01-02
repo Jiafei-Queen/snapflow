@@ -10,6 +10,8 @@ mod models_ui;
 pub mod permission;
 mod permission_ui;
 mod session;
+mod startup;
+mod startup_ui;
 pub mod status;
 mod translate_ui;
 mod ui_wiring;
@@ -32,19 +34,22 @@ use crate::model::{
     ModelLifecycleConfig, ModelRuntimeState, StartupLoadPolicy, store as model_store,
 };
 use crate::ocr::OcrDeviceOverride;
-use crate::pipeline::{OcrWorker, default_model_dir};
+use crate::pipeline::OcrWorker;
 use crate::platform;
 use crate::platform::contract::{
     APP_ID, AppWindowHost, ClipboardService, DisplaySnapshot, ExternalHotkeyGuide,
-    HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyService, HudHost, OverlayHost, Readiness,
-    ReadinessService, TrayAction, TrayService,
+    HotkeyCaptureGuard, HotkeyDisplayBindings, HotkeyMode, HotkeyService, HudHost, OverlayHost,
+    Readiness, ReadinessService, TrayAction, TrayService, UnavailableHudHost,
+    UnavailableOverlayHost,
 };
 use crate::platform::instance::{self, InstanceCommand};
 use crate::translate::{
     Language, TranslatePair, TranslateWorker, catalog as translate_catalog,
     store as translate_store,
 };
-use crate::ui::{ConsoleWindow, ModelItem, PermissionDialog, TranslateWindow};
+use crate::ui::{
+    ConsoleWindow, ModelItem, PermissionDialog, StartupNoticeDialog, TranslateWindow,
+};
 
 use capture_service::CaptureService;
 use events::{AppEvent, EventSink, WakeHandle};
@@ -53,6 +58,7 @@ use models_ui::{ModelDownloadState, TranslateModelDownloadState};
 use permission::{PENDING_NOTE, PermissionStage};
 use permission_ui::PermissionUi;
 use session::{CaptureWait, OcrWait, OverlaySession, SessionDiag};
+use startup::{ConfigLoadState, StartupWarning};
 use translate_ui::{TranslateSession, TranslateWait};
 use ui_wiring::wire_ui;
 use window_visibility::HiddenWindowTracker;
@@ -62,6 +68,8 @@ const EMPTY_HUD_HOLD: Duration = Duration::from_millis(2400);
 const ERROR_HUD_HOLD: Duration = Duration::from_millis(4000);
 const DIALOG_WIDTH: f32 = 460.0;
 const DIALOG_HEIGHT: f32 = 292.0;
+const STARTUP_NOTICE_WIDTH: f32 = 500.0;
+const STARTUP_NOTICE_HEIGHT: f32 = 340.0;
 const CONSOLE_WIDTH: f32 = 920.0;
 const CONSOLE_HEIGHT: f32 = 620.0;
 const TOAST_HOLD: Duration = Duration::from_millis(3000);
@@ -90,9 +98,11 @@ enum DesktopLaunch {
 
 struct ResidentOptions {
     config: Config,
-    config_path: PathBuf,
+    config_path: Option<PathBuf>,
+    config_state: ConfigLoadState,
     bindings: HotkeyBindings,
     launch: DesktopLaunch,
+    startup_warnings: Vec<StartupWarning>,
 }
 
 struct OneShotOptions {
@@ -111,6 +121,7 @@ struct PlatformServices {
 
 struct UiWindows {
     permission_dialog: PermissionDialog,
+    startup_notice_dialog: StartupNoticeDialog,
     translate_window: TranslateWindow,
     console_window: ConsoleWindow,
 }
@@ -127,7 +138,9 @@ struct AppStartup {
     process_started: Instant,
     mode: RunMode,
     config: Config,
-    config_path: PathBuf,
+    config_path: Option<PathBuf>,
+    config_state: ConfigLoadState,
+    startup_warnings: Vec<StartupWarning>,
     ocr_device_override: OcrDeviceOverride,
 }
 
@@ -236,40 +249,34 @@ fn launch_desktop(
     launch: DesktopLaunch,
     ocr_device: OcrDeviceOverride,
 ) -> Result<i32, Box<dyn std::error::Error>> {
-    if matches!(launch, DesktopLaunch::Headless) && instance::probe()? {
+    if matches!(launch, DesktopLaunch::Headless)
+        && matches!(instance::probe(), Ok(true))
+    {
         return Ok(0);
     }
-    let config_path = config::config_path()?;
-    let config = config::load_from(&config_path)?;
-    if model_store::override_dir().is_none() {
-        model_store::active_spec(&config).map_err(|error| {
-            format!(
-                "invalid [models] active in {}: {error}",
-                config_path.display()
-            )
-        })?;
-    }
+    let loaded = startup::load_config_for_desktop();
     if !matches!(launch, DesktopLaunch::Headless) {
         let show_console = matches!(launch, DesktopLaunch::Console)
-            || (matches!(launch, DesktopLaunch::Gui) && config.general.open_console_on_launch);
+            || (matches!(launch, DesktopLaunch::Gui)
+                && loaded.config.general.open_console_on_launch);
         if show_console {
             if instance::send(InstanceCommand::ShowConsole).is_ok() {
                 return Ok(0);
             }
-        } else if instance::probe()? {
+        } else if matches!(instance::probe(), Ok(true)) {
             return Ok(0);
         }
     }
-    let bindings = parse_bindings(&config.hotkeys)
-        .map_err(|error| format!("invalid hotkeys in {}: {error}", config_path.display()))?;
     run(
         process_started,
         RunMode::Resident,
         Some(ResidentOptions {
-            config,
-            config_path,
-            bindings,
+            config: loaded.config,
+            config_path: loaded.config_path,
+            config_state: loaded.state,
+            bindings: loaded.bindings,
             launch,
+            startup_warnings: loaded.warnings,
         }),
         None,
         ocr_device,
@@ -287,45 +294,75 @@ fn run(
     slint::set_xdg_app_id(APP_ID).map_err(slint_error)?;
     platform::window::prepare_app()?;
     let permission_dialog = PermissionDialog::new().map_err(slint_error)?;
+    let startup_notice_dialog = StartupNoticeDialog::new().map_err(slint_error)?;
     let translate_window = TranslateWindow::new().map_err(slint_error)?;
     let console_window = ConsoleWindow::new().map_err(slint_error)?;
+
+    let (config, config_path, config_state, launch, bindings, mut startup_warnings) = match resident
+    {
+        Some(options) => (
+            options.config,
+            options.config_path,
+            options.config_state,
+            options.launch,
+            Some(options.bindings),
+            options.startup_warnings,
+        ),
+        None => match config::config_path() {
+            Ok(path) => (
+                config::load_from(&path)?,
+                Some(path),
+                ConfigLoadState::Loaded,
+                DesktopLaunch::Headless,
+                None,
+                Vec::new(),
+            ),
+            Err(config::ConfigError::NoConfigDir) => (
+                Config::default(),
+                None,
+                ConfigLoadState::NoConfigDir {
+                    detail: config::ConfigError::NoConfigDir.to_string(),
+                },
+                DesktopLaunch::Headless,
+                None,
+                Vec::new(),
+            ),
+            Err(error) => return Err(error.into()),
+        },
+    };
 
     let (event_tx, event_rx) = mpsc::channel();
     let wake = WakeHandle::slint_event_loop();
     let sink = EventSink::new(event_tx, wake.clone());
     let window_host = platform::create_app_window_host();
-    let hud_host = platform::create_hud_host()?;
+    let hud_host: Box<dyn HudHost> = match platform::create_hud_host() {
+        Ok(host) => host,
+        Err(error) if mode.is_resident() => {
+            startup_warnings.push(StartupWarning::window_host_degraded(
+                "状态提示浮层",
+                error.to_string(),
+            ));
+            Box::new(UnavailableHudHost::new(error.to_string()))
+        }
+        Err(error) => return Err(error.into()),
+    };
     let readiness = platform::create_readiness_service();
     let clipboard = platform::create_clipboard_service_for_mode(mode.is_resident());
-    let overlay_host = platform::create_overlay_host({
+    let overlay_host: Box<dyn OverlayHost> = match platform::create_overlay_host({
         let overlay_sink = sink.clone();
         Arc::new(move |event| overlay_sink.emit(AppEvent::Overlay(event)))
-    })?;
-    let preferred_pixels = overlay_host.preferred_pixels();
-
-    let (config, config_path, launch, bindings) = match resident {
-        Some(options) => (
-            options.config,
-            options.config_path,
-            options.launch,
-            Some(options.bindings),
-        ),
-        None => match config::config_path() {
-            Ok(path) => (
-                config::load_from(&path)?,
-                path,
-                DesktopLaunch::Headless,
-                None,
-            ),
-            Err(config::ConfigError::NoConfigDir) => (
-                Config::default(),
-                PathBuf::new(),
-                DesktopLaunch::Headless,
-                None,
-            ),
-            Err(error) => return Err(error.into()),
-        },
+    }) {
+        Ok(host) => host,
+        Err(error) if mode.is_resident() => {
+            startup_warnings.push(StartupWarning::window_host_degraded(
+                "截屏选区覆盖层",
+                error.to_string(),
+            ));
+            Box::new(UnavailableOverlayHost::new(error.to_string()))
+        }
+        Err(error) => return Err(error.into()),
     };
+    let preferred_pixels = overlay_host.preferred_pixels();
 
     let show_on_existing = matches!(launch, DesktopLaunch::Console)
         || (matches!(launch, DesktopLaunch::Gui) && config.general.open_console_on_launch);
@@ -341,7 +378,10 @@ fn run(
                 }
                 return Ok(0);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                startup_warnings.push(StartupWarning::instance_ipc_failed(error.to_string()));
+                None
+            }
         }
     } else {
         None
@@ -349,26 +389,71 @@ fn run(
 
     let hotkey_service = if let Some(bindings) = bindings {
         let hotkey_sink = sink.clone();
-        Some(platform::create_hotkey_service(
+        match platform::create_hotkey_service(
             Arc::new(move |event| hotkey_sink.emit(AppEvent::Hotkey(event))),
             &bindings,
-        )?)
+        ) {
+            Ok(service) => {
+                if let Some(reason) = service.startup_error() {
+                    if service.mode() == HotkeyMode::External {
+                        startup_warnings.push(StartupWarning::hotkey_external_fallback(reason));
+                    } else {
+                        startup_warnings.push(StartupWarning::hotkey_registration_failed(reason));
+                    }
+                }
+                Some(service)
+            }
+            Err(error) => {
+                startup_warnings.push(StartupWarning::hotkey_unavailable(error.to_string()));
+                None
+            }
+        }
     } else {
         None
     };
 
-    let capture_service = CaptureService::spawn(sink.clone(), preferred_pixels)?;
+    let capture_service = match CaptureService::spawn(sink.clone(), preferred_pixels) {
+        Ok(service) => service,
+        Err(error) if mode.is_resident() => {
+            startup_warnings.push(StartupWarning::capture_unavailable(error.to_string()));
+            CaptureService::unavailable(error.to_string())
+        }
+        Err(error) => return Err(error.into()),
+    };
+
     let inference_threads = config.general.effective_threads();
     let ocr_lifecycle = if mode.is_resident() {
         config.models.ocr
     } else {
         ModelLifecycleConfig::default()
     };
+    let ocr_model_dir = if let Some(override_dir) = model_store::override_dir() {
+        Some(override_dir)
+    } else if let Some(path) = config_path.as_deref() {
+        match model_store::active_dir(&config, path) {
+            Ok(dir) => Some(dir),
+            Err(error) if mode.is_resident() => {
+                startup_warnings.push(StartupWarning {
+                    kind: startup::StartupWarningKind::Config,
+                    title: "OCR 模型目录不可用".into(),
+                    detail: error.to_string(),
+                    hint: "请前往「模型」页重新选择或下载模型，或检查「诊断」页中的路径信息。"
+                        .into(),
+                });
+                None
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else if mode.is_resident() {
+        None
+    } else {
+        return Err(config::ConfigError::NoConfigDir.into());
+    };
     let ocr_sink = sink.clone();
     let ocr_state_sink = sink.clone();
     let initial_use_gpu = ocr_device.resolve(config.general.ocr_use_gpu);
     let ocr_worker = OcrWorker::spawn_with_lifecycle(
-        default_model_dir()?,
+        ocr_model_dir,
         inference_threads,
         initial_use_gpu,
         ocr_lifecycle,
@@ -379,13 +464,36 @@ fn run(
             ocr_state_sink.emit(AppEvent::OcrRuntimeState(state));
         },
     )?;
-    parse_translate_config(&config).map_err(|message| {
-        Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            message,
-        )) as Box<dyn std::error::Error>
-    })?;
-    let translate_root = translate_store::models_root(&config_path)?;
+
+    if !mode.is_resident() {
+        parse_translate_config(&config).map_err(|message| {
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                message,
+            )) as Box<dyn std::error::Error>
+        })?;
+    }
+    let translate_root = if let Some(override_root) = translate_store::override_root() {
+        Some(override_root)
+    } else if let Some(path) = config_path.as_deref() {
+        match translate_store::models_root(path) {
+            Ok(root) => Some(root),
+            Err(error) if mode.is_resident() => {
+                startup_warnings.push(StartupWarning {
+                    kind: startup::StartupWarningKind::Config,
+                    title: "翻译模型目录不可用".into(),
+                    detail: error.to_string(),
+                    hint: "请查看「诊断」页检查系统配置目录权限或环境变量。".into(),
+                });
+                None
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else if mode.is_resident() {
+        None
+    } else {
+        return Err(config::ConfigError::NoConfigDir.into());
+    };
     let translate_lifecycle = if mode.is_resident() {
         config.models.translate
     } else {
@@ -412,6 +520,7 @@ fn run(
         },
         UiWindows {
             permission_dialog,
+            startup_notice_dialog,
             translate_window,
             console_window,
         },
@@ -427,6 +536,8 @@ fn run(
             mode,
             config,
             config_path,
+            config_state,
+            startup_warnings,
             ocr_device_override: ocr_device,
         },
     )));
@@ -448,7 +559,12 @@ fn run(
         let tray_sink = sink.clone();
         match platform::create_tray_service(move |action| tray_sink.emit(AppEvent::Tray(action))) {
             Ok(tray) => app.borrow_mut().tray = Some(tray),
-            Err(error) => eprintln!("Warning: system tray unavailable: {error}"),
+            Err(error) => {
+                eprintln!("Warning: system tray unavailable: {error}");
+                app.borrow_mut()
+                    .startup_warnings
+                    .push(StartupWarning::tray_unavailable(error.to_string()));
+            }
         }
         app.borrow_mut().initialize_desktop(launch);
         if std::env::var_os("SNAPFLOW_DIAG").is_some() {
@@ -533,6 +649,7 @@ struct App {
     clipboard: Box<dyn ClipboardService>,
     hotkey_service: Option<Box<dyn HotkeyService>>,
     permission_dialog: PermissionDialog,
+    startup_notice_dialog: StartupNoticeDialog,
     translate_window: TranslateWindow,
     console_window: ConsoleWindow,
     display_snapshot: Option<DisplaySnapshot>,
@@ -561,6 +678,10 @@ struct App {
     awaiting_translate: Option<TranslateWait>,
     permission: Option<PermissionUi>,
     permission_visible: bool,
+    startup_notice_visible: bool,
+    startup_notice_presentation_pending: bool,
+    startup_warnings: Vec<StartupWarning>,
+    startup_banner_dismissed: bool,
     status_visible: bool,
     status_token: u64,
     pending_hud_hide_sync: bool,
@@ -579,22 +700,24 @@ struct App {
     hotkey_external_guide: Option<ExternalHotkeyGuide>,
     pending_activation_token: Option<String>,
     config: Config,
-    config_path: PathBuf,
+    config_path: Option<PathBuf>,
+    config_state: ConfigLoadState,
+    pending_backup_note: Option<String>,
     ocr_device_override: OcrDeviceOverride,
     hotkeys_paused: bool,
     capture_readiness: Readiness,
     permission_granted: bool,
     permission_requested: bool,
     model_status: ModelStatus,
-    model_path: PathBuf,
-    models_root: PathBuf,
+    model_path: Option<PathBuf>,
+    models_root: Option<PathBuf>,
     model_overridden: bool,
     model_items: Vec<ModelItem>,
     model_download: Option<ModelDownloadState>,
     model_download_error: Option<String>,
     pending_model_delete: Option<String>,
     translate_target: Language,
-    translate_models_root: PathBuf,
+    translate_models_root: Option<PathBuf>,
     translate_models_overridden: bool,
     translate_model_items: Vec<ModelItem>,
     translate_models_ready: bool,
@@ -615,9 +738,28 @@ impl App {
         workers: AppWorkers,
         startup: AppStartup,
     ) -> Self {
-        let capture_readiness = services.readiness.screen_capture();
+        let capture_readiness = if let Some(reason) = workers.capture_service.unavailable_reason() {
+            Readiness::Unavailable(reason.to_string())
+        } else {
+            services.readiness.screen_capture()
+        };
         let permission_granted = capture_readiness.is_ready();
         let translate_target = parse_translate_config(&startup.config).unwrap_or(Language::Zh);
+        let hotkeys_paused = services
+            .hotkey_service
+            .as_ref()
+            .is_some_and(|service| service.is_paused());
+        let hotkey_message = services
+            .hotkey_service
+            .as_ref()
+            .filter(|service| {
+                service.mode() == HotkeyMode::Managed && service.startup_error().is_some()
+            })
+            .map(|_| {
+                "全局快捷键启动注册失败（可能已被其他应用占用），请更换组合键或先关闭冲突软件后恢复热键"
+                    .to_string()
+            });
+        let onboarding_offered = startup.config_state.suppresses_onboarding();
         let effective_hotkeys = services
             .hotkey_service
             .as_ref()
@@ -643,6 +785,7 @@ impl App {
             clipboard: services.clipboard,
             hotkey_service: services.hotkey_service,
             permission_dialog: windows.permission_dialog,
+            startup_notice_dialog: windows.startup_notice_dialog,
             translate_window: windows.translate_window,
             console_window: windows.console_window,
             display_snapshot: None,
@@ -671,6 +814,10 @@ impl App {
             awaiting_translate: None,
             permission: None,
             permission_visible: false,
+            startup_notice_visible: false,
+            startup_notice_presentation_pending: false,
+            startup_warnings: startup.startup_warnings,
+            startup_banner_dismissed: false,
             status_visible: false,
             status_token: 0,
             pending_hud_hide_sync: false,
@@ -681,30 +828,32 @@ impl App {
             ocr_runtime_state: ModelRuntimeState::Unloaded,
             translate_runtime_state: ModelRuntimeState::Unloaded,
             console_onboarding: None,
-            onboarding_offered: false,
+            onboarding_offered,
             hotkey_capture: None,
             hotkey_capture_guard: None,
-            hotkey_message: None,
+            hotkey_message,
             effective_hotkeys,
             hotkey_external_guide,
             pending_activation_token: None,
             config: startup.config,
             config_path: startup.config_path,
+            config_state: startup.config_state,
+            pending_backup_note: None,
             ocr_device_override: startup.ocr_device_override,
-            hotkeys_paused: false,
+            hotkeys_paused,
             capture_readiness,
             permission_granted,
             permission_requested: false,
             model_status: ModelStatus::Missing("尚未检查".into()),
-            model_path: PathBuf::new(),
-            models_root: PathBuf::new(),
+            model_path: None,
+            models_root: None,
             model_overridden: false,
             model_items: Vec::new(),
             model_download: None,
             model_download_error: None,
             pending_model_delete: None,
             translate_target,
-            translate_models_root: PathBuf::new(),
+            translate_models_root: None,
             translate_models_overridden: false,
             translate_model_items: Vec::new(),
             translate_models_ready: false,
@@ -820,6 +969,14 @@ impl App {
     }
 
     fn initialize_desktop(&mut self, launch: DesktopLaunch) {
+        if !self.startup_warnings.is_empty() {
+            self.refresh_checks();
+            self.sync_console();
+            self.show_startup_notice();
+            self.trigger_startup_preloads();
+            self.update_tray();
+            return;
+        }
         let show = match launch {
             DesktopLaunch::Console => true,
             DesktopLaunch::Gui => self.config.general.open_console_on_launch,
@@ -880,25 +1037,7 @@ impl App {
 }
 
 fn parse_translate_config(config: &Config) -> Result<Language, String> {
-    if config.translate.backend != "local" {
-        return Err(format!(
-            "unsupported [translate] backend `{}`; only `local` is supported",
-            config.translate.backend
-        ));
-    }
-    if config.translate.source != "auto" {
-        return Err(format!(
-            "unsupported [translate] source `{}`; only `auto` is supported",
-            config.translate.source
-        ));
-    }
-    match config.translate.target.as_str() {
-        "zh" => Ok(Language::Zh),
-        "en" => Ok(Language::En),
-        other => Err(format!(
-            "unsupported [translate] target `{other}`; expected `zh` or `en`"
-        )),
-    }
+    startup::validate_translate_config(config)
 }
 
 fn dialog_position(bounds: LogicalRect, width: f32, height: f32) -> (f64, f64) {
