@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::ModelLifecycleConfig;
+
 /// Windows 上 `<M-S-s>` 会占用系统截图快捷键 Win+Shift+S，因此默认改用 Ctrl+Alt 组合。
 #[cfg(target_os = "windows")]
 pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<C-A-s>";
@@ -114,12 +116,16 @@ impl Default for TranslateConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ModelsConfig {
     pub active: String,
+    pub ocr: ModelLifecycleConfig,
+    pub translate: ModelLifecycleConfig,
 }
 
 impl Default for ModelsConfig {
     fn default() -> Self {
         Self {
             active: DEFAULT_ACTIVE_MODEL.into(),
+            ocr: ModelLifecycleConfig::default(),
+            translate: ModelLifecycleConfig::default(),
         }
     }
 }
@@ -331,6 +337,48 @@ mod tests {
         fs::write(&path, "[models]\nactive = \"pp-ocrv6-tiny\"\n").unwrap();
         let config = load_from(&path).unwrap();
         assert_eq!(config.models.active, "pp-ocrv6-tiny");
+        assert_eq!(config.models.ocr, ModelLifecycleConfig::default());
+        assert_eq!(config.models.translate, ModelLifecycleConfig::default());
+
+        fs::write(
+            &path,
+            "[models]\nactive = \"pp-ocrv6-small\"\n\n[models.ocr]\nload = \"eager\"\nretention = \"idle\"\nidle_timeout_secs = 180\n\n[models.translate]\nretention = \"immediate\"\n",
+        )
+        .unwrap();
+        let config = load_from(&path).unwrap();
+        assert_eq!(
+            config.models.ocr.load,
+            crate::model::StartupLoadPolicy::Eager
+        );
+        assert_eq!(
+            config.models.ocr.retention,
+            crate::model::RetentionPolicy::Idle
+        );
+        assert_eq!(config.models.ocr.idle_timeout_secs.get(), 180);
+        assert_eq!(
+            config.models.translate.load,
+            crate::model::StartupLoadPolicy::Lazy
+        );
+        assert_eq!(
+            config.models.translate.retention,
+            crate::model::RetentionPolicy::Immediate
+        );
+        assert_eq!(
+            config.models.translate.idle_timeout_secs.get(),
+            crate::model::DEFAULT_IDLE_TIMEOUT_SECS
+        );
+
+        fs::write(&path, "[models.ocr]\nidle_timeout_secs = 0\n").unwrap();
+        assert!(matches!(
+            load_from(&path).unwrap_err(),
+            ConfigError::Parse { .. }
+        ));
+
+        fs::write(&path, "[models.translate]\nload = \"always\"\n").unwrap();
+        assert!(matches!(
+            load_from(&path).unwrap_err(),
+            ConfigError::Parse { .. }
+        ));
 
         fs::write(&path, "[models]\nunknown = \"x\"\n").unwrap();
         assert!(matches!(
@@ -438,6 +486,16 @@ mod tests {
             },
             models: ModelsConfig {
                 active: "pp-ocrv6-tiny".into(),
+                ocr: ModelLifecycleConfig {
+                    load: crate::model::StartupLoadPolicy::Eager,
+                    retention: crate::model::RetentionPolicy::Idle,
+                    idle_timeout_secs: std::num::NonZeroU64::new(120).unwrap(),
+                },
+                translate: ModelLifecycleConfig {
+                    load: crate::model::StartupLoadPolicy::Lazy,
+                    retention: crate::model::RetentionPolicy::Immediate,
+                    idle_timeout_secs: std::num::NonZeroU64::new(600).unwrap(),
+                },
             },
             translate: TranslateConfig {
                 backend: "local".into(),

@@ -13,7 +13,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::capture::{CaptureError, Frame, PixelRect, swizzle_view_bgra_to_rgba};
-use crate::model::{ModelError, store as model_store};
+use crate::model::{
+    IdleTracker, ModelDir, ModelError, ModelLifecycleConfig, ModelRuntimeState, RecvOutcome,
+    recv_with_idle_timeout, store as model_store,
+};
 use crate::ocr::{OcrEngine, OcrEngineOptions, OcrError, OcrOutput, TextBlock};
 
 pub fn default_model_dir() -> Result<PathBuf, ModelError> {
@@ -85,10 +88,12 @@ pub struct OcrWorker {
 
 enum WorkerMessage {
     Job(OcrJob),
+    Preload { silent_if_missing: bool },
     Switch(PathBuf),
     SetUseGpu(bool),
     SetThreads(usize),
-    Unload(Sender<()>),
+    SetLifecycle(ModelLifecycleConfig),
+    Unload(Option<Sender<()>>),
 }
 
 impl OcrWorker {
@@ -98,12 +103,34 @@ impl OcrWorker {
         use_gpu: bool,
         on_result: impl Fn(OcrReady) + Send + 'static,
     ) -> Result<Self, PipelineError> {
+        Self::spawn_with_lifecycle(
+            model_dir,
+            threads,
+            use_gpu,
+            ModelLifecycleConfig::default(),
+            on_result,
+            |_| {},
+        )
+    }
+
+    pub fn spawn_with_lifecycle(
+        model_dir: impl AsRef<Path>,
+        threads: usize,
+        use_gpu: bool,
+        lifecycle: ModelLifecycleConfig,
+        on_result: impl Fn(OcrReady) + Send + 'static,
+        on_state: impl Fn(ModelRuntimeState) + Send + 'static,
+    ) -> Result<Self, PipelineError> {
         let model_dir = model_dir.as_ref().to_path_buf();
         let threads = threads.max(1);
         let (messages, message_rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("snapflow-ocr".into())
-            .spawn(move || worker_loop(model_dir, threads, use_gpu, message_rx, on_result))
+            .spawn(move || {
+                worker_loop(
+                    model_dir, threads, use_gpu, lifecycle, message_rx, on_result, on_state,
+                )
+            })
             .map_err(|error| PipelineError::Spawn(error.to_string()))?;
         Ok(Self {
             messages: Some(messages),
@@ -116,6 +143,15 @@ impl OcrWorker {
             .as_ref()
             .ok_or(PipelineError::WorkerExited)?
             .send(WorkerMessage::Job(job))
+            .map_err(|_| PipelineError::WorkerExited)
+    }
+
+    /// 预加载当前 OCR 模型；`silent_if_missing` 为真时，模型未安装不会上报错误态。
+    pub fn preload(&self, silent_if_missing: bool) -> Result<(), PipelineError> {
+        self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
+            .send(WorkerMessage::Preload { silent_if_missing })
             .map_err(|_| PipelineError::WorkerExited)
     }
 
@@ -146,13 +182,31 @@ impl OcrWorker {
             .map_err(|_| PipelineError::WorkerExited)
     }
 
+    /// 更新模型驻留与释放策略，必要时立即释放已空闲超期或要求用完即释的会话。
+    pub fn set_lifecycle(&self, lifecycle: ModelLifecycleConfig) -> Result<(), PipelineError> {
+        self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
+            .send(WorkerMessage::SetLifecycle(lifecycle))
+            .map_err(|_| PipelineError::WorkerExited)
+    }
+
+    /// 异步请求卸载当前会话，不阻塞调用线程（用于 UI 手动释放）。
+    pub fn request_unload(&self) -> Result<(), PipelineError> {
+        self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
+            .send(WorkerMessage::Unload(None))
+            .map_err(|_| PipelineError::WorkerExited)
+    }
+
     /// 卸载当前会话并等待完成，便于随后删除模型文件。
     pub fn unload_model(&self) -> Result<(), PipelineError> {
         let (done, wait) = mpsc::channel();
         self.messages
             .as_ref()
             .ok_or(PipelineError::WorkerExited)?
-            .send(WorkerMessage::Unload(done))
+            .send(WorkerMessage::Unload(Some(done)))
             .map_err(|_| PipelineError::WorkerExited)?;
         wait.recv().map_err(|_| PipelineError::WorkerExited)
     }
@@ -194,22 +248,68 @@ pub fn assemble_text(output: &OcrOutput) -> Option<OcrText> {
 struct Session {
     _env: ort::environment::Environment,
     engine: OcrEngine,
+    label: String,
+}
+
+struct StateReporter<F> {
+    current: ModelRuntimeState,
+    notify: F,
+}
+
+impl<F: Fn(ModelRuntimeState)> StateReporter<F> {
+    fn new(notify: F) -> Self {
+        Self {
+            current: ModelRuntimeState::Unloaded,
+            notify,
+        }
+    }
+
+    fn set(&mut self, next: ModelRuntimeState) {
+        if self.current != next {
+            self.current = next.clone();
+            (self.notify)(next);
+        }
+    }
 }
 
 fn worker_loop(
     mut model_dir: PathBuf,
     mut threads: usize,
     mut use_gpu: bool,
+    lifecycle: ModelLifecycleConfig,
     message_rx: Receiver<WorkerMessage>,
     on_result: impl Fn(OcrReady),
+    on_state: impl Fn(ModelRuntimeState),
 ) {
     let mut session: Option<Session> = None;
-    while let Ok(message) = message_rx.recv() {
-        match message {
-            WorkerMessage::Job(job) => {
+    let mut tracker = IdleTracker::new(lifecycle);
+    let mut reporter = StateReporter::new(on_state);
+    let diag = std::env::var_os("SNAPFLOW_DIAG").is_some();
+
+    loop {
+        let timeout = tracker.wait_timeout(session.is_some(), Instant::now());
+        match recv_with_idle_timeout(&message_rx, timeout) {
+            RecvOutcome::Disconnected => break,
+            RecvOutcome::IdleTimeout => {
+                if session.take().is_some() {
+                    tracker.on_unloaded();
+                    reporter.set(ModelRuntimeState::Unloaded);
+                    if diag {
+                        eprintln!("[diag] OCR model unloaded after idle timeout");
+                    }
+                }
+            }
+            RecvOutcome::Message(WorkerMessage::Job(job)) => {
                 let started = Instant::now();
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    process_job(&mut session, &model_dir, threads, use_gpu, &job)
+                    process_job(
+                        &mut session,
+                        &model_dir,
+                        threads,
+                        use_gpu,
+                        &job,
+                        &mut reporter,
+                    )
                 }));
                 let (outcome, details, timings) = match result {
                     Ok(Ok((outcome, details, model_load, ocr))) => (
@@ -231,9 +331,14 @@ fn worker_loop(
                         },
                     ),
                     Err(payload) => {
+                        let message = panic_message(payload);
                         session = None;
+                        tracker.on_unloaded();
+                        reporter.set(ModelRuntimeState::Failed {
+                            message: message.clone(),
+                        });
                         (
-                            Err(PipelineError::WorkerPanicked(panic_message(payload))),
+                            Err(PipelineError::WorkerPanicked(message)),
                             None,
                             OcrTimings {
                                 model_load: Duration::ZERO,
@@ -243,6 +348,13 @@ fn worker_loop(
                         )
                     }
                 };
+                if tracker.after_job(session.is_some(), Instant::now()) {
+                    session = None;
+                    reporter.set(ModelRuntimeState::Unloaded);
+                    if diag {
+                        eprintln!("[diag] OCR model unloaded immediately after use");
+                    }
+                }
                 on_result(OcrReady {
                     generation: job.generation,
                     outcome,
@@ -250,29 +362,133 @@ fn worker_loop(
                     timings,
                 });
             }
-            WorkerMessage::Switch(path) => {
+            RecvOutcome::Message(WorkerMessage::Preload { silent_if_missing }) => {
+                if session.is_some() {
+                    tracker.on_loaded(Instant::now());
+                    continue;
+                }
+                reporter.set(ModelRuntimeState::Loading);
+                let started = Instant::now();
+                match catch_unwind(AssertUnwindSafe(|| {
+                    open_session(&model_dir, threads, use_gpu)
+                })) {
+                    Ok(Ok(loaded)) => {
+                        let label = loaded.label.clone();
+                        session = Some(loaded);
+                        tracker.on_loaded(Instant::now());
+                        reporter.set(ModelRuntimeState::Loaded { label });
+                        if diag {
+                            eprintln!(
+                                "[diag] OCR model preloaded in {:.0}ms",
+                                started.elapsed().as_secs_f64() * 1000.0
+                            );
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        tracker.on_unloaded();
+                        if silent_if_missing && is_missing_ocr_error(&error) {
+                            reporter.set(ModelRuntimeState::Unloaded);
+                        } else {
+                            reporter.set(ModelRuntimeState::Failed {
+                                message: error.to_string(),
+                            });
+                        }
+                    }
+                    Err(payload) => {
+                        tracker.on_unloaded();
+                        reporter.set(ModelRuntimeState::Failed {
+                            message: panic_message(payload),
+                        });
+                    }
+                }
+            }
+            RecvOutcome::Message(WorkerMessage::Switch(path)) => {
                 model_dir = path;
                 session = None;
+                tracker.on_unloaded();
+                reporter.set(ModelRuntimeState::Unloaded);
             }
-            WorkerMessage::SetUseGpu(next) => {
+            RecvOutcome::Message(WorkerMessage::SetUseGpu(next)) => {
                 if use_gpu != next {
                     use_gpu = next;
                     session = None;
+                    tracker.on_unloaded();
+                    reporter.set(ModelRuntimeState::Unloaded);
                 }
             }
-            WorkerMessage::SetThreads(next_threads) => {
+            RecvOutcome::Message(WorkerMessage::SetThreads(next_threads)) => {
                 let next_threads = next_threads.max(1);
                 if threads != next_threads {
                     threads = next_threads;
                     session = None;
+                    tracker.on_unloaded();
+                    reporter.set(ModelRuntimeState::Unloaded);
                 }
             }
-            WorkerMessage::Unload(done) => {
+            RecvOutcome::Message(WorkerMessage::SetLifecycle(next)) => {
+                if tracker.update_policy(next, session.is_some(), Instant::now()) {
+                    session = None;
+                    reporter.set(ModelRuntimeState::Unloaded);
+                }
+            }
+            RecvOutcome::Message(WorkerMessage::Unload(done)) => {
                 session = None;
-                let _ = done.send(());
+                tracker.on_unloaded();
+                reporter.set(ModelRuntimeState::Unloaded);
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
             }
         }
     }
+}
+
+fn open_session(
+    model_dir: &Path,
+    threads: usize,
+    force_gpu: bool,
+) -> Result<Session, PipelineError> {
+    let env = crate::runtime::shared_environment().map_err(PipelineError::Runtime)?;
+    let label = model_label(model_dir);
+    let engine = OcrEngine::open_with_options(
+        &env,
+        model_dir,
+        OcrEngineOptions {
+            threads: Some(threads),
+            force_gpu,
+            ..Default::default()
+        },
+    )?;
+    Ok(Session {
+        _env: env,
+        engine,
+        label,
+    })
+}
+
+fn model_label(model_dir: &Path) -> String {
+    if let Ok(model) = ModelDir::open(model_dir) {
+        return model.manifest().name.clone();
+    }
+    model_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("OCR")
+        .to_string()
+}
+
+fn is_missing_ocr_error(error: &PipelineError) -> bool {
+    matches!(
+        error,
+        PipelineError::Ocr(OcrError::Model(ModelError::Io(io)))
+            if io.kind() == std::io::ErrorKind::NotFound
+    ) || matches!(
+        error,
+        PipelineError::Ocr(OcrError::Model(
+            ModelError::MissingFile(_) | ModelError::NotInstalled(_)
+        ))
+    )
 }
 
 type ProcessSuccess = (
@@ -284,12 +500,13 @@ type ProcessSuccess = (
 type ProcessFailure = (PipelineError, Duration, Duration);
 
 #[allow(clippy::result_large_err)]
-fn process_job(
+fn process_job<F: Fn(ModelRuntimeState)>(
     session: &mut Option<Session>,
     model_dir: &Path,
     threads: usize,
     force_gpu: bool,
     job: &OcrJob,
+    reporter: &mut StateReporter<F>,
 ) -> Result<ProcessSuccess, ProcessFailure> {
     let mut model_load = Duration::ZERO;
     let mut ocr_time = Duration::ZERO;
@@ -299,33 +516,22 @@ fn process_job(
     }
 
     if session.is_none() {
+        reporter.set(ModelRuntimeState::Loading);
         let load_started = Instant::now();
-        let env = match crate::runtime::shared_environment() {
-            Ok(env) => env,
-            Err(error) => {
-                return Err((
-                    PipelineError::Runtime(error),
-                    load_started.elapsed(),
-                    ocr_time,
-                ));
+        match open_session(model_dir, threads, force_gpu) {
+            Ok(loaded) => {
+                let label = loaded.label.clone();
+                model_load = load_started.elapsed();
+                *session = Some(loaded);
+                reporter.set(ModelRuntimeState::Loaded { label });
             }
-        };
-        let engine = match OcrEngine::open_with_options(
-            &env,
-            model_dir,
-            OcrEngineOptions {
-                threads: Some(threads),
-                force_gpu,
-                ..Default::default()
-            },
-        ) {
-            Ok(engine) => engine,
             Err(error) => {
-                return Err((PipelineError::Ocr(error), load_started.elapsed(), ocr_time));
+                reporter.set(ModelRuntimeState::Failed {
+                    message: error.to_string(),
+                });
+                return Err((error, load_started.elapsed(), ocr_time));
             }
-        };
-        model_load = load_started.elapsed();
-        *session = Some(Session { _env: env, engine });
+        }
     }
 
     let session = session.as_mut().expect("session was just initialized");
@@ -422,6 +628,9 @@ mod tests {
     fn close_joins_worker_and_rejects_further_messages() {
         let mut worker = OcrWorker::spawn("models", 2, false, |_| {}).unwrap();
         worker.set_threads(4).unwrap();
+        worker
+            .set_lifecycle(ModelLifecycleConfig::default())
+            .unwrap();
         worker.unload_model().unwrap();
         worker.close();
         worker.close();
@@ -429,5 +638,48 @@ mod tests {
             worker.unload_model(),
             Err(PipelineError::WorkerExited)
         ));
+    }
+
+    #[test]
+    fn preload_missing_model_respects_silent_flag() {
+        let (state_tx, state_rx) = mpsc::channel();
+        let mut worker = OcrWorker::spawn_with_lifecycle(
+            "/nonexistent-snapflow-ocr-model-dir",
+            1,
+            false,
+            ModelLifecycleConfig::default(),
+            |_| {},
+            move |state| {
+                let _ = state_tx.send(state);
+            },
+        )
+        .unwrap();
+
+        worker.preload(true).unwrap();
+        assert_eq!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ModelRuntimeState::Loading
+        );
+        assert_eq!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ModelRuntimeState::Unloaded
+        );
+
+        worker.preload(false).unwrap();
+        assert_eq!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ModelRuntimeState::Loading
+        );
+        assert!(matches!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ModelRuntimeState::Failed { .. }
+        ));
+
+        worker.unload_model().unwrap();
+        assert_eq!(
+            state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            ModelRuntimeState::Unloaded
+        );
+        worker.close();
     }
 }

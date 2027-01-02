@@ -12,10 +12,15 @@ use sha2::{Digest, Sha256};
 
 pub mod catalog;
 pub mod fetch;
+pub mod lifecycle;
 pub(crate) mod staging;
 pub mod status;
 pub mod store;
 
+pub use lifecycle::{
+    DEFAULT_IDLE_TIMEOUT_SECS, IdleTracker, ModelLifecycleConfig, ModelRuntimeState, RecvOutcome,
+    RetentionPolicy, StartupLoadPolicy, recv_with_idle_timeout,
+};
 pub use status::{ModelStatus, format_bytes};
 
 #[derive(Debug, thiserror::Error)]

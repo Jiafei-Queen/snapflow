@@ -174,6 +174,7 @@ mod tests {
         Config {
             models: config::ModelsConfig {
                 active: name.into(),
+                ..Default::default()
             },
             ..Config::default()
         }

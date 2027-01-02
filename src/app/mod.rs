@@ -27,7 +27,7 @@ use crate::capture::{CaptureTarget, LogicalRect};
 use crate::config::{self, Config};
 use crate::console::{ConsolePage, ModelStatus, OnboardingStep};
 use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
-use crate::model::store as model_store;
+use crate::model::{ModelLifecycleConfig, StartupLoadPolicy, store as model_store};
 use crate::ocr::OcrDeviceOverride;
 use crate::pipeline::{OcrWorker, default_model_dir};
 use crate::platform;
@@ -38,7 +38,8 @@ use crate::platform::contract::{
 };
 use crate::platform::instance::{self, InstanceCommand};
 use crate::translate::{
-    Language, TranslateWorker, catalog as translate_catalog, store as translate_store,
+    Language, TranslatePair, TranslateWorker, catalog as translate_catalog,
+    store as translate_store,
 };
 use crate::ui::{ConsoleWindow, ModelItem, PermissionDialog, TranslateWindow};
 
@@ -355,15 +356,22 @@ fn run(
 
     let capture_service = CaptureService::spawn(sink.clone(), preferred_pixels)?;
     let inference_threads = config.general.effective_threads();
+    let ocr_lifecycle = if mode.is_resident() {
+        config.models.ocr
+    } else {
+        ModelLifecycleConfig::default()
+    };
     let ocr_sink = sink.clone();
     let initial_use_gpu = ocr_device.resolve(config.general.ocr_use_gpu);
-    let ocr_worker = OcrWorker::spawn(
+    let ocr_worker = OcrWorker::spawn_with_lifecycle(
         default_model_dir()?,
         inference_threads,
         initial_use_gpu,
+        ocr_lifecycle,
         move |ready| {
             ocr_sink.emit(AppEvent::OcrReady(ready));
         },
+        |_| {},
     )?;
     parse_translate_config(&config).map_err(|message| {
         Box::new(std::io::Error::new(
@@ -372,11 +380,19 @@ fn run(
         )) as Box<dyn std::error::Error>
     })?;
     let translate_root = translate_store::models_root(&config_path)?;
+    let translate_lifecycle = if mode.is_resident() {
+        config.models.translate
+    } else {
+        ModelLifecycleConfig::default()
+    };
     let translate_sink = sink.clone();
-    let translate_worker =
-        TranslateWorker::spawn(translate_root, inference_threads, move |ready| {
-            translate_sink.emit(AppEvent::TranslateReady(ready))
-        })?;
+    let translate_worker = TranslateWorker::spawn_with_lifecycle(
+        translate_root,
+        inference_threads,
+        translate_lifecycle,
+        move |ready| translate_sink.emit(AppEvent::TranslateReady(ready)),
+        |_| {},
+    )?;
 
     let app = Rc::new(RefCell::new(App::new(
         PlatformServices {
@@ -792,7 +808,21 @@ impl App {
             self.refresh_checks();
             self.sync_console();
         }
+        self.trigger_startup_preloads();
         self.update_tray();
+    }
+
+    fn trigger_startup_preloads(&self) {
+        if !self.mode.is_resident() {
+            return;
+        }
+        if self.config.models.ocr.load == StartupLoadPolicy::Eager {
+            let _ = self.ocr_worker.preload(true);
+        }
+        if self.config.models.translate.load == StartupLoadPolicy::Eager {
+            let pair = TranslatePair::new(self.translate_target.other(), self.translate_target);
+            let _ = self.translate_worker.preload(pair, true);
+        }
     }
 
     fn handle_instance_command(&mut self, command: InstanceCommand) {

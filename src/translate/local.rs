@@ -6,7 +6,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ort::environment::Environment;
 use ort::session::Session;
@@ -134,6 +134,20 @@ impl LocalTranslator {
 
     pub fn loaded_pair(&self) -> Option<TranslatePair> {
         self.loaded.as_ref().map(|loaded| loaded.pair)
+    }
+
+    /// 预加载指定语言对的模型；已加载同语言对时直接返回 `Duration::ZERO`。
+    pub fn preload(&mut self, pair: TranslatePair) -> Result<Duration, TranslateError> {
+        if self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.pair == pair)
+        {
+            return Ok(Duration::ZERO);
+        }
+        let started = Instant::now();
+        self.ensure_pair(pair)?;
+        Ok(started.elapsed())
     }
 
     pub fn uses_kv_cache(&self) -> bool {
