@@ -46,7 +46,8 @@ pub struct TranslateReady {
 }
 
 pub struct TranslateWorker {
-    messages: Sender<WorkerMessage>,
+    messages: Option<Sender<WorkerMessage>>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 enum WorkerMessage {
@@ -62,15 +63,20 @@ impl TranslateWorker {
     ) -> Result<Self, TranslateError> {
         let models_root = models_root.as_ref().to_path_buf();
         let (messages, receiver) = mpsc::channel::<WorkerMessage>();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("snapflow-translate".into())
             .spawn(move || worker_loop(models_root, threads, receiver, on_result))
             .map_err(|error| TranslateError::Runtime(error.to_string()))?;
-        Ok(Self { messages })
+        Ok(Self {
+            messages: Some(messages),
+            thread: Some(thread),
+        })
     }
 
     pub fn submit(&self, job: TranslateJob) -> Result<(), TranslateError> {
         self.messages
+            .as_ref()
+            .ok_or_else(|| TranslateError::Runtime("translation thread exited".into()))?
             .send(WorkerMessage::Job(job))
             .map_err(|_| TranslateError::Runtime("translation thread exited".into()))
     }
@@ -79,10 +85,28 @@ impl TranslateWorker {
     pub fn unload_model(&self) -> Result<(), TranslateError> {
         let (done, wait) = mpsc::channel();
         self.messages
+            .as_ref()
+            .ok_or_else(|| TranslateError::Runtime("translation thread exited".into()))?
             .send(WorkerMessage::Unload(done))
             .map_err(|_| TranslateError::Runtime("translation thread exited".into()))?;
         wait.recv()
             .map_err(|_| TranslateError::Runtime("translation thread exited".into()))
+    }
+
+    /// 关闭通道并等待翻译线程完全退出，确保 ORT 会话在进程退出析构前释放。
+    pub fn close(&mut self) {
+        self.messages.take();
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for TranslateWorker {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -301,5 +325,13 @@ mod tests {
         let ready = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(ready.generation, 7);
         assert!(ready.outcome.unwrap().is_none());
+    }
+
+    #[test]
+    fn close_joins_worker_and_rejects_further_messages() {
+        let mut worker = TranslateWorker::spawn("models", 1, |_| {}).unwrap();
+        worker.close();
+        worker.close();
+        assert!(worker.unload_model().is_err());
     }
 }

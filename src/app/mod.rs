@@ -433,9 +433,22 @@ fn run(
         });
     }
     let loop_result = slint::run_event_loop_until_quit();
-    let exit_code = app.borrow().exit_code;
-    app.borrow_mut().capture_service.close();
-    app.borrow_mut().model_inspector.close();
+    let exit_code = {
+        let mut app = app.borrow_mut();
+        if let Some(ocr) = app.awaiting_ocr.take() {
+            ocr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(translate) = app.awaiting_translate.take() {
+            translate
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        app.capture_service.close();
+        app.model_inspector.close();
+        app.ocr_worker.close();
+        app.translate_worker.close();
+        app.exit_code
+    };
     loop_result.map_err(|error| Box::new(error) as Box<dyn std::error::Error>)?;
     Ok(exit_code)
 }

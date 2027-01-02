@@ -79,7 +79,8 @@ pub struct OcrJob {
 }
 
 pub struct OcrWorker {
-    messages: Sender<WorkerMessage>,
+    messages: Option<Sender<WorkerMessage>>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 enum WorkerMessage {
@@ -97,15 +98,20 @@ impl OcrWorker {
     ) -> Result<Self, PipelineError> {
         let model_dir = model_dir.as_ref().to_path_buf();
         let (messages, message_rx) = mpsc::channel();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("snapflow-ocr".into())
             .spawn(move || worker_loop(model_dir, use_gpu, message_rx, on_result))
             .map_err(|error| PipelineError::Spawn(error.to_string()))?;
-        Ok(Self { messages })
+        Ok(Self {
+            messages: Some(messages),
+            thread: Some(thread),
+        })
     }
 
     pub fn submit(&self, job: OcrJob) -> Result<(), PipelineError> {
         self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
             .send(WorkerMessage::Job(job))
             .map_err(|_| PipelineError::WorkerExited)
     }
@@ -113,6 +119,8 @@ impl OcrWorker {
     /// 切换模型目录；下一次任务会重新打开模型。
     pub fn switch_model(&self, model_dir: impl Into<PathBuf>) -> Result<(), PipelineError> {
         self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
             .send(WorkerMessage::Switch(model_dir.into()))
             .map_err(|_| PipelineError::WorkerExited)
     }
@@ -120,6 +128,8 @@ impl OcrWorker {
     /// 切换 OCR 推理设备；若有变化则释放当前会话，下一次任务按新配置重新打开模型。
     pub fn set_use_gpu(&self, use_gpu: bool) -> Result<(), PipelineError> {
         self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
             .send(WorkerMessage::SetUseGpu(use_gpu))
             .map_err(|_| PipelineError::WorkerExited)
     }
@@ -128,9 +138,27 @@ impl OcrWorker {
     pub fn unload_model(&self) -> Result<(), PipelineError> {
         let (done, wait) = mpsc::channel();
         self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
             .send(WorkerMessage::Unload(done))
             .map_err(|_| PipelineError::WorkerExited)?;
         wait.recv().map_err(|_| PipelineError::WorkerExited)
+    }
+
+    /// 关闭通道并等待 OCR 线程完全退出，确保 GPU/ORT 会话在进程退出析构前释放。
+    pub fn close(&mut self) {
+        self.messages.take();
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for OcrWorker {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -366,5 +394,16 @@ mod tests {
     fn empty_output_has_no_text() {
         assert!(assemble_text(&output(&[])).is_none());
         assert!(assemble_text(&output(&["", "   "])).is_none());
+    }
+
+    #[test]
+    fn close_joins_worker_and_rejects_further_messages() {
+        let mut worker = OcrWorker::spawn("models", false, |_| {}).unwrap();
+        worker.close();
+        worker.close();
+        assert!(matches!(
+            worker.unload_model(),
+            Err(PipelineError::WorkerExited)
+        ));
     }
 }
