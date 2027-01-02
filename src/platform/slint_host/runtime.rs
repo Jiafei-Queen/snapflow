@@ -359,6 +359,14 @@ impl SlintWindowRuntime {
         }
     }
 
+    /// 覆盖层是否由 Slint 自绘十字光标。
+    ///
+    /// 仅 macOS 在覆盖层显示期间隐藏系统光标（`NSCursor::hide`）并由 Slint 自绘十字；
+    /// Windows 与其他平台保留系统/合成器绘制的 `crosshair` 光标，避免双光标。
+    pub fn uses_custom_overlay_cursor(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     pub fn initial_cursor_position(&self, bounds: LogicalRect, scale: f32) -> Option<(f32, f32)> {
         let _guard = self.state.borrow();
         #[cfg(target_os = "macos")]
@@ -501,5 +509,14 @@ mod tests {
             assert!(!dropped.get());
         }
         assert!(dropped.get());
+    }
+
+    #[test]
+    fn custom_overlay_cursor_is_enabled_only_on_macos() {
+        let runtime = SlintWindowRuntime::current();
+        assert_eq!(
+            runtime.uses_custom_overlay_cursor(),
+            cfg!(target_os = "macos")
+        );
     }
 }

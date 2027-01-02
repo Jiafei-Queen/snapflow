@@ -166,7 +166,7 @@ Slint 在三平台都有窗口后端，框选窗口使用无边框全屏窗口�
 - 支持拖拽、键盘微调、像素尺寸提示、Esc 取消、Enter 确认；确认后立即隐藏覆盖窗口，再从冻结帧取子视图交给 pipeline。覆盖窗口显示期间再次触发时，关闭旧窗口、递增请求代号并重新采集。
 - 渲染后端使用 Slint 默认的 winit 后端与 GPU 渲染器（FemtoVG 或 Skia），软件渲染只作为 Wayland layer-shell 外壳的备选路径评估。
 - macOS：通过 Slint 的 winit 事件循环 builder 在启动时固定 `Accessory` 策略、禁止自动激活，避免 winit 把未打包进程改回 `Regular` 并抢占前台。`raw-window-handle-06` 取得 `NSWindow` 前，由首次呈现入口拦截 winit 的 `makeKeyAndOrderFront:`，在窗口真正上屏前完成无边框、层级、`canJoinAllSpaces`、`fullScreenAuxiliary` 与目标显示器 frame 配置，再交给 AppKit 显示；不要等 `show()` 后再改属性，否则从其他全屏空间触发会先播放切屏动画。覆盖窗口显示时隐藏系统光标并绘制自绘十字光标（指针位置由 Slint 指针事件更新），隐藏时恢复系统光标。权限卡保持浮动层级但支持拖动（顶部拖动区 + 原生窗口拖动）；HUD 使用 `orderFrontRegardless`、穿透点击、跨所有应用与全屏空间，不激活应用。失焦取消只在窗口真正成为过 key window 后生效，避免呈现阶段的激活过渡被误判为用户切换应用。
-- Windows：声明 per-monitor DPI aware，窗口几何按目标显示器的 `scale` 换算成物理像素后设置；覆盖窗口呈现在下一轮事件循环完成，用 `SetWindowPos(HWND_TOPMOST)` 置顶、精确对齐显示器物理矩形并加 `WS_EX_TOOLWINDOW` 移出任务栏/Alt-Tab。焦点用 `AttachThreadInput` + `SetForegroundWindow` 取得，失焦由 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 观察；覆盖窗口显示期间不全局隐藏系统光标，继续使用 Slint 自绘十字。HUD 不抢焦点且点击穿透。
+- Windows：声明 per-monitor DPI aware，窗口几何按目标显示器的 `scale` 换算成物理像素后设置；覆盖窗口呈现在下一轮事件循环完成，用 `SetWindowPos(HWND_TOPMOST)` 置顶、精确对齐显示器物理矩形并加 `WS_EX_TOOLWINDOW` 移出任务栏/Alt-Tab。焦点用 `AttachThreadInput` + `SetForegroundWindow` 取得，失焦由 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 观察；覆盖窗口显示期间不全局隐藏系统光标，禁用 Slint 自绘十字并只保留系统 `crosshair` 光标。HUD 不抢焦点且点击穿透。
 - Linux Wayland（KWin）：winit/Slint 后端不支持 layer-shell。先验证无边框全屏 toplevel 在 KWin 多显示器下能稳定落在目标输出并取得焦点；若不可靠，则用 `smithay-client-toolkit` 创建 `zwlr_layer_shell_v1` 的 `overlay` 层表面，锚定目标输出并设键盘交互 `exclusive`，渲染侧评估用 Slint 软件渲染器把同一份视图/`ViewModel` 画进 `wl_shm` 缓冲。控制器与 `ViewModel` 与平台无关，只有窗口/渲染适配不同。其他合成器后续再评估。
 - Linux X11：无边框置顶窗口按显示器逻辑边界排布；必要时使用 override-redirect（Slint/winit 未必暴露，作为已知风险在 X11 阶段验证）。
 

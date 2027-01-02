@@ -31,7 +31,7 @@
 2. 先试 `SRCCOPY | CAPTUREBLT` 以包含分层窗口；失败时退回 `SRCCOPY`，仍失败才返回带显示器 ID 与坐标的 `CaptureFailed`。
 3. DIB 使用负高度表示 top-down，内存行序与图像一致；32bpp 的 `stride` 固定为 `width * 4`，满足 `Frame::validate`。
 4. GDI 位图的 alpha 字节未定义，拷贝进 `Frame` 时统一写为 `0xFF`。Slint 显示路径会原样复制 alpha，不强制不透明时覆盖窗口会出现透明黑块。
-5. `BitBlt` 不包含光标；光标由覆盖窗口上的十字与自绘指针呈现。
+5. `BitBlt` 不包含光标；覆盖窗口使用系统绘制的十字光标。
 
 限制：GDI 拿到的是 DWM 合成的 SDR 8-bit 画面，HDR/宽色域屏幕上可能被色调映射或截断；受 DRM 保护的内容、UAC 安全桌面、锁屏与独占全屏/硬件覆盖层窗口可能为黑或缺失。这些不影响屏幕文字识别主链路；后续若需要，可实现同一 trait 的 WGC / DXGI 后端替换。
 
@@ -79,7 +79,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 - `focus_window` 复刻 `windowctl` 的 `foreground()`：`AttachThreadInput` 附加当前前台线程与目标线程 → `BringWindowToTop` → `SetForegroundWindow`，返回前解除附加。直接调用 `SetForegroundWindow` 会被前台锁间歇性拒绝。
 - 失焦取消用 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND, …, WINEVENT_OUTOFCONTEXT)` 监听前台变化：只有在覆盖窗口成为过前台之后，前台切到其他窗口才回调一次。out-of-context 事件投递到安装钩子的 UI 线程，回调保存在线程局部变量中，析构时 `UnhookWinEvent` 并清理。
 - 窗口拖动：通过 Slint 的 `WinitWindowAccessor::with_winit_window` 调用 winit `Window::drag_window()`，由 winit 进入系统移动循环并在 `WM_EXITSIZEMOVE` 后补发鼠标释放事件。不能直接 `SendMessageW(WM_NCLBUTTONDOWN, HTCAPTION)`：那样 Slint 收不到指针抬起，拖动区域会一直持有捕获，光标卡在 move 样式，整个窗口只能拖动、按钮无法点击。
-- 覆盖窗口显示期间不全局隐藏系统光标；Slint 视图继续绘制自绘十字。`restore_cursor` 为空操作，`initial_cursor_position` 由 `GetCursorPos` 与显示器逻辑原点换算。
+- 覆盖窗口声明 `uses_custom_cursor() == false`，只保留系统绘制的 `crosshair` 光标（不全局隐藏系统光标，也不启用 Slint 自绘十字，避免系统光标与自绘光标同时出现）；`restore_cursor` 为空操作。
 - 覆盖窗口与 HUD 展示前记录前台窗口；确认或取消后 `restore_previous_app` 尝试把焦点还给该窗口。
 
 ## 系统托盘

@@ -419,7 +419,7 @@ pub fn initial_cursor_position(bounds: LogicalRect, scale: f32) -> Option<(f32, 
 }
 
 pub fn restore_cursor() {
-    // 覆盖窗口使用 Slint 自带的光标设置，Windows 不全局隐藏系统光标。
+    // 覆盖窗口只保留系统 crosshair 光标，Windows 不全局隐藏系统光标。
 }
 
 fn remember_previous_foreground() {

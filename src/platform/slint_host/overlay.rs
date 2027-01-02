@@ -48,9 +48,9 @@ pub(crate) trait SlintOverlayPlatform {
     }
 
     /// 是否由 Slint 自绘十字光标。仅在平台隐藏系统光标的会话中启用，
-    /// 避免与合成器光标同时出现。
+    /// 避免与系统或合成器光标同时出现。
     fn uses_custom_cursor(&self) -> bool {
-        true
+        false
     }
 
     fn activate_window(
@@ -106,6 +106,10 @@ impl SlintOverlayPlatform for RuntimeOverlayPlatform {
 
     fn cancel_presentation(&mut self) {
         self.runtime.cancel_queued_presentation();
+    }
+
+    fn uses_custom_cursor(&self) -> bool {
+        self.runtime.uses_custom_overlay_cursor()
     }
 
     fn activate_window(
@@ -311,7 +315,9 @@ impl SlintOverlayHost {
 
         let weak_overlay = self.overlay().as_weak();
         self.overlay().on_pointer_hover(move |x, y| {
-            if let Some(ui) = weak_overlay.upgrade() {
+            if let Some(ui) = weak_overlay.upgrade()
+                && ui.get_custom_cursor()
+            {
                 ui.set_cursor_x(x);
                 ui.set_cursor_y(y);
                 ui.set_has_cursor(true);
@@ -482,17 +488,23 @@ impl OverlayHost for SlintOverlayHost {
             OverlayPixels::Rgba(frame) => Image::from_rgba8(frame.to_slint_buffer()),
         };
         self.overlay().set_frame(image);
-        self.overlay().set_has_cursor(true);
 
-        let bounds = display.logical_bounds;
-        let (cursor_x, cursor_y) = self
-            .state
-            .borrow()
-            .platform
-            .initial_cursor_position(&display)
-            .unwrap_or((bounds.width as f32 / 2.0, bounds.height as f32 / 2.0));
-        self.overlay().set_cursor_x(cursor_x);
-        self.overlay().set_cursor_y(cursor_y);
+        let uses_custom_cursor = self.state.borrow().platform.uses_custom_cursor();
+        self.overlay().set_custom_cursor(uses_custom_cursor);
+        if uses_custom_cursor {
+            self.overlay().set_has_cursor(true);
+            let bounds = display.logical_bounds;
+            let (cursor_x, cursor_y) = self
+                .state
+                .borrow()
+                .platform
+                .initial_cursor_position(&display)
+                .unwrap_or((bounds.width as f32 / 2.0, bounds.height as f32 / 2.0));
+            self.overlay().set_cursor_x(cursor_x);
+            self.overlay().set_cursor_y(cursor_y);
+        } else {
+            self.overlay().set_has_cursor(false);
+        }
 
         self.state
             .borrow_mut()
@@ -894,6 +906,12 @@ mod tests {
         assert!(overlay_recreation_required(true, false, false, false));
         assert!(!overlay_recreation_required(true, false, true, false));
         assert!(!overlay_recreation_required(false, false, true, true));
+    }
+
+    #[test]
+    fn runtime_overlay_platform_uses_custom_cursor_only_on_macos() {
+        let platform = RuntimeOverlayPlatform::new(SlintWindowRuntime::current());
+        assert_eq!(platform.uses_custom_cursor(), cfg!(target_os = "macos"));
     }
 
     #[test]
