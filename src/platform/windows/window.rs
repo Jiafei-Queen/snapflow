@@ -310,8 +310,8 @@ fn configure_dialog(hwnd: HWND) {
     }
 }
 
-fn configure_console(hwnd: HWND) {
-    exclude_from_capture(hwnd);
+fn configure_console(_hwnd: HWND) {
+    // 控制台在截屏期间不隐藏也不排除出截图，保持所见即所得并避免关闭动画残影。
 }
 
 fn configure_hud(hwnd: HWND) {

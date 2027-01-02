@@ -28,7 +28,6 @@ impl App {
         if !self.mode.is_resident() {
             return;
         }
-        self.hidden_windows.clear_console();
         // 打开控制台前主动结束当前覆盖层/采集等待，避免焦点切走触发 FocusLost 抢回之前应用焦点。
         self.awaiting_capture = None;
         self.hide_overlay_without_restore();
@@ -82,15 +81,6 @@ impl App {
     }
 
     pub(super) fn close_console(&mut self) {
-        self.hidden_windows.clear_console();
-        self.clear_hotkey_capture();
-        if self.console_visible {
-            let _ = self.console_window.hide();
-            self.console_visible = false;
-        }
-    }
-
-    pub(super) fn hide_console_without_restore(&mut self) {
         self.clear_hotkey_capture();
         if self.console_visible {
             let _ = self.console_window.hide();

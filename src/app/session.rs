@@ -163,26 +163,19 @@ impl App {
 
         let hud_hide_sync = std::mem::take(&mut self.pending_hud_hide_sync);
         let mut needs_hidden_sync = false;
+        // 控制台在截屏期间始终保持可见（所见即所得，也避免关闭动画残影）；
+        // 仅隐藏译画面板等临时浮窗。
         if self.capture_service.capabilities().excludes_own_windows {
             self.hide_translate_without_restore();
-            self.hide_console_without_restore();
         } else {
-            let console_was_visible = self.console_visible;
             let translate_was_visible = self.translate_visible;
-            let hid_any = self.hidden_windows.begin_capture(
-                generation,
-                console_was_visible,
-                translate_was_visible,
-            );
+            let hid_any = self
+                .hidden_windows
+                .begin_capture(generation, translate_was_visible);
             if (hid_any || hud_hide_sync)
                 && let Err(error) = self.window_host.prepare_hide_own_windows()
             {
                 eprintln!("Warning: failed to prepare hidden windows before capture: {error}");
-            }
-            if console_was_visible {
-                self.clear_hotkey_capture();
-                let _ = self.console_window.hide();
-                self.console_visible = false;
             }
             if translate_was_visible {
                 let _ = self.translate_window.hide();
@@ -239,13 +232,9 @@ impl App {
         let plan = self.hidden_windows.finish_generation(
             generation,
             allow_translate,
-            self.console_visible,
             self.translate_visible,
             self.translate_session.is_some(),
         );
-        if plan.restore_console {
-            self.show_console();
-        }
         if plan.restore_translate
             && let Err(error) = self.present_translate_window()
         {
@@ -650,7 +639,7 @@ impl App {
                         text.lines
                     ));
                     if let Some(details) = details {
-                        // 新翻译窗口即将展示，仅恢复此前可见的控制台（不恢复旧翻译窗）。
+                        // 新翻译窗口即将展示，丢弃旧翻译窗的待恢复快照。
                         self.restore_hidden_windows(ready.generation, false);
                         self.show_translation_pending(
                             ready.generation,

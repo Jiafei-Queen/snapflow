@@ -69,7 +69,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 |------|------------|
 | 覆盖窗口 | `WS_EX_TOOLWINDOW`（移出任务栏 / Alt-Tab），`SetWindowPos(HWND_TOPMOST)` 置顶并精确覆盖目标显示器物理矩形 |
 | 权限卡、翻译窗 | `WS_EX_TOOLWINDOW`、置顶、排除出截图 |
-| 控制台 | 普通层级、排除出截图 |
+| 控制台 | 普通层级（不隐藏也不排除出截图，允许直接框选控制台内容） |
 | HUD | `WS_EX_TOOLWINDOW`、`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`（不抢焦点、点击穿透）、置顶、排除出截图 |
 
 覆盖窗口本身不设置截图排除：发起新采集前旧覆盖窗口已关闭。
@@ -134,7 +134,7 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 Windows 真机（按验收项逐条确认）：
 
 1. `SNAPFLOW_DIAG=1 cargo run -- desktop background`：热键触发的覆盖窗口精确盖满光标所在显示器，盖住任务栏，不出现在任务栏 / Alt-Tab；Esc 取消、拖拽框选、方向键微调、Enter 确认；确认后 OCR 文本进入剪贴板、HUD 出现后焦点回到原窗口。
-2. 在混合 DPI 显示器间移动光标分别触发，验证覆盖窗口、HUD、翻译窗位置与选区像素映射，确认覆盖窗口、HUD、结果窗自身不出现在截图中（`WDA_EXCLUDEFROMCAPTURE`）。
+2. 在混合 DPI 显示器间移动光标分别触发，验证覆盖窗口、HUD、翻译窗位置与选区像素映射，确认覆盖窗口、HUD、翻译窗自身不出现在截图中（`WDA_EXCLUDEFROMCAPTURE`），而控制台保持可见且可被截取。
 3. 覆盖窗口显示时点击其他窗口应触发失焦取消。
 4. 拖动控制台 / 翻译窗口标题栏后松开鼠标，按钮仍可正常点击，光标不残留 move 样式，窗口不会进入“只能拖动”的状态。
 5. 托盘：`cargo run -- desktop background` 后无 `system tray unavailable` 警告；左键托盘图标打开控制台，右键弹出菜单，菜单五项均生效；暂停/恢复热键时菜单标签与悬停提示同步变化；切换系统浅色/深色主题后图标颜色正确且在高 DPI 下清晰；任务管理器重启 Explorer 后图标自动恢复；退出后托盘中不残留图标。

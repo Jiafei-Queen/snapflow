@@ -354,19 +354,25 @@ pub fn activate_own_window(pid: u32, title: &str) -> Result<(), KWinError> {
     Ok(())
 }
 
-/// 生成隐藏前准备脚本：仅对 SnapFlow 自己的可见窗口跳过关闭动画。
+/// 生成隐藏前准备脚本：仅对 SnapFlow 自己的临时可见窗口跳过关闭动画（控制台保持可见，不参与隐藏）。
 pub fn build_prepare_hide_script(pid: u32, app_id: &str) -> String {
     let app_id = js_string_literal(&app_id.to_ascii_lowercase());
+    let console_title =
+        js_string_literal(crate::platform::contract::window::WindowRole::Console.title());
     format!(
         r#"
 var __snapflowPid = {pid};
 var __snapflowAppId = {app_id};
+var __snapflowConsoleTitle = {console_title};
 var __snapflowPrepared = 0;
 var __snapflowWindows = workspace.stackingOrder || [];
 for (var i = 0; i < __snapflowWindows.length; i++) {{
   var window = __snapflowWindows[i];
   if (!window || Number(window.pid) !== __snapflowPid) continue;
   if (String(window.resourceClass || "").toLowerCase() !== __snapflowAppId) continue;
+  var caption = String(window.caption || "");
+  var captionNormal = String(window.captionNormal || "");
+  if (caption === __snapflowConsoleTitle || captionNormal === __snapflowConsoleTitle) continue;
   if (window.deleted || window.minimized || window.hidden) continue;
   try {{
     window.skipsCloseAnimation = true;
@@ -379,21 +385,27 @@ return {{ prepared: __snapflowPrepared }};
     )
 }
 
-/// 生成检查 SnapFlow 自己窗口是否仍对 KWin 可见的脚本。
+/// 生成检查 SnapFlow 需隐藏的自身窗口（不含控制台）是否仍对 KWin 可见的脚本。
 pub fn build_hidden_windows_check_script(pid: u32, app_id: &str) -> String {
     let app_id = js_string_literal(&app_id.to_ascii_lowercase());
+    let console_title =
+        js_string_literal(crate::platform::contract::window::WindowRole::Console.title());
     format!(
         r#"
 var __snapflowPid = {pid};
 var __snapflowAppId = {app_id};
+var __snapflowConsoleTitle = {console_title};
 var __snapflowVisible = [];
 var __snapflowWindows = workspace.stackingOrder || [];
 for (var i = 0; i < __snapflowWindows.length; i++) {{
   var window = __snapflowWindows[i];
   if (!window || Number(window.pid) !== __snapflowPid) continue;
   if (String(window.resourceClass || "").toLowerCase() !== __snapflowAppId) continue;
+  var caption = String(window.caption || "");
+  var captionNormal = String(window.captionNormal || "");
+  if (caption === __snapflowConsoleTitle || captionNormal === __snapflowConsoleTitle) continue;
   if (window.deleted || window.minimized) continue;
-  __snapflowVisible.push(String(window.caption || ""));
+  __snapflowVisible.push(caption);
 }}
 return {{ visibleCount: __snapflowVisible.length, captions: __snapflowVisible }};
 "#
@@ -583,6 +595,7 @@ mod tests {
     fn prepare_hide_script_targets_only_own_visible_windows() {
         let script = build_prepare_hide_script(31, "snapflow");
         assert!(script.contains("var __snapflowPid = 31;"));
+        assert!(script.contains("var __snapflowConsoleTitle = \"SnapFlow Console\";"));
         assert!(script.contains("window.skipsCloseAnimation = true"));
         assert!(script.contains("window.deleted || window.minimized || window.hidden"));
         assert!(script.contains("return { prepared: __snapflowPrepared };"));
@@ -592,6 +605,7 @@ mod tests {
     fn hidden_windows_check_reports_only_visible_own_windows() {
         let script = build_hidden_windows_check_script(12, "snapflow");
         assert!(script.contains("var __snapflowPid = 12;"));
+        assert!(script.contains("var __snapflowConsoleTitle = \"SnapFlow Console\";"));
         assert!(script.contains("Number(window.pid) !== __snapflowPid"));
         assert!(script.contains("window.deleted || window.minimized"));
         assert!(script.contains("visibleCount: __snapflowVisible.length"));

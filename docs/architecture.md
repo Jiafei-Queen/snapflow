@@ -137,7 +137,7 @@ struct Frame {
 - `Frame` 以 `Arc<Frame>` 共享给覆盖窗口与 OCR 线程。确认选区后直接从冻结帧取子视图（`Frame::view(PixelRect) -> ImageRef`，起始偏移加原始 stride，零拷贝），不重新截图；现有 `ImageRef` 已能表示带 stride 的子区域。
 - 采集帧不包含光标；光标由系统绘制在覆盖窗口上。
 - HDR / 10-bit 屏幕在 MVP 只请求并接受 SDR BGRA8；无法得到该格式时返回明确错误，不做静默颜色转换。
-- 本应用自己的结果窗、设置窗要排除在后续采集之外：macOS 设置 `NSWindow.sharingType = .none`，Windows 使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`。覆盖窗口在发起下一次采集前已经关闭。
+- 本应用自己的译画面板、权限窗与 HUD 排除在后续采集之外（Windows 使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`，覆盖窗口在发起下一次采集前已经关闭）；控制台在截屏期间不隐藏也不排除出截图，保持所见即所得并允许直接截取控制台内容。
 
 平台实现：
 
