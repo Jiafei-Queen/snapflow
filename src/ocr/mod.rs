@@ -63,23 +63,11 @@ pub const fn gpu_backend_label() -> Option<&'static str> {
     {
         Some("CoreML")
     }
-    #[cfg(all(target_os = "windows", feature = "directml"))]
-    {
-        Some("DirectML")
-    }
-    #[cfg(all(
-        not(target_os = "macos"),
-        feature = "webgpu",
-        not(all(target_os = "windows", feature = "directml"))
-    ))]
+    #[cfg(all(not(target_os = "macos"), feature = "webgpu"))]
     {
         Some("WebGPU")
     }
-    #[cfg(all(
-        not(target_os = "macos"),
-        not(feature = "webgpu"),
-        not(all(target_os = "windows", feature = "directml"))
-    ))]
+    #[cfg(all(not(target_os = "macos"), not(feature = "webgpu")))]
     {
         None
     }
@@ -98,7 +86,7 @@ pub(crate) struct CoremlSessionConfig<'a> {
 }
 
 /// 配置推理会话：默认强制 CPU；显式开启 GPU 时在 macOS 使用 CoreML `MLProgram`，
-/// 在 Windows 启用 `directml` feature 时使用 DirectML EP，在非 macOS 启用 `webgpu` feature 时使用 WebGPU EP。
+/// 在非 macOS 启用 `webgpu` feature 时使用 WebGPU EP。
 pub(crate) fn configure_session(
     builder: SessionBuilder,
     force_gpu: bool,
@@ -128,24 +116,7 @@ pub(crate) fn configure_session(
         }
         Ok(builder.with_execution_providers([ep.build()])?)
     }
-    #[cfg(all(target_os = "windows", feature = "directml"))]
-    {
-        use ort::ep::directml::{DeviceFilter, PerformancePreference};
-
-        let ep = ort::ep::DirectML::default()
-            .with_device_filter(DeviceFilter::Gpu)
-            .with_performance_preference(PerformancePreference::HighPerformance)
-            .build()
-            .error_on_failure();
-        Ok(builder
-            .with_parallel_execution(false)?
-            .with_execution_providers([ep])?)
-    }
-    #[cfg(all(
-        not(target_os = "macos"),
-        feature = "webgpu",
-        not(all(target_os = "windows", feature = "directml"))
-    ))]
+    #[cfg(all(not(target_os = "macos"), feature = "webgpu"))]
     {
         let ep = ort::ep::WebGPU::default()
             .with_preferred_layout(ort::ep::webgpu::PreferredLayout::NHWC);
@@ -153,11 +124,7 @@ pub(crate) fn configure_session(
         let ep = ep.with_dawn_backend_type(ort::ep::webgpu::DawnBackendType::Vulkan);
         Ok(builder.with_execution_providers([ep.build().error_on_failure()])?)
     }
-    #[cfg(all(
-        not(target_os = "macos"),
-        not(feature = "webgpu"),
-        not(all(target_os = "windows", feature = "directml"))
-    ))]
+    #[cfg(all(not(target_os = "macos"), not(feature = "webgpu")))]
     {
         Err(OcrError::UnsupportedGpu)
     }

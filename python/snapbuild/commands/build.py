@@ -44,6 +44,8 @@ def resolve_cargo_feature_args(
     if effective == "portable":
         return [], is_win64
     if effective == "desktop":
+        if is_win64:
+            return ["--no-default-features", "--features", "desktop,ort-dynamic"], False
         return ["--no-default-features", "--features", "desktop"], False
     if effective == "cli":
         if is_win64:

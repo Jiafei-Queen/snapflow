@@ -4727,6 +4727,7 @@ dependencies = [
  "sha2",
  "slint",
  "slint-build",
+ "snapflow-ort-windows",
  "thiserror 2.0.21",
  "tokenizers",
  "toml",
@@ -4744,6 +4745,13 @@ version = "0.1.0-rc.0"
 dependencies = [
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "snapflow-ort-windows"
+version = "0.1.0"
+dependencies = [
+ "ort",
 ]
 
 [[package]]

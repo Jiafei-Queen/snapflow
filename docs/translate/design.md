@@ -85,7 +85,7 @@ snapflow translate [OPTIONS] [INPUT]...
 ```
 
 - **输入与输出**：位置参数为文件路径，省略或传入 `-` 时从 `stdin` 读取；默认输出译文到 `stdout`，传入 `-o`/`--output <FILE>` 可写入文件（`-` 代表 `stdout`）。`--json` 输出结构化 JSON（单输入为对象，多输入为数组）。
-- **模态与防误用**：默认按 UTF-8 文本处理（`--text`），传入 `--image` 时先执行 OCR、段落分组再翻译并输出译文文本（不合成译图）。`--text` 与 `--image` 互斥；`--ocr-model` 与 `--force-gpu` 仅允许配合 `--image` 使用。`--text` 模式下遇到图片二进制头时会在 UTF-8 解码错误中提示改用 `--image`。
+- **模态与防误用**：默认按 UTF-8 文本处理（`--text`），传入 `--image` 时先执行 OCR、段落分组再翻译并输出译文文本（不合成译图）。`--text` 与 `--image` 互斥；`--ocr-model`、`--force-gpu` 与 `--force-cpu` 仅允许配合 `--image` 使用。`--text` 模式下遇到图片二进制头时会在 UTF-8 解码错误中提示改用 `--image`。
 - **语言路由（`--from` / `--to`）**：
   - 均省略时：读取配置 `[translate] target`（默认 `zh`），自动检测源语言，若原文已是目标语言则自动译为另一种语言；
   - 仅指定 `--from <zh|en>`：自动译为另一种支持语言；

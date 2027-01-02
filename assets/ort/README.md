@@ -1,13 +1,15 @@
 # Bundled ONNX Runtime
 
 64-bit Windows builds with the `embed-ort` feature enabled (default for single-binary
-portable and CLI flavors) embed the official `onnxruntime.dll` and its VC++ runtime
-dependencies via `include_bytes!`, extracting and verifying them at runtime under
-`%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\` if no `onnxruntime.dll` is found
-via `ORT_DYLIB_PATH` or alongside the executable. Desktop installer builds disable
-`embed-ort` and ship these DLLs directly in the application directory instead. Each
-bundle directory name is the SHA-256 of `(file name + NUL + file bytes)` for each file
-in the listed order.
+portable and CLI flavors) embed the official CPU-only `onnxruntime.dll` and its VC++
+runtime dependencies via `include_bytes!`, extracting and verifying them at runtime
+under `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\` if no `onnxruntime.dll` is
+found via `ORT_DYLIB_PATH` or alongside the executable. Windows `aarch64` (and MinGW)
+desktop installer builds disable `embed-ort` (using `ort-dynamic`) and ship these DLLs
+directly in the application directory; Windows `x86_64` MSVC desktop installer builds
+use static `webgpu` linking (`webgpu_dawn.dll` + `dxcompiler.dll`) and still reuse the
+VC++ runtime DLLs and license notices from this directory. Each bundle directory name
+is the SHA-256 of `(file name + NUL + file bytes)` for each file in the listed order.
 
 The DLLs are ignored by git. Fetch or repair them before building Windows targets:
 

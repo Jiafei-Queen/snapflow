@@ -35,7 +35,7 @@ pub enum OcrError {
     #[error("cancelled")]
     Cancelled,
 
-    #[error("GPU OCR requires macOS CoreML, Windows `directml`, or `webgpu` feature")]
+    #[error("GPU OCR requires macOS CoreML or the `webgpu` Cargo feature")]
     UnsupportedGpu,
 }
 

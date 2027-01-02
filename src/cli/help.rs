@@ -94,7 +94,7 @@ const OPT_HELP: OptionSpec = OptionSpec::short_flag("-h", "--help", "Print help"
 const OPT_VERSION: OptionSpec = OptionSpec::short_flag("-v", "--version", "Print version");
 const OPT_FORCE_GPU: OptionSpec = OptionSpec::flag(
     "--force-gpu",
-    "Force GPU OCR execution provider (CoreML on macOS, DirectML/WebGPU via Cargo features)",
+    "Force GPU OCR execution provider (CoreML on macOS, WebGPU when enabled)",
 );
 const OPT_FORCE_CPU: OptionSpec = OptionSpec::flag(
     "--force-cpu",

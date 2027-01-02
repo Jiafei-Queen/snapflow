@@ -146,5 +146,5 @@ Windows 真机（按验收项逐条确认）：
 - 单实例命名管道（`platform/instance.rs`）：让 CLI 命令转发给常驻实例。
 - 热键录制（低级键盘钩子或界面录制）。
 - Windows 真机验证 Inno Setup 安装包、Authenticode 代码签名与 CI 自动构建。
-- CPU / DirectML 执行提供者评估与延迟基线。
+- CPU / WebGPU（`x86_64` MSVC 安装包 Dawn D3D12）执行提供者评估与延迟基线。
 - 仅在真实需求出现时评估 WGC / DXGI 采集后端，替换 HDR、独占全屏等受限场景。

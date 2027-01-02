@@ -3,15 +3,32 @@
 //! ort 要求每个进程只能创建一个 `Environment`；OCR 与翻译线程都通过这里取用，
 //! 避免各自调用 `ort::environment::init()` 触发 “only one environment is allowed per process”。
 //!
-//! Windows 运行时按以下顺序解析 `onnxruntime.dll`：
+//! Windows 动态加载模式（启用 `ort-dynamic` / `embed-ort`）按以下顺序解析 `onnxruntime.dll`：
 //! 1. `ORT_DYLIB_PATH` 环境变量覆盖；
 //! 2. 可执行文件同目录或其 `runtime/` 子目录（桌面安装包部署方式，不写入 `%LOCALAPPDATA%`）；
 //! 3. 启用 `embed-ort` feature 时，回退到内嵌的 64 位官方运行时并解压校验至
 //!    `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`。
+//!
+//! Windows 启用 `webgpu` feature 时改为静态链接 `pyke.io` 预构建库（搭配同目录 `webgpu_dawn.dll`），
+//! 与其他平台一样直接通过 `ort::environment::init()` 初始化。
+
+#[cfg(all(target_os = "windows", feature = "ort-dynamic", feature = "webgpu"))]
+compile_error!(
+    "on Windows, `webgpu` uses static ONNX Runtime linking and cannot be combined with `ort-dynamic` or `embed-ort`; pass `--no-default-features --features desktop,webgpu`"
+);
+
+#[cfg(all(
+    target_os = "windows",
+    not(feature = "ort-dynamic"),
+    not(feature = "webgpu")
+))]
+compile_error!(
+    "on Windows, enable either `ort-dynamic` (or `embed-ort`) for dynamic onnxruntime.dll loading, or `webgpu` for static WebGPU linking"
+);
 
 use std::sync::OnceLock;
 
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, all(target_os = "windows", feature = "ort-dynamic")))]
 use std::path::{Path, PathBuf};
 
 #[cfg(all(target_os = "windows", feature = "embed-ort", target_arch = "aarch64"))]
@@ -87,7 +104,7 @@ const EMBEDDED_RUNTIME_DEPENDENCIES: &[&str] = &[
     "msvcp140_1.dll",
 ];
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 const RUNTIME_DEPENDENCY_NAMES: &[&str] = &[
     "vcruntime140.dll",
     "vcruntime140_1.dll",
@@ -108,7 +125,7 @@ fn init_environment() -> Result<ort::environment::Environment, String> {
         .map_err(|error| format!("failed to create ONNX Runtime environment: {error}"))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 fn runtime_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
     let dll_path = if let Some(override_path) = ort_dylib_path_override()? {
         if let Some(parent) = override_path.parent() {
@@ -127,7 +144,7 @@ fn runtime_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
     load_runtime_from_path(dll_path)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 fn adjacent_runtime_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
@@ -135,7 +152,7 @@ fn adjacent_runtime_path() -> Option<PathBuf> {
 }
 
 /// 在可执行文件同目录或其 `runtime/` 子目录查找随安装包分发的 `onnxruntime.dll`。
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, all(target_os = "windows", feature = "ort-dynamic")))]
 fn find_adjacent_runtime(exe_dir: &Path) -> Option<PathBuf> {
     [
         exe_dir.join("onnxruntime.dll"),
@@ -147,6 +164,7 @@ fn find_adjacent_runtime(exe_dir: &Path) -> Option<PathBuf> {
 
 #[cfg(all(
     target_os = "windows",
+    feature = "ort-dynamic",
     feature = "embed-ort",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
@@ -164,6 +182,7 @@ fn fallback_embedded_runtime() -> Result<PathBuf, String> {
 
 #[cfg(all(
     target_os = "windows",
+    feature = "ort-dynamic",
     not(all(
         feature = "embed-ort",
         any(target_arch = "aarch64", target_arch = "x86_64")
@@ -177,7 +196,7 @@ fn fallback_embedded_runtime() -> Result<PathBuf, String> {
     Err(message.to_string())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 fn load_runtime_from_path(
     dll_path: PathBuf,
 ) -> Result<ort::environment::EnvironmentBuilder, String> {
@@ -189,7 +208,7 @@ fn load_runtime_from_path(
     })
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 fn ort_dylib_path_override() -> Result<Option<PathBuf>, String> {
     match std::env::var_os("ORT_DYLIB_PATH").filter(|value| !value.is_empty()) {
         Some(value) => resolve_dylib_path(PathBuf::from(value)).map(Some),
@@ -199,7 +218,7 @@ fn ort_dylib_path_override() -> Result<Option<PathBuf>, String> {
 
 /// 按 `ort` 的规则把相对 `ORT_DYLIB_PATH` 解析为绝对路径：先尝试可执行文件所在目录，
 /// 否则按当前工作目录解析。预加载 VC++ 运行时与 `ort::init_from` 必须使用同一路径。
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 fn resolve_dylib_path(path: PathBuf) -> Result<PathBuf, String> {
     if path.is_absolute() {
         return Ok(path);
@@ -216,7 +235,7 @@ fn resolve_dylib_path(path: PathBuf) -> Result<PathBuf, String> {
     Ok(resolve_relative_dylib_path(&path, exe_dir.as_deref(), &cwd))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 fn resolve_relative_dylib_path(path: &Path, exe_dir: Option<&Path>, cwd: &Path) -> PathBuf {
     if path.is_absolute() {
         return path.to_path_buf();
@@ -266,7 +285,7 @@ mod path_tests {
         fs::remove_dir_all(root).expect("clean temp dir");
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
     #[test]
     fn resolves_relative_dylib_path_against_exe_dir_then_cwd() {
         let root = temp_root("resolve");
@@ -299,7 +318,7 @@ mod path_tests {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "ort-dynamic"))]
 fn preload_runtime_dependencies(
     runtime_dir: &Path,
     names: &[&str],
@@ -342,7 +361,7 @@ fn preload_runtime_dependencies(
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(all(target_os = "windows", feature = "ort-dynamic")))]
 fn runtime_builder() -> Result<ort::environment::EnvironmentBuilder, String> {
     Ok(ort::environment::init())
 }

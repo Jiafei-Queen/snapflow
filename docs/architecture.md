@@ -11,7 +11,7 @@ SnapFlow 是桌面截图工具，在完成框选后提供 OCR 与翻译，并允
 | macOS | 14.0 | ScreenCaptureKit（SCScreenshotManager） | CoreML / CPU | 签名并公证的 .app、dmg |
 | Linux Wayland | KWin（首发）；其他合成器后续评估 | KWin 脚本 + ScreenShot2 | CPU / WebGPU | `.deb`（当前）；RPM、Arch 包（后续） |
 | Linux X11 | 当前主流发行版 | XShm | CPU / WebGPU | `.deb`（当前）；RPM、Arch 包（后续） |
-| Windows | 10 2004 | GDI BitBlt（后续可升级 WGC） | CPU / DirectML / WebGPU | msi、便携版 zip |
+| Windows | 10 2004 | GDI BitBlt（后续可升级 WGC） | CPU / WebGPU（x64 安装包） | Inno Setup、单文件便携版 |
 
 实施顺序为 macOS → KWin Wayland → Linux X11 → Windows。
 
@@ -360,19 +360,17 @@ fallback_to_local = true
 
 启动时校验哈希，缺失或损坏时给出明确的修复提示。
 
-ONNX Runtime 通过 `ort` 的 `load-dynamic` 特性在运行时加载动态库，而不是编译期静态链接：
+ONNX Runtime 按平台与分发形态采用不同的链接与加速策略：
 
-| 平台 | 库文件 | 执行提供者 |
+| 平台 | 运行时 | 执行提供者 |
 |------|--------|------------|
-| Linux | `libonnxruntime.so` | 默认 CPU；可选 WebGPU（`--features webgpu` + `--force-gpu`，Dawn Vulkan） |
-| macOS | `libonnxruntime.dylib` | 默认 CPU；可选 CoreML `MLProgram`（`--force-gpu`） |
-| Windows | `onnxruntime.dll` | 默认 CPU；可选 DirectML（`--features directml` + `--force-gpu`，需 DirectML 版 DLL）或 WebGPU（`--features webgpu` + `--force-gpu`） |
+| Linux | 静态 ORT（`amd64` `.deb` 附带 `/usr/lib/snapflow/libwebgpu_dawn.so`） | 默认 CPU；`amd64` `.deb` 内置 WebGPU（Dawn Vulkan）；Portable / CLI / `arm64` 为纯 CPU |
+| macOS | 静态 ORT | 默认 CPU；内置 CoreML `MLProgram`（`SnapFlow.app` 与 CLI 均支持） |
+| Windows | `x64` 安装包静态 ORT + `webgpu_dawn.dll` / `dxcompiler.dll`；其余动态加载官方 `onnxruntime.dll` | 默认 CPU；`x64` 安装包内置 WebGPU（Dawn D3D12）；Portable / CLI / `arm64` 为纯 CPU |
 
-这样应用发布不绑定特定 ORT 版本，也便于用户使用系统自带的运行时；代价是需要在启动时检查库版本并给出可读的错误信息。
+64 位 Windows（ARM64 / x64）在动态加载模式（`ort-dynamic` / `embed-ort`）下解析顺序为：`ORT_DYLIB_PATH` 环境变量 → 可执行文件同目录或其 `runtime/` 子目录（ARM64 桌面安装包部署形态，直接加载安装目录中的 `onnxruntime.dll` 与 VC++ 运行时，不写入 `%LOCALAPPDATA%`）→ 启用 `embed-ort` feature 时回退到通过 `include_bytes!` 内嵌的官方 ONNX Runtime 1.31.0 与 VC++ 运行时（首次启动解压并校验到 `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`）。加载前统一预加载同目录的 VC++ 运行时，再调用 `ort::init_from` 加载 `onnxruntime.dll`。Windows `x86_64` MSVC 安装包则启用 `desktop,webgpu` 走 `pyke.io` 静态链接并随安装目录提供 `webgpu_dawn.dll`、`dxcompiler.dll` 与 VC++ 运行时。Windows GNU / GNULLVM 目标通过 `.cargo/config.toml` 启用 `crt-static`，避免 exe 在登录自启等精简 `PATH` 环境下依赖工具链目录中的 `libunwind.dll` / `libgcc_s`。macOS、Linux 使用 `ort` 的 `download-binaries` 与 `copy-dylibs` 静态链接预编译运行时；32 位 Windows 未内嵌运行时，需要将 `onnxruntime.dll` 放在可执行文件同目录或通过 `ORT_DYLIB_PATH` 指定。
 
-64 位 Windows（ARM64 / x64）已采用上述动态加载方式，解析顺序为：`ORT_DYLIB_PATH` 环境变量 → 可执行文件同目录或其 `runtime/` 子目录（桌面安装包部署形态，直接加载安装目录中的 `onnxruntime.dll` 与 VC++ 运行时，不写入 `%LOCALAPPDATA%`）→ 启用 `embed-ort` feature 时回退到通过 `include_bytes!` 内嵌的官方 ONNX Runtime 1.31.0 与 VC++ 运行时（首次启动解压并校验到 `%LOCALAPPDATA%\SnapFlow\runtime\<bundle sha256>\`）。加载前统一预加载同目录的 VC++ 运行时，再调用 `ort::init_from` 加载 `onnxruntime.dll`。Windows GNU / GNULLVM 目标通过 `.cargo/config.toml` 启用 `crt-static`，避免 exe 在登录自启等精简 `PATH` 环境下依赖工具链目录中的 `libunwind.dll` / `libgcc_s`。macOS、Linux 暂时仍使用 `ort` 的 `download-binaries` 与 `copy-dylibs` 默认特性，构建时获取预编译运行时，后续发布打包前再迁移，避免安装包与 ORT 版本绑定；32 位 Windows 未内嵌运行时，需要将 `onnxruntime.dll` 放在可执行文件同目录或通过 `ORT_DYLIB_PATH` 指定。
-
-GPU 执行提供者并非在所有场景都优于 CPU：macOS CoreML `MLProgram`（固定静态形状）与 Linux WebGPU（Dawn Vulkan）在常驻预热场景均已实测显著加速，但分别带来首次编译缓存（~220MB）或动态分辨率显存占用（峰值约 1.1–2.1GB）与额外运行时分发成本；Windows DirectML 已接入待真机测速。因此当前三平台均默认使用 CPU，通过 `--force-gpu` 显式开启。
+GPU 执行提供者并非在所有场景都优于 CPU：macOS CoreML `MLProgram`（固定静态形状）与 Linux WebGPU（Dawn Vulkan）在常驻预热场景均已实测显著加速，但分别带来首次编译缓存（~220MB）或动态分辨率显存占用（峰值约 1.1–2.1GB）与额外运行时分发成本；Windows x64 WebGPU（Dawn D3D12）待真机测速。因此当前三平台均默认使用 CPU，通过控制台试验性开关（`[general] ocr_use_gpu`）或 `--force-gpu` 显式开启。
 
 模型体积较大，无法随仓库分发，因此需要决定是随安装包附带还是首次运行时下载。若采用下载，必须提供离线安装方式（手动放置模型目录 + 哈希校验），并明确这是安装步骤而非运行依赖。三平台安装包的模型附带策略应保持一致，避免同一版本在不同平台能力不同。
 
@@ -523,7 +521,7 @@ macOS 的 Retina 屏幕与 Windows 的高 DPI 会让实际像素量翻倍，预�
 
 1. 平台采集差异：macOS 权限申请与授权后重启、Windows 受保护窗口与 HDR 帧格式、KWin 脚本/ScreenShot2 的版本与权限差异、其他 Wayland 合成器的门户实现，都需要在真实设备上验证，不能只靠文档推断。
 2. KWin 覆盖窗口与全局快捷键：KWin 支持 wlr-layer-shell v5，但 Slint/winit 不暴露 layer-shell；无边框全屏 toplevel 在多显示器下的落点与焦点需要 spike，失败则走 layer-shell 外壳并评估软件渲染或自建渲染路径。其他合成器后续评估；快捷键可能退化为桌面环境自带绑定。
-3. Windows DirectML 的真机收益与显存占用待实测；三平台 GPU 运行时分发策略（WebGPU Dawn / DirectML DLL）需在正式打包前定案。
+3. Windows x64 WebGPU（Dawn D3D12）的真机收益与显存占用待实测；Linux `arm64` `.deb` 的 WebGPU 需待 `ort` 发布基于 ORT `1.32.0` 的新版本后开启。
 4. 零拷贝范围：不使用 GPU 执行提供者时，采集缓冲到 CPU 可读内存至少有一次拷贝。此前的“零拷贝”只应理解为不经过 PNG 编解码、不落盘、预处理直接写入张量，不宣称端到端零拷贝。
 5. 远程翻译的隐私边界：只发送识别文本，但仍需用户显式开启。不同提供商的数据留存政策不同，设置界面需要写清端点与模型。
 6. 中文/日文等语言对的 Opus-MT 译文质量需要实测，必要时按语言对替换模型或建议使用远程后端。

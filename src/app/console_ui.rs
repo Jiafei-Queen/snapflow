@@ -535,9 +535,7 @@ impl App {
     pub(super) fn toggle_ocr_use_gpu(&mut self) {
         let next = !self.config.general.ocr_use_gpu;
         if next && !ocr::gpu_supported() {
-            self.set_toast(
-                "当前构建未启用 GPU 后端（需 macOS CoreML，或编译时启用 directml / webgpu）",
-            );
+            self.set_toast("当前构建未启用 GPU 后端（需 macOS CoreML 或带 WebGPU 的安装包构建）");
             return;
         }
         self.config.general.ocr_use_gpu = next;
@@ -582,7 +580,7 @@ impl App {
             return if self.config.general.ocr_use_gpu {
                 "当前构建未启用 GPU 后端，启用后执行 OCR 会报错（点击可关闭）".into()
             } else {
-                "当前构建未启用 GPU 后端（需 macOS CoreML，或编译时启用 directml / webgpu）".into()
+                "当前构建未启用 GPU 后端（需 macOS CoreML 或带 WebGPU 的安装包构建）".into()
             };
         };
         match self.ocr_device_override {

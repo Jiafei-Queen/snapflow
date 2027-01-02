@@ -2,9 +2,9 @@
 
 SnapFlow 在 Windows 上提供三类构建产物，统一由 `mach.bat`（或非 Windows 主机的 `./mach`）管理：
 
-- **桌面安装包（推荐普通用户）**：`mach.bat package windows` 生成 Inno Setup 安装向导 `dist\SnapFlow-<版本>-windows-<架构>-setup.exe`。使用无控制台启动器 `snapflow-gui.exe` 避免 ConPTY 闪窗，并将 `onnxruntime.dll` 与 VC++ 运行时直接随安装目录分发，不再向 `%LOCALAPPDATA%` 释放 DLL。
-- **完整单二进制（便携版）**：`mach.bat build --release`（默认 `portable` 档位）生成单个 `snapflow.exe`，将 64 位 Windows ORT 与 VC++ 运行时内嵌在二进制中，首次运行按 SHA-256 释放到 `%LOCALAPPDATA%\SnapFlow\runtime\<sha256>\`。
-- **精简 CLI 二进制**：`mach.bat package cli` 生成无头 CLI 压缩包 `dist\snapflow-cli-<版本>-windows-<架构>.zip`，剥离 Slint 与桌面依赖，保留 `ocr`、`models` 与本地翻译核心。
+- **桌面安装包（推荐普通用户）**：`mach.bat package windows` 生成 Inno Setup 安装向导 `dist\SnapFlow-<版本>-windows-<架构>-setup.exe`。使用无控制台启动器 `snapflow-gui.exe` 避免 ConPTY 闪窗。`x86_64` MSVC 安装包默认启用 `desktop,webgpu`（静态链接 ORT + 同目录 `webgpu_dawn.dll`、`dxcompiler.dll` 与 VC++ 运行时，支持实验性 WebGPU GPU 加速）；`aarch64`（及 MinGW）安装包保持纯 CPU，将官方 `onnxruntime.dll` 与 VC++ 运行时随安装目录分发，均不再向 `%LOCALAPPDATA%` 释放 DLL。
+- **完整单二进制（便携版）**：`mach.bat build --release`（默认 `portable` 档位）生成单个纯 CPU `snapflow.exe`，将 64 位 Windows 官方 ORT 与 VC++ 运行时内嵌在二进制中，首次运行按 SHA-256 释放到 `%LOCALAPPDATA%\SnapFlow\runtime\<sha256>\`。
+- **精简 CLI 二进制**：`mach.bat package cli` 生成纯 CPU 无头 CLI 压缩包 `dist\snapflow-cli-<版本>-windows-<架构>.zip`，剥离 Slint 与桌面依赖，保留 `ocr`、`models` 与本地翻译核心。
 
 ## 打包前置条件
 
@@ -46,13 +46,15 @@ mach.bat package windows --out C:\temp\snapflow-dist --iscc "C:\Tools\Inno Setup
 - **仅为当前用户安装（无需 UAC）**：默认安装到 `%LOCALAPPDATA%\Programs\SnapFlow\`
 - **为所有用户安装（触发 UAC）**：默认安装到 `C:\Program Files\SnapFlow\`
 
-安装后的目录布局（以 `x86_64` 为例；`aarch64` 不含 `vcruntime140_1.dll`）：
+安装后的目录布局（`x86_64` MSVC 启用 WebGPU；`aarch64` 为纯 CPU 动态加载，含 `onnxruntime.dll` 且不含 `webgpu_dawn.dll` / `dxcompiler.dll` / `vcruntime140_1.dll`）：
 
 ```text
 <安装目录>\
-  snapflow.exe                # desktop 档位主程序（未内嵌 ORT，保留 console 子系统供 CLI 使用）
+  snapflow.exe                # 桌面安装包主程序（x86_64 MSVC 静态链接 ORT+WebGPU，aarch64 动态加载 onnxruntime.dll；保留 console 子系统供 CLI 使用）
   snapflow-gui.exe            # windows 子系统启动器（crates/win-launcher），无终端闪窗
-  onnxruntime.dll             # 官方 ONNX Runtime（由 snapflow.exe 优先从同目录加载）
+  webgpu_dawn.dll             # 仅 x86_64 MSVC（WebGPU Dawn 运行时）
+  dxcompiler.dll              # 仅 x86_64 MSVC（Dawn D3D12 着色器编译器）
+  onnxruntime.dll             # 仅 aarch64 / MinGW（官方纯 CPU ONNX Runtime）
   vcruntime140.dll
   vcruntime140_1.dll          # 仅 x86_64
   msvcp140.dll

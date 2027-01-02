@@ -18,11 +18,13 @@ from snapbuild.commands.fetch import (
     parse_yaml_scalar,
 )
 from snapbuild.commands.package import (
+    _deb_uses_webgpu,
     _render_macos_plist,
     _target_os_and_arch,
     resolve_windows_arch,
     stage_windows_package,
     validate_windows_package_target,
+    windows_installer_uses_webgpu,
 )
 from snapbuild.commands.test import _reject_feature_overrides
 from snapbuild.common import (
@@ -163,6 +165,15 @@ class MachTests(unittest.TestCase):
                 no_default_features=False,
                 features=None,
             ),
+            (["--no-default-features", "--features", "desktop,ort-dynamic"], False),
+        )
+        self.assertEqual(
+            resolve_cargo_feature_args(
+                flavor="desktop",
+                target="x86_64-unknown-linux-gnu",
+                no_default_features=False,
+                features=None,
+            ),
             (["--no-default-features", "--features", "desktop"], False),
         )
         self.assertEqual(
@@ -296,6 +307,23 @@ class MachTests(unittest.TestCase):
         ):
             self.assertIn(token, iss_text)
 
+    def test_installer_webgpu_selection(self) -> None:
+        self.assertTrue(_deb_uses_webgpu("amd64"))
+        self.assertFalse(_deb_uses_webgpu("arm64"))
+        self.assertTrue(windows_installer_uses_webgpu("x86_64", None))
+        self.assertTrue(
+            windows_installer_uses_webgpu("x86_64", "x86_64-pc-windows-msvc")
+        )
+        self.assertFalse(
+            windows_installer_uses_webgpu("x86_64", "x86_64-pc-windows-gnu")
+        )
+        self.assertFalse(
+            windows_installer_uses_webgpu("x86_64", "x86_64-pc-windows-gnullvm")
+        )
+        self.assertFalse(
+            windows_installer_uses_webgpu("aarch64", "aarch64-pc-windows-msvc")
+        )
+
     def test_stage_windows_package_layout(self) -> None:
         if check_ort_arch("x86_64"):
             self.skipTest("local assets/ort/windows-x86_64 DLLs not fetched")
@@ -319,12 +347,35 @@ class MachTests(unittest.TestCase):
             self.assertIn("snapflow.exe", rel_names)
             self.assertIn("snapflow-gui.exe", rel_names)
             self.assertIn("onnxruntime.dll", rel_names)
+            self.assertNotIn("webgpu_dawn.dll", rel_names)
             for crt_dll in ORT_ARCHES["x86_64"]["crt_files"]:
                 self.assertIn(crt_dll, rel_names)
             self.assertIn("licenses/ONNX_RUNTIME_LICENSE", rel_names)
             self.assertIn("licenses/ThirdPartyNotices.txt", rel_names)
             self.assertIn("licenses/VC_RUNTIME_LICENSE.rtf", rel_names)
             self.assertTrue((stage_dir / "onnxruntime.dll").is_file())
+
+            # WebGPU installer layout ships webgpu_dawn.dll + dxcompiler.dll instead of onnxruntime.dll.
+            (root / "webgpu_dawn.dll").write_bytes(b"dawn")
+            (root / "dxcompiler.dll").write_bytes(b"dxc")
+            webgpu_stage = root / "stage-webgpu"
+            staged_webgpu = stage_windows_package(
+                webgpu_stage,
+                arch="x86_64",
+                snapflow_bin=fake_main,
+                launcher_bin=fake_gui,
+                ort_dir=ort_dir_for_arch("x86_64"),
+                use_webgpu=True,
+            )
+            webgpu_names = {path.as_posix() for path in staged_webgpu}
+            self.assertIn("snapflow.exe", webgpu_names)
+            self.assertIn("snapflow-gui.exe", webgpu_names)
+            self.assertIn("webgpu_dawn.dll", webgpu_names)
+            self.assertIn("dxcompiler.dll", webgpu_names)
+            self.assertNotIn("onnxruntime.dll", webgpu_names)
+            for crt_dll in ORT_ARCHES["x86_64"]["crt_files"]:
+                self.assertIn(crt_dll, webgpu_names)
+            self.assertIn("licenses/ONNX_RUNTIME_LICENSE", webgpu_names)
 
 
 if __name__ == "__main__":

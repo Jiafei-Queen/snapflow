@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/win-launcher"]
+members = [".", "crates/ort-windows", "crates/win-launcher"]
 default-members = ["."]
 
 [package]
@@ -28,14 +28,16 @@ desktop = [
     "dep:objc2-foundation",
     "dep:objc2-screen-capture-kit",
 ]
+# Enable dynamic loading of official Windows onnxruntime.dll (no-op on non-Windows).
+# Enabled automatically by `embed-ort`; omitted when building Windows with static `webgpu`.
+ort-dynamic = ["dep:snapflow-ort-windows", "snapflow-ort-windows?/dynamic"]
 # Embed official 64-bit Windows onnxruntime.dll and VC++ CRT into the binary
 # for single-binary distribution. Disabled for Windows desktop installer builds
 # that ship the DLLs alongside the executable.
-embed-ort = []
-# Enable DirectML execution provider for ONNX Runtime (Windows).
-directml = ["ort/directml"]
+embed-ort = ["ort-dynamic"]
 # Enable WebGPU (Vulkan/D3D12/Metal via Dawn) execution provider for ONNX Runtime.
-webgpu = ["ort/webgpu"]
+# On Windows this links pyke.io's static ONNX Runtime + webgpu_dawn.dll build.
+webgpu = ["ort/webgpu", "dep:snapflow-ort-windows", "snapflow-ort-windows?/static-webgpu"]
 
 [dependencies]
 arboard = { version = "3.7.0", optional = true }
@@ -84,7 +86,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic"] }
+snapflow-ort-windows = { path = "crates/ort-windows", optional = true }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs"] }

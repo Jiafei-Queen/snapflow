@@ -68,9 +68,9 @@ jobs:
         run: |
           python mach package windows --arch ${{ matrix.arch }} --target ${{ matrix.target }}
           python mach build --release --target ${{ matrix.target }}
-          python mach package cli --target ${{ matrix.target }}
           cp target/${{ matrix.target }}/release/snapflow.exe \
             "dist/SnapFlow-${GITHUB_REF_NAME#v}-windows-${{ matrix.arch }}-portable.exe"
+          python mach package cli --target ${{ matrix.target }}
       - name: Package (macOS)
         if: matrix.os == 'macos'
         run: |

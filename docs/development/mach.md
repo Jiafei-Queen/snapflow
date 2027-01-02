@@ -29,9 +29,11 @@ SnapFlow 在仓库根目录提供统一的 Python 3 构建、测试、资源与�
 
 | 档位 | Cargo features | 用途 |
 |------|----------------|------|
-| `portable`（默认） | `desktop,embed-ort` | 完整单二进制，包含桌面界面与 CLI；Windows 64 位内嵌 ORT 与 VC++ DLL |
-| `desktop` | `desktop`（关闭 `embed-ort`） | 桌面安装包用二进制；Windows 上由安装包随目录提供 `onnxruntime.dll` 与 VC++ 运行时，不再向 `%LOCALAPPDATA%` 解压 |
-| `cli` | Unix 无默认特性；Windows 64 位启用 `embed-ort` | 精简无头 CLI 二进制，剥离 Slint、截屏与系统桌面依赖，保留 `ocr`、`models` 与本地翻译核心 |
+| `portable`（默认） | `desktop,embed-ort` | 完整单二进制，包含桌面界面与 CLI；Windows 64 位内嵌官方纯 CPU 版 ORT 与 VC++ DLL；Linux / Windows 均为纯 CPU，macOS 内置 CoreML |
+| `desktop` | Unix 为 `desktop`；Windows 64 位为 `desktop,ort-dynamic`（关闭 `embed-ort`） | 桌面安装包用纯 CPU 二进制；Windows 上由安装目录提供 `onnxruntime.dll` 与 VC++ 运行时，不再向 `%LOCALAPPDATA%` 解压 |
+| `cli` | Unix 无默认特性；Windows 64 位启用 `embed-ort` | 精简无头 CLI 二进制，剥离 Slint、截屏与系统桌面依赖，保留 `ocr`、`models` 与本地翻译核心（Linux / Windows 纯 CPU，macOS 内置 CoreML） |
+
+安装包打包命令在支持平台自动启用 GPU 后端：`./mach package deb`（`amd64`）与 `mach.bat package windows`（`x86_64` MSVC）默认启用 `desktop,webgpu` 并随包分发对应 Dawn 运行时库（`arm64` 现阶段保持纯 CPU）；`./mach package macos` 内置 CoreML。
 
 所有 `build`、`check`、`test` 命令均支持用 `--` 将后续参数原样透传给 Cargo，例如：
 
@@ -39,9 +41,9 @@ SnapFlow 在仓库根目录提供统一的 Python 3 构建、测试、资源与�
 ./mach test rust -- --test runtime_smoke -- --nocapture
 ./mach check --clippy --all-targets -- -- -D warnings
 
-# 启用可选 GPU OCR 后端（Linux/Windows 使用 webgpu，Windows 可选 directml）
-./mach build --release -- --features webgpu
-mach.bat build --release -- --features directml
+# 手动启用 WebGPU OCR 后端（Linux / Windows x64 MSVC）
+./mach build --release --no-default-features --features desktop,webgpu
+mach.bat build --release --no-default-features --features desktop,webgpu
 ```
 
 ## 目录结构

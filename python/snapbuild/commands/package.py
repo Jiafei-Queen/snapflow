@@ -33,6 +33,10 @@ WINDOWS_ORT_LICENSE_FILES = (
     ("ThirdPartyNotices.txt", "ThirdPartyNotices.txt"),
     ("VC_RUNTIME_LICENSE.rtf", "VC_RUNTIME_LICENSE.rtf"),
 )
+WINDOWS_WEBGPU_DLLS = ("webgpu_dawn.dll", "dxcompiler.dll")
+LINUX_WEBGPU_SONAME = "libwebgpu_dawn.so"
+LINUX_PRIVATE_LIB_DIR = f"usr/lib/{PACKAGE_NAME}"
+LINUX_WEBGPU_RPATH = f"$ORIGIN/../lib/{PACKAGE_NAME}"
 BUNDLE_ID = "org.jiafeiown.snapflow"
 MIN_MACOS = "14.0"
 SUMMARY = "Screenshot OCR and translation tool"
@@ -303,6 +307,31 @@ def _dir_size_kib(root: Path) -> int:
     return max(1, (total + 1023) // 1024)
 
 
+def _deb_uses_webgpu(arch: str) -> bool:
+    """Return True when Debian packages for `arch` bundle the WebGPU GPU backend."""
+    # ort 2.0.0-rc.15 (ORT 1.31.0) provides prebuilt Linux WebGPU binaries for amd64 only.
+    return arch == "amd64"
+
+
+def _elf_dynamic_output(binary: Path) -> str | None:
+    if not shutil.which("readelf"):
+        return None
+    result = run(["readelf", "-d", binary], capture=True, echo=False)
+    return result.stdout
+
+
+def _elf_needs_webgpu_dawn(binary: Path, *, fallback: bool) -> tuple[bool, bool]:
+    """Inspect ELF dynamic entries for `libwebgpu_dawn.so` and its private RPATH/RUNPATH."""
+    output = _elf_dynamic_output(binary)
+    if output is None:
+        return fallback, True
+    needs_dawn = f"[{LINUX_WEBGPU_SONAME}]" in output
+    has_rpath = (
+        f"/lib/{PACKAGE_NAME}" in output or f"../lib/{PACKAGE_NAME}" in output
+    )
+    return needs_dawn, has_rpath
+
+
 def cmd_package_deb(args: argparse.Namespace) -> int:
     if host_os() != "linux":
         raise MachError("Debian packages can only be assembled on Linux")
@@ -322,15 +351,57 @@ def cmd_package_deb(args: argparse.Namespace) -> int:
     if not arch:
         raise MachError("failed to determine Debian architecture via dpkg")
 
+    use_webgpu = _deb_uses_webgpu(arch)
     if not args.no_build:
         require_tool("cargo", "install Rust from https://rustup.rs")
-        run(["cargo", "build", "--release", "--no-default-features", "--features", "desktop"])
+        if use_webgpu:
+            # Pass rpath only to the final binary via `cargo rustc` so dependency
+            # crates keep sharing the normal release build cache with CLI/portable.
+            run(
+                [
+                    "cargo",
+                    "rustc",
+                    "--bin",
+                    BIN_NAME,
+                    "--release",
+                    "--no-default-features",
+                    "--features",
+                    "desktop,webgpu",
+                    "--",
+                    "-C",
+                    f"link-arg=-Wl,-rpath,{LINUX_WEBGPU_RPATH}",
+                ]
+            )
+        else:
+            run(
+                [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "--no-default-features",
+                    "--features",
+                    "desktop",
+                ]
+            )
 
     binary = REPO_ROOT / "target" / "release" / BIN_NAME
     if not (binary.is_file() and os.access(binary, os.X_OK)):
         raise MachError(
             f"release binary not found: {binary} (run without --no-build)"
         )
+
+    needs_dawn, has_private_rpath = _elf_needs_webgpu_dawn(binary, fallback=use_webgpu)
+    dawn_src = REPO_ROOT / "target" / "release" / LINUX_WEBGPU_SONAME
+    if needs_dawn:
+        if not dawn_src.is_file():
+            raise MachError(
+                f"WebGPU runtime library not found: {dawn_src} (run without --no-build)"
+            )
+        if not has_private_rpath:
+            raise MachError(
+                f"{binary} links against {LINUX_WEBGPU_SONAME} without an RPATH/RUNPATH "
+                f"pointing to /usr/lib/{PACKAGE_NAME}; rebuild via `./mach package deb`"
+            )
 
     desktop_src = REPO_ROOT / "assets" / "linux" / "snapflow.desktop"
     svg_light = REPO_ROOT / "assets" / "icons" / "src" / "snapflow-light.svg"
@@ -354,6 +425,12 @@ def cmd_package_deb(args: argparse.Namespace) -> int:
             shlib_work = work / "shlibdeps"
 
             _install_file(binary, pkg_root / "usr" / "bin" / BIN_NAME, 0o755)
+            if needs_dawn:
+                _install_file(
+                    dawn_src,
+                    pkg_root / LINUX_PRIVATE_LIB_DIR / LINUX_WEBGPU_SONAME,
+                    0o644,
+                )
             desktop_dest = (
                 pkg_root / "usr" / "share" / "applications" / "snapflow.desktop"
             )
@@ -406,6 +483,18 @@ def cmd_package_deb(args: argparse.Namespace) -> int:
 
             shlib_bin = shlib_work / "debian" / PACKAGE_NAME / "usr" / "bin" / BIN_NAME
             _install_file(binary, shlib_bin, 0o755)
+            shlib_cmd = ["dpkg-shlibdeps", "-O"]
+            shlib_targets = [f"debian/{PACKAGE_NAME}/usr/bin/{BIN_NAME}"]
+            if needs_dawn:
+                shlib_lib_dir = (
+                    shlib_work / "debian" / PACKAGE_NAME / LINUX_PRIVATE_LIB_DIR
+                )
+                _install_file(dawn_src, shlib_lib_dir / LINUX_WEBGPU_SONAME, 0o644)
+                shlib_cmd.append(f"-l{shlib_lib_dir}")
+                shlib_targets.append(
+                    f"debian/{PACKAGE_NAME}/{LINUX_PRIVATE_LIB_DIR}/{LINUX_WEBGPU_SONAME}"
+                )
+            shlib_cmd.extend(shlib_targets)
             (shlib_work / "debian" / "control").write_text(
                 f"""Source: {PACKAGE_NAME}
 Section: utils
@@ -420,7 +509,7 @@ Description: {SUMMARY}
                 encoding="utf-8",
             )
             shlib_res = run(
-                ["dpkg-shlibdeps", "-O", f"debian/{PACKAGE_NAME}/usr/bin/{BIN_NAME}"],
+                shlib_cmd,
                 cwd=shlib_work,
                 capture=True,
                 echo=False,
@@ -436,6 +525,9 @@ Description: {SUMMARY}
             debian_dir = pkg_root / "DEBIAN"
             debian_dir.mkdir(parents=True, exist_ok=True)
             installed_size = _dir_size_kib(pkg_root / "usr")
+            recommends = "xdg-desktop-portal, xdg-desktop-portal-kde"
+            if needs_dawn:
+                recommends = f"{recommends}, libvulkan1"
             (debian_dir / "control").write_text(
                 f"""Package: {PACKAGE_NAME}
 Version: {version}
@@ -445,7 +537,7 @@ Architecture: {arch}
 Maintainer: {maintainer}
 Installed-Size: {installed_size}
 Depends: {shlib_deps}
-Recommends: xdg-desktop-portal, xdg-desktop-portal-kde
+Recommends: {recommends}
 Description: {SUMMARY}
  {DESCRIPTION}
 """,
@@ -548,6 +640,19 @@ def find_iscc(explicit: Path | None = None) -> str | None:
     return None
 
 
+def windows_installer_uses_webgpu(arch: str, target: str | None) -> bool:
+    """Return True when the Windows desktop installer bundles the WebGPU GPU backend.
+
+    pyke.io provides prebuilt Windows WebGPU binaries for `x86_64-pc-windows-msvc`
+    only; ARM64 and MinGW (`*-windows-gnu*`) targets stay CPU-only with dynamic ORT.
+    """
+    if arch != "x86_64":
+        return False
+    if target is not None and "gnu" in target.lower():
+        return False
+    return True
+
+
 def stage_windows_package(
     stage_dir: Path,
     *,
@@ -556,6 +661,8 @@ def stage_windows_package(
     launcher_bin: Path,
     ort_dir: Path | None = None,
     readme_path: Path | None = None,
+    use_webgpu: bool = False,
+    webgpu_dll_dir: Path | None = None,
 ) -> list[Path]:
     """Assemble the Windows installer payload directory with binaries, DLLs, and licenses."""
     if not snapflow_bin.is_file():
@@ -580,6 +687,19 @@ def stage_windows_package(
         if not src.is_file():
             raise MachError(f"required license file not found: {src}")
 
+    webgpu_root = webgpu_dll_dir or snapflow_bin.parent
+    if use_webgpu:
+        missing_webgpu = [
+            dll_name
+            for dll_name in WINDOWS_WEBGPU_DLLS
+            if not (webgpu_root / dll_name).is_file()
+        ]
+        if missing_webgpu:
+            raise MachError(
+                f"Windows WebGPU runtime DLLs not found in {webgpu_root} "
+                f"({', '.join(missing_webgpu)}); run without --no-build"
+            )
+
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -590,12 +710,16 @@ def stage_windows_package(
 
     def copy_into(src: Path, rel_dest: str) -> None:
         dest = stage_dir / rel_dest
-        shutil.copy2(src, dest)
+        shutil.copy2(src, dest, follow_symlinks=True)
         staged.append(Path(rel_dest))
 
     copy_into(snapflow_bin, f"{BIN_NAME}.exe")
     copy_into(launcher_bin, f"{WIN_LAUNCHER_BIN}.exe")
-    copy_into(ort_root / "onnxruntime.dll", "onnxruntime.dll")
+    if use_webgpu:
+        for dll_name in WINDOWS_WEBGPU_DLLS:
+            copy_into(webgpu_root / dll_name, dll_name)
+    else:
+        copy_into(ort_root / "onnxruntime.dll", "onnxruntime.dll")
     for dll_name in ORT_ARCHES[arch]["crt_files"]:
         copy_into(ort_root / dll_name, dll_name)
 
@@ -613,6 +737,7 @@ def cmd_package_windows(args: argparse.Namespace) -> int:
     arch = resolve_windows_arch(args.arch, args.target)
     validate_windows_package_target(arch, args.target)
     version = read_cargo_version()
+    use_webgpu = windows_installer_uses_webgpu(arch, args.target)
 
     iscc_path: str | None = None
     if not args.stage_only:
@@ -637,13 +762,14 @@ def cmd_package_windows(args: argparse.Namespace) -> int:
 
     if not args.no_build:
         require_tool("cargo", "install Rust from https://rustup.rs")
+        main_features = "desktop,webgpu" if use_webgpu else "desktop,ort-dynamic"
         main_cmd = [
             "cargo",
             "build",
             "--release",
             "--no-default-features",
             "--features",
-            "desktop",
+            main_features,
         ]
         launcher_cmd = ["cargo", "build", "--release", "-p", WIN_LAUNCHER_BIN]
         if args.target:
@@ -670,6 +796,7 @@ def cmd_package_windows(args: argparse.Namespace) -> int:
             arch=arch,
             snapflow_bin=snapflow_bin,
             launcher_bin=launcher_bin,
+            use_webgpu=use_webgpu,
         )
         print(f"staged {stage_dir} ({len(staged)} files)")
         return 0
@@ -688,6 +815,7 @@ def cmd_package_windows(args: argparse.Namespace) -> int:
             arch=arch,
             snapflow_bin=snapflow_bin,
             launcher_bin=launcher_bin,
+            use_webgpu=use_webgpu,
         )
         assert iscc_path is not None
         run(

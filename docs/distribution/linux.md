@@ -29,6 +29,7 @@
 
 ```text
 /usr/bin/snapflow
+/usr/lib/snapflow/libwebgpu_dawn.so    # 仅 amd64（随 WebGPU GPU 后端分发，由 RPATH $ORIGIN/../lib/snapflow 加载）
 /usr/share/applications/snapflow.desktop
 /usr/share/doc/snapflow/README.md
 /usr/share/icons/hicolor/<size>x<size>/apps/snapflow.png
@@ -36,7 +37,7 @@
 /usr/share/icons/hicolor/symbolic/apps/snapflow-symbolic.svg
 ```
 
-`snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`，且 `Exec=/usr/bin/snapflow desktop start` 首参数使用绝对路径，满足 KWin 的桌面身份检查（KWin 不解析 `PATH` 中的裸命令）。包依赖由 `dpkg-shlibdeps` 根据 release 二进制自动计算；`xdg-desktop-portal` 与 `xdg-desktop-portal-kde` 作为 `Recommends` 提供快捷门户支持。
+`snapflow.desktop` 包含 `X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2`，且 `Exec=/usr/bin/snapflow desktop start` 首参数使用绝对路径，满足 KWin 的桌面身份检查（KWin 不解析 `PATH` 中的裸命令）。`amd64` 包默认启用 `desktop,webgpu` 构建，将 `libwebgpu_dawn.so` 装入私有库目录 `/usr/lib/snapflow/` 并在二进制中写入 `$ORIGIN/../lib/snapflow` `RUNPATH`，同时在 `Recommends` 中附带 `libvulkan1`；`arm64` 现阶段保持纯 CPU 构建。包依赖由 `dpkg-shlibdeps` 根据 release 二进制自动计算；`xdg-desktop-portal` 与 `xdg-desktop-portal-kde` 作为 `Recommends` 提供快捷门户支持。
 
 ## 安装与卸载
 

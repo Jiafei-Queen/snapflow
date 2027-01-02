@@ -1,0 +1,17 @@
+[package]
+name = "snapflow-ort-windows"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+dynamic = ["ort/load-dynamic"]
+static-webgpu = [
+    "ort/download-binaries",
+    "ort/tls-native",
+    "ort/copy-dylibs",
+    "ort/webgpu",
+]
+
+[dependencies]
+ort = { version = "2.0.0-rc.15", default-features = false }
