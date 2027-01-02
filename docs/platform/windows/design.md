@@ -117,6 +117,7 @@ Windows 固定使用 Slint 软件渲染器（`renderer_name("software")`）。Fe
 - 用 `GetConsoleProcessList` 判断当前进程是否是该控制台的唯一附加进程。登录自启或资源管理器直接启动时，系统会为 console 子系统程序新建控制台且只有本进程，此时先把 stdout / stderr 重定向到 `NUL`（避免 `FreeConsole` 后 `println!` / `eprintln!` 写失败触发 panic），再调用 `FreeConsole` 关闭控制台窗口或 Windows Terminal 标签页（失败时兜底用 `ShowWindow(GetConsoleWindow(), SW_HIDE)` 隐藏窗口），返回 `DetachedOwned`。
 - 从已有终端启动时（shell、`cargo` 等进程也附着在同一控制台），不做任何处理并返回 `SharedConsole`，保留终端输出与交互（致命错误直接输出到终端，不弹原生对话框）。
 - 无终端启动（`SNAPFLOW_GUI_LAUNCHER=1`、`NoConsole` 或 `DetachedOwned`）若遇到 Slint/UI 致命错误或主线程 Panic，会写入 `%LOCALAPPDATA%\SnapFlow\Logs\startup.log` 并通过 `MessageBoxW` 提示用户，以退出码 `2` 退出。
+- 加载器级失败（如缺少 `webgpu_dawn.dll` 导致 `snapflow.exe` 以 `0xC0000135` 终止）发生在上述代码执行之前，由 `snapflow-gui.exe` 启动器在观察窗口内检测到早期退出后写入同一 `startup.log` 并弹窗。
 
 ## 入口与权限
 

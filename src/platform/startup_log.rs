@@ -289,10 +289,16 @@ mod tests {
             ]
         );
 
+        // 用宿主平台认定为绝对路径的写法，保证该用例在 Windows 上同样可运行。
+        let xdg_state_home = if cfg!(windows) {
+            r"C:\state"
+        } else {
+            "/var/tmp/state"
+        };
         let linux = resolve_candidate_paths_for(
             "linux",
             &EnvSnapshot {
-                xdg_state_home: Some(OsString::from("/var/tmp/state")),
+                xdg_state_home: Some(OsString::from(xdg_state_home)),
                 home: Some(OsString::from("/home/tester")),
                 ..Default::default()
             },
@@ -301,9 +307,15 @@ mod tests {
         assert_eq!(
             linux,
             vec![
-                PathBuf::from("/var/tmp/state/snapflow/startup.log"),
-                PathBuf::from("/home/tester/.local/state/snapflow/startup.log"),
-                PathBuf::from("/tmp/snapflow-startup.log"),
+                PathBuf::from(xdg_state_home)
+                    .join("snapflow")
+                    .join("startup.log"),
+                PathBuf::from("/home/tester")
+                    .join(".local")
+                    .join("state")
+                    .join("snapflow")
+                    .join("startup.log"),
+                temp.join("snapflow-startup.log"),
             ]
         );
 
