@@ -4,16 +4,16 @@ use slint::ComponentHandle;
 
 use crate::capture::LogicalRect;
 use crate::platform::contract::{PresentationKind, WindowGeometry, WindowRole};
+use crate::platform::fatal_alert;
 
 use super::events::AppEvent;
 use super::startup::{self, StartupWarningKind};
 use super::{App, STARTUP_NOTICE_HEIGHT, STARTUP_NOTICE_WIDTH, dialog_position};
 
 impl App {
-    pub(super) fn show_startup_notice(&mut self) {
+    pub(super) fn show_startup_notice(&mut self) -> Result<(), String> {
         if self.startup_warnings.is_empty() {
-            self.show_console();
-            return;
+            return self.show_console();
         }
         let view = startup::format_startup_notice(&self.startup_warnings);
         let dialog = &self.startup_notice_dialog;
@@ -48,15 +48,15 @@ impl App {
                     sink.emit(AppEvent::WindowPresented(WindowRole::StartupNotice));
                 }),
             ) {
-                eprintln!("Failed to prepare startup notice dialog: {error}");
-                self.show_console();
-                return;
+                let message = format!("无法准备启动提示卡片：{error}");
+                eprintln!("{message}");
+                return Err(message);
             }
             if let Err(error) = self.startup_notice_dialog.show() {
                 self.window_host.cancel_queued_presentation();
-                eprintln!("Failed to show startup notice dialog: {error}");
-                self.show_console();
-                return;
+                let message = format!("无法显示启动提示卡片：{error}");
+                eprintln!("{message}");
+                return Err(message);
             }
             self.startup_notice_presentation_pending = true;
             self.startup_notice_visible = true;
@@ -66,6 +66,7 @@ impl App {
             }
             self.startup_notice_dialog.invoke_grab_focus();
         }
+        Ok(())
     }
 
     pub(super) fn hide_startup_notice(&mut self) {
@@ -81,7 +82,18 @@ impl App {
 
     pub(super) fn confirm_startup_notice(&mut self) {
         self.hide_startup_notice();
-        self.show_console();
+        if let Err(error) = self.show_console() {
+            eprintln!("Failed to open console after startup notice: {error}");
+            let shown = fatal_alert::report_ui_display_failure("SnapFlow 无法显示控制台", &error);
+            if self.tray.is_none() {
+                self.exit_code = if shown {
+                    fatal_alert::EXIT_CODE_REPORTED
+                } else {
+                    1
+                };
+                let _ = slint::quit_event_loop();
+            }
+        }
     }
 
     pub(super) fn quit_from_startup_notice(&mut self) {

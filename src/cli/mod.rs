@@ -72,25 +72,41 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
             Ok(())
         }
         #[cfg(feature = "desktop")]
-        Dispatch::DesktopStart { ocr_device } => launch::cmd_start(process_started, ocr_device),
+        Dispatch::DesktopStart { ocr_device } => {
+            snapflow::platform::fatal_alert::mark_desktop_launch(
+                snapflow::platform::fatal_alert::DesktopLaunchMode::Start,
+            );
+            launch::cmd_start(process_started, ocr_device)
+        }
         Dispatch::Command(command, rest) => {
             let rest_iter = rest.iter().cloned();
             match command {
                 #[cfg(feature = "desktop")]
-                "desktop start" => launch::cmd_start(
-                    process_started,
-                    launch::parse_ocr_device_override(rest_iter, "desktop start")?,
-                ),
+                "desktop start" => {
+                    let ocr_device = launch::parse_ocr_device_override(rest_iter, "desktop start")?;
+                    snapflow::platform::fatal_alert::mark_desktop_launch(
+                        snapflow::platform::fatal_alert::DesktopLaunchMode::Start,
+                    );
+                    launch::cmd_start(process_started, ocr_device)
+                }
                 #[cfg(feature = "desktop")]
-                "desktop console" => launch::cmd_console(
-                    process_started,
-                    launch::parse_ocr_device_override(rest_iter, "desktop console")?,
-                ),
+                "desktop console" => {
+                    let ocr_device =
+                        launch::parse_ocr_device_override(rest_iter, "desktop console")?;
+                    snapflow::platform::fatal_alert::mark_desktop_launch(
+                        snapflow::platform::fatal_alert::DesktopLaunchMode::Console,
+                    );
+                    launch::cmd_console(process_started, ocr_device)
+                }
                 #[cfg(feature = "desktop")]
-                "desktop background" => launch::cmd_background(
-                    process_started,
-                    launch::parse_ocr_device_override(rest_iter, "desktop background")?,
-                ),
+                "desktop background" => {
+                    let ocr_device =
+                        launch::parse_ocr_device_override(rest_iter, "desktop background")?;
+                    snapflow::platform::fatal_alert::mark_desktop_launch(
+                        snapflow::platform::fatal_alert::DesktopLaunchMode::Background,
+                    );
+                    launch::cmd_background(process_started, ocr_device)
+                }
                 #[cfg(feature = "desktop")]
                 "desktop stop" => {
                     launch::parse_no_args(rest_iter, "desktop stop")?;
@@ -98,7 +114,11 @@ pub(crate) fn run(process_started: Instant) -> Result<(), Box<dyn std::error::Er
                 }
                 #[cfg(feature = "desktop")]
                 "desktop capture" => {
-                    launch::cmd_capture(process_started, launch::parse_capture_options(rest_iter)?)
+                    let options = launch::parse_capture_options(rest_iter)?;
+                    snapflow::platform::fatal_alert::mark_desktop_launch(
+                        snapflow::platform::fatal_alert::DesktopLaunchMode::Capture,
+                    );
+                    launch::cmd_capture(process_started, options)
                 }
                 "ocr" => ocr::cmd_ocr(ocr::parse_options(rest_iter)?),
                 "translate" => translate::cmd_translate(translate::parse_options(rest_iter)?),

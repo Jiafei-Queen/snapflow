@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::coords::{self, ensure_per_monitor_dpi_awareness};
 use crate::capture::LogicalRect;
-use crate::platform::window::WindowError;
+use crate::platform::window::{ConsoleAttachment, WindowError};
 
 /// Slint 的窗口首次 `show()` 时可能只是登记为待激活，winit 要到下一次事件循环
 /// 才真正创建 HWND；`WindowHandle` 持有窗口适配器引用，可以在创建后重新查询句柄。
@@ -71,6 +71,8 @@ struct PendingPresentation {
 
 thread_local! {
     static PENDING: RefCell<Option<PendingPresentation>> = const { RefCell::new(None) };
+    /// HUD 独立呈现槽，避免其异步等待 HWND 期间阻塞紧随其后的控制台/对话框/覆盖层呈现。
+    static PENDING_HUD: RefCell<Option<PendingPresentation>> = const { RefCell::new(None) };
     static NEXT_TOKEN: Cell<u64> = const { Cell::new(0) };
     /// 覆盖窗口或 HUD 展示前位于前台的窗口，用于关闭后把焦点还给用户。
     static PREVIOUS_FOREGROUND: Cell<HWND> = const { Cell::new(null_mut()) };
@@ -106,14 +108,28 @@ pub fn prepare_app() -> Result<(), WindowError> {
     Ok(())
 }
 
-/// 当 GUI / 常驻进程由资源管理器或登录自启单独拉起时，释放系统为 console 子系统
-/// 创建的终端窗口；从已有终端启动时保持终端不变，便于查看日志与输出。
-pub fn detach_owned_console() {
+pub fn console_attachment() -> ConsoleAttachment {
     let mut processes = [0u32; 4];
     // SAFETY: 传入有效数组指针与容量；返回值是附加到当前控制台的进程数。
     let count = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+    match count {
+        0 => ConsoleAttachment::NoConsole,
+        1 => ConsoleAttachment::DetachedOwned,
+        _ => ConsoleAttachment::SharedConsole,
+    }
+}
+
+/// 当 GUI / 常驻进程由资源管理器或登录自启单独拉起时，释放系统为 console 子系统
+/// 创建的终端窗口；从已有终端启动时保持终端不变，便于查看日志与输出。
+pub fn detach_owned_console() -> ConsoleAttachment {
+    let mut processes = [0u32; 4];
+    // SAFETY: 传入有效数组指针与容量；返回值是附加到当前控制台的进程数。
+    let count = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+    if count == 0 {
+        return ConsoleAttachment::NoConsole;
+    }
     if count != 1 {
-        return;
+        return ConsoleAttachment::SharedConsole;
     }
 
     // FreeConsole 后原控制台句柄会失效；先把 stdout/stderr 指向 NUL，避免后续
@@ -122,7 +138,7 @@ pub fn detach_owned_console() {
         // SAFETY: 当前进程是该控制台唯一附加进程，释放后对应 Console Host 窗口
         // 或 Windows Terminal 标签页会随之关闭。
         if unsafe { FreeConsole() } != 0 {
-            return;
+            return ConsoleAttachment::DetachedOwned;
         }
     }
 
@@ -135,6 +151,7 @@ pub fn detach_owned_console() {
             ShowWindow(window, SW_HIDE);
         }
     }
+    ConsoleAttachment::DetachedOwned
 }
 
 fn redirect_std_streams_to_nul() -> bool {
@@ -189,7 +206,19 @@ pub fn queue_console_presentation(
 
 pub fn queue_hud_presentation(window: &slint::Window) -> Result<(), WindowError> {
     remember_previous_foreground();
-    queue(window, PresentationTarget::Hud, None)
+    let token = NEXT_TOKEN.get().wrapping_add(1);
+    NEXT_TOKEN.set(token);
+    PENDING_HUD.with(|slot| {
+        *slot.borrow_mut() = Some(PendingPresentation {
+            token,
+            window: window.window_handle(),
+            target: PresentationTarget::Hud,
+            on_presented: None,
+            attempts: 0,
+        });
+    });
+    slint::Timer::single_shot(Duration::ZERO, move || dispatch_pending_hud(token));
+    Ok(())
 }
 
 fn queue(
@@ -222,7 +251,19 @@ fn queue(
 }
 
 fn dispatch_pending(token: u64) {
-    let ready = PENDING.with(|slot| {
+    dispatch_pending_in(&PENDING, token, dispatch_pending);
+}
+
+fn dispatch_pending_hud(token: u64) {
+    dispatch_pending_in(&PENDING_HUD, token, dispatch_pending_hud);
+}
+
+fn dispatch_pending_in(
+    slot_key: &'static std::thread::LocalKey<RefCell<Option<PendingPresentation>>>,
+    token: u64,
+    retry: fn(u64),
+) {
+    let ready = slot_key.with(|slot| {
         let mut slot = slot.borrow_mut();
         let Some(pending) = slot.as_mut() else {
             return None;
@@ -253,7 +294,7 @@ fn dispatch_pending(token: u64) {
     }) = pending
     else {
         // HWND 尚未就绪，稍后重试。
-        slint::Timer::single_shot(PRESENT_RETRY_DELAY, move || dispatch_pending(token));
+        slint::Timer::single_shot(PRESENT_RETRY_DELAY, move || retry(token));
         return;
     };
     let outcome = match hwnd {
@@ -275,6 +316,9 @@ fn dispatch_pending(token: u64) {
 
 pub fn cancel_queued_presentation() {
     PENDING.with(|slot| {
+        slot.borrow_mut().take();
+    });
+    PENDING_HUD.with(|slot| {
         slot.borrow_mut().take();
     });
 }

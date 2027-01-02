@@ -95,7 +95,7 @@ ort = { version = "2.0.0-rc.15", default-features = false, features = ["ndarray"
 block2 = { version = "0.6.2", optional = true }
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["ndarray", "tracing", "download-binaries", "tls-native", "copy-dylibs", "coreml"] }
 objc2 = { version = "0.6.5", optional = true }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "block2", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSImage", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSScreen", "NSWorkspace", "NSView", "NSResponder", "NSCursor", "NSEvent"], optional = true }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSRunningApplication", "NSImage", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSScreen", "NSWorkspace", "NSView", "NSResponder", "NSCursor", "NSEvent"], optional = true }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData"], optional = true }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGEvent", "CGEventTypes", "CGImage", "CGWindow"], optional = true }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSCoder", "NSData", "NSError", "NSFormatter", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSString", "NSURL", "NSZone", "block2"], optional = true }

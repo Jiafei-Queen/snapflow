@@ -178,11 +178,13 @@ macOS 等桌面平台使用 `global-hotkey` 注册全局热键；当前实现提
 
 常驻桌面启动遵循**可降级启动**原则：配置文件解析/字段异常、全局热键被占用或门户不可用、采集后端不可用、单实例通道异常、HUD/覆盖层宿主初始化失败或托盘不可用等非 UI 致命问题一律降级启动，先弹出启动提示卡片（`StartupNoticeDialog`），用户确认后打开控制台并在顶部横幅与诊断页给出原因与解决提示。`ManagedHotkeyService` 将内部激活状态拆分为 `Active` / `UserPaused` / `RegistrationFailed`，确保启动热键冲突降级后在设置页改键或恢复热键时能重新向系统注册并自动解除降级态。
 
+当 Slint UI 后端初始化失败、控制台/启动卡片窗口无法展示或主线程发生未捕获 Panic 时，桌面启动入口（无交互式终端、经 GUI 启动器拉起或已脱离独立控制台；`CI` 与 `SNAPFLOW_NO_ERROR_DIALOG=1` 下静默禁用）会按平台写入持久化启动日志 `startup.log`（macOS `~/Library/Logs/SnapFlow/startup.log`，Windows `%LOCALAPPDATA%\SnapFlow\Logs\startup.log`，Linux `$XDG_STATE_HOME/snapflow/startup.log` 或 `~/.local/state/snapflow/startup.log`，不可写时回退系统临时目录，单文件上限 256 KiB，不含任何用户隐私内容），并弹出平台原生错误对话框（Windows `MessageBoxW`、macOS `NSAlert` / `osascript`、Linux `kdialog` → `zenity` → `zbus` 通知 → `notify-send`），已向用户弹窗后以约定退出码 `2`（`EXIT_CODE_REPORTED`）退出。
+
 ### 3.4 剪贴板与文件路径
 
 剪贴板使用 `arboard`，覆盖三平台；Wayland 下需要保持数据源存活，否则进程退出后内容会失效。
 
-配置文件路径按 `XDG_CONFIG_HOME`（非空时优先）→ Windows `%APPDATA%` → 类 Unix `$HOME/.config` 的顺序解析，落在 `snapflow/config.toml`。数据与日志路径后续再按 `directories` 规划：Linux 遵循 XDG，macOS 落在 `~/Library/Application Support` 与 `~/Library/Logs`，Windows 落在 `%APPDATA%` 与 `%LOCALAPPDATA%`。
+配置文件路径按 `XDG_CONFIG_HOME`（非空时优先）→ Windows `%APPDATA%` → 类 Unix `$HOME/.config` 的顺序解析，落在 `snapflow/config.toml`。启动与致命错误日志按上述平台目录落在 `startup.log`。
 
 ## 4. 线程模型
 

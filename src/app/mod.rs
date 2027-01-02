@@ -555,6 +555,7 @@ fn run(
         wake_after_loop_start.reschedule();
     });
 
+    let mut should_run_event_loop = true;
     if mode.is_resident() {
         let tray_sink = sink.clone();
         match platform::create_tray_service(move |action| tray_sink.emit(AppEvent::Tray(action))) {
@@ -566,8 +567,8 @@ fn run(
                     .push(StartupWarning::tray_unavailable(error.to_string()));
             }
         }
-        app.borrow_mut().initialize_desktop(launch);
-        if std::env::var_os("SNAPFLOW_DIAG").is_some() {
+        should_run_event_loop = app.borrow_mut().initialize_desktop(launch);
+        if should_run_event_loop && std::env::var_os("SNAPFLOW_DIAG").is_some() {
             eprintln!("[diag] resident ready");
         }
     } else {
@@ -581,7 +582,11 @@ fn run(
             begin_app.borrow_mut().begin();
         });
     }
-    let loop_result = slint::run_event_loop_until_quit();
+    let loop_result = if should_run_event_loop {
+        slint::run_event_loop_until_quit()
+    } else {
+        Ok(())
+    };
     let exit_code = {
         let mut app = app.borrow_mut();
         if let Some(ocr) = app.awaiting_ocr.take() {
@@ -968,14 +973,30 @@ impl App {
         }
     }
 
-    fn initialize_desktop(&mut self, launch: DesktopLaunch) {
+    fn initialize_desktop(&mut self, launch: DesktopLaunch) -> bool {
         if !self.startup_warnings.is_empty() {
             self.refresh_checks();
             self.sync_console();
-            self.show_startup_notice();
+            if let Err(notice_err) = self.show_startup_notice() {
+                if let Err(console_err) = self.show_console() {
+                    let warnings =
+                        startup::format_warnings_for_diagnostics(&self.startup_warnings).join("\n");
+                    let detail = format!(
+                        "{notice_err}\n回退打开控制台也失败：{console_err}\n\n启动告警：\n{warnings}"
+                    );
+                    let shown =
+                        platform::fatal_alert::report_fatal_error("ui_show_failed", &detail);
+                    self.exit_code = if shown {
+                        platform::fatal_alert::EXIT_CODE_REPORTED
+                    } else {
+                        1
+                    };
+                    return false;
+                }
+            }
             self.trigger_startup_preloads();
             self.update_tray();
-            return;
+            return true;
         }
         let show = match launch {
             DesktopLaunch::Console => true,
@@ -983,13 +1004,23 @@ impl App {
             DesktopLaunch::Headless => false,
         };
         if show {
-            self.show_console();
+            if let Err(console_err) = self.show_console() {
+                let shown =
+                    platform::fatal_alert::report_fatal_error("ui_show_failed", &console_err);
+                self.exit_code = if shown {
+                    platform::fatal_alert::EXIT_CODE_REPORTED
+                } else {
+                    1
+                };
+                return false;
+            }
         } else {
             self.refresh_checks();
             self.sync_console();
         }
         self.trigger_startup_preloads();
         self.update_tray();
+        true
     }
 
     fn trigger_startup_preloads(&self) {
@@ -1007,7 +1038,7 @@ impl App {
 
     fn handle_instance_command(&mut self, command: InstanceCommand) {
         match command {
-            InstanceCommand::ShowConsole => self.show_console(),
+            InstanceCommand::ShowConsole => self.show_console_or_report(),
             InstanceCommand::Quit => self.quit_app(),
             InstanceCommand::CaptureClipboard { display } => self.trigger_capture(
                 HotkeyAction::OcrToClipboard,
@@ -1022,7 +1053,7 @@ impl App {
 
     fn handle_tray_action(&mut self, action: TrayAction) {
         match action {
-            TrayAction::OpenConsole => self.show_console(),
+            TrayAction::OpenConsole => self.show_console_or_report(),
             TrayAction::CaptureClipboard => self.trigger_hotkey(HotkeyAction::OcrToClipboard),
             TrayAction::CaptureTranslate => self.trigger_hotkey(HotkeyAction::OcrToTranslate),
             TrayAction::TogglePause => self.toggle_pause(),

@@ -111,11 +111,12 @@ Windows 固定使用 Slint 软件渲染器（`renderer_name("software")`）。Fe
 
 `snapflow.exe` 保持 Windows console 子系统，保证 `ocr`、`models`、`desktop` 等 CLI 子命令可在终端直接输出并由脚本等待。
 
-- **桌面安装包**：开始菜单、桌面快捷方式与登录自启均指向 `windows` 子系统的 `snapflow-gui.exe`（`crates/win-launcher`），由其以 `CREATE_NO_WINDOW` 启动同目录的 `snapflow.exe`，全程不创建控制台窗口。
-- **便携单二进制**：GUI / 常驻入口（`desktop start/console/background/capture`）启动时调用 `platform::window::detach_owned_console()`：
+- **桌面安装包**：开始菜单、桌面快捷方式与登录自启均指向 `windows` 子系统的 `snapflow-gui.exe`（`crates/win-launcher`），由其以 `CREATE_NO_WINDOW` 启动同目录的 `snapflow.exe` 并注入 `SNAPFLOW_GUI_LAUNCHER=1`，全程不创建控制台窗口；同时保留约 2 秒的早期退出观察窗口以捕获缺 DLL 等硬崩溃。
+- **便携单二进制**：GUI / 常驻入口（`desktop start/console/background/capture`）启动时调用 `platform::window::detach_owned_console()`，返回并记录 `ConsoleAttachment`（`NoConsole` / `DetachedOwned` / `SharedConsole`）：
 
-- 用 `GetConsoleProcessList` 判断当前进程是否是该控制台的唯一附加进程。登录自启或资源管理器直接启动时，系统会为 console 子系统程序新建控制台且只有本进程，此时先把 stdout / stderr 重定向到 `NUL`（避免 `FreeConsole` 后 `println!` / `eprintln!` 写失败触发 panic），再调用 `FreeConsole` 关闭控制台窗口或 Windows Terminal 标签页；失败时兜底用 `ShowWindow(GetConsoleWindow(), SW_HIDE)` 隐藏窗口。
-- 从已有终端启动时（shell、`cargo` 等进程也附着在同一控制台），不做任何处理，保留终端输出与交互。
+- 用 `GetConsoleProcessList` 判断当前进程是否是该控制台的唯一附加进程。登录自启或资源管理器直接启动时，系统会为 console 子系统程序新建控制台且只有本进程，此时先把 stdout / stderr 重定向到 `NUL`（避免 `FreeConsole` 后 `println!` / `eprintln!` 写失败触发 panic），再调用 `FreeConsole` 关闭控制台窗口或 Windows Terminal 标签页（失败时兜底用 `ShowWindow(GetConsoleWindow(), SW_HIDE)` 隐藏窗口），返回 `DetachedOwned`。
+- 从已有终端启动时（shell、`cargo` 等进程也附着在同一控制台），不做任何处理并返回 `SharedConsole`，保留终端输出与交互（致命错误直接输出到终端，不弹原生对话框）。
+- 无终端启动（`SNAPFLOW_GUI_LAUNCHER=1`、`NoConsole` 或 `DetachedOwned`）若遇到 Slint/UI 致命错误或主线程 Panic，会写入 `%LOCALAPPDATA%\SnapFlow\Logs\startup.log` 并通过 `MessageBoxW` 提示用户，以退出码 `2` 退出。
 
 ## 入口与权限
 

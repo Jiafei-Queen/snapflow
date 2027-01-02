@@ -15,12 +15,14 @@ use crate::platform::contract::{
 pub mod autostart;
 pub mod clipboard;
 pub mod contract;
+pub mod fatal_alert;
 pub mod geometry;
 pub mod hotkey_capture;
 pub mod hotkeys;
 pub mod instance;
 pub mod readiness;
 pub mod slint_host;
+pub mod startup_log;
 pub mod tray;
 pub mod window;
 

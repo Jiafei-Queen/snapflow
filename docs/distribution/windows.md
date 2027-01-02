@@ -69,9 +69,10 @@ mach.bat package windows --out C:\temp\snapflow-dist --iscc "C:\Tools\Inno Setup
 ## GUI 启动器与登录自启
 
 - `snapflow.exe` 保留 Windows console 子系统，确保勾选“Add SnapFlow CLI to PATH”后，在 PowerShell / CMD / 自动脚本中运行 `snapflow ocr`、`snapflow models` 时能直接输出并正常返回退出码。
-- 开始菜单快捷方式、可选桌面快捷方式与安装结束后的启动选项均指向 `snapflow-gui.exe`。该启动器以 `windows` 子系统编译，不创建任何控制台，启动同目录的 `snapflow.exe` 时附加 `CREATE_NO_WINDOW` 并重定向标准流到空设备：
-  - 无参数启动（双击图标 / 开始菜单）：注入 `SNAPFLOW_DESKTOP_LAUNCH=1`，按 `[general] open_console_on_launch` 打开控制台或驻留托盘。
+- 开始菜单快捷方式、可选桌面快捷方式与安装结束后的启动选项均指向 `snapflow-gui.exe`。该启动器以 `windows` 子系统编译，不创建任何控制台，启动同目录的 `snapflow.exe` 时附加 `CREATE_NO_WINDOW`、始终注入 `SNAPFLOW_GUI_LAUNCHER=1` 并重定向标准流到空设备：
+  - 无参数启动（双击图标 / 开始菜单）：额外注入 `SNAPFLOW_DESKTOP_LAUNCH=1`，按 `[general] open_console_on_launch` 打开控制台或驻留托盘。
   - 带参数启动（如 `snapflow-gui.exe desktop start`）：原样转发参数给 `snapflow.exe`。
+  - 早期崩溃捕获：拉起 `snapflow.exe` 前设置 `SEM_FAILCRITICALERRORS`（由子进程继承以抑制系统加载器重复的英文缺 DLL 弹窗），并保留约 2 秒的 `try_wait` 观察窗口（不挂载输出管道，避免退出后触发 `BrokenPipe`）。若子进程在此期间以非 `0` 且非 `2`（`EXIT_CODE_REPORTED`）的退出码中止（例如缺少运行库 DLL 返回 `0xC0000135`、架构异常 `0xC000007B` 或早期崩溃），弹出原生 `MessageBoxW` 说明原因与 `%LOCALAPPDATA%\SnapFlow\Logs\startup.log` 日志路径。
 - 登录自启（`src/platform/autostart.rs`）在写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 时检测同目录是否存在 `snapflow-gui.exe`：安装版写入 `"<安装目录>\snapflow-gui.exe" desktop start`，便携单二进制仍写入 `"<exe 路径>" desktop start`。
 
 ## 可执行文件资源与 Manifest

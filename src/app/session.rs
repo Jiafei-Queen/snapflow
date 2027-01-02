@@ -640,7 +640,7 @@ impl App {
                         );
                         if self.console_onboarding == Some(OnboardingStep::TryIt) {
                             self.console_onboarding = Some(OnboardingStep::Done);
-                            self.show_console();
+                            self.show_console_or_report();
                         }
                     }
                     Err(error) => {

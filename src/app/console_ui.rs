@@ -19,7 +19,7 @@ use crate::platform::contract::{
     HotkeyMode, PresentationKind, Readiness, SetupRequirement, WindowGeometry, WindowRole,
     readiness::describe_requirement,
 };
-use crate::platform::{self, autostart};
+use crate::platform::{self, autostart, fatal_alert};
 use crate::translate::Language;
 
 use super::events::AppEvent;
@@ -33,9 +33,9 @@ fn display_optional_path(path: Option<&Path>) -> String {
 }
 
 impl App {
-    pub(super) fn show_console(&mut self) {
+    pub(super) fn show_console(&mut self) -> Result<(), String> {
         if !self.mode.is_resident() {
-            return;
+            return Ok(());
         }
         self.hide_startup_notice();
         // 打开控制台前主动结束当前覆盖层/采集等待，避免焦点切走触发 FocusLost 抢回之前应用焦点。
@@ -69,16 +69,14 @@ impl App {
             ) {
                 let message = format!("无法准备控制台窗口：{error}");
                 self.last_error = Some(message.clone());
-                self.set_toast(message);
-                return;
+                return Err(message);
             }
             if let Err(error) = self.console_window.show() {
                 self.window_host.cancel_queued_presentation();
                 eprintln!("Failed to show console window: {error}");
                 let message = format!("无法显示控制台：{error}");
                 self.last_error = Some(message.clone());
-                self.set_toast(message);
-                return;
+                return Err(message);
             }
             self.console_visible = true;
         } else {
@@ -87,9 +85,17 @@ impl App {
                 eprintln!("Failed to focus console window: {error}");
             }
             self.console_window.invoke_grab_focus();
-            return;
+            return Ok(());
         }
         self.sync_console();
+        Ok(())
+    }
+
+    pub(super) fn show_console_or_report(&mut self) {
+        if let Err(error) = self.show_console() {
+            eprintln!("Failed to show console window: {error}");
+            let _ = fatal_alert::report_ui_display_failure("SnapFlow 无法显示控制台", &error);
+        }
     }
 
     pub(super) fn close_console(&mut self) {

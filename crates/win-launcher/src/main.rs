@@ -1,15 +1,30 @@
 //! Windows GUI 子系统启动器（`snapflow-gui.exe`）。
 //!
 //! 以 `windows` 子系统运行并附带 `CREATE_NO_WINDOW` 启动同目录的 `snapflow.exe`，
-//! 避免双击图标、开始菜单或登录自启时闪现临时控制台窗口（ConPTY）。
+//! 避免双击图标、开始菜单或登录自启时闪现临时控制台窗口（ConPTY），并在启动初期
+//! 保留短观察窗口捕获缺 DLL 等硬崩溃。
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const DESKTOP_LAUNCH_ENV: &str = "SNAPFLOW_DESKTOP_LAUNCH";
+const GUI_LAUNCHER_ENV: &str = "SNAPFLOW_GUI_LAUNCHER";
+const NO_ERROR_DIALOG_ENV: &str = "SNAPFLOW_NO_ERROR_DIALOG";
+
+/// `snapflow.exe` 已向用户弹出原生错误框时使用的约定退出码。
+const EXIT_CODE_REPORTED: i32 = 2;
+
+const EARLY_EXIT_WATCH_WINDOW: Duration = Duration::from_secs(2);
+const EARLY_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
+const STATUS_INVALID_IMAGE_FORMAT: u32 = 0xC000_007B;
+const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005;
 
 #[cfg(target_os = "windows")]
 const TARGET_BINARY_NAME: &str = "snapflow.exe";
@@ -22,6 +37,7 @@ struct LaunchSpec {
     target: PathBuf,
     args: Vec<OsString>,
     set_desktop_launch_env: bool,
+    set_gui_launcher_env: bool,
 }
 
 fn resolve_target_binary(launcher_exe: &Path, target_name: &str) -> Result<PathBuf, String> {
@@ -48,7 +64,102 @@ fn build_launch_spec(
         target,
         args: raw_args,
         set_desktop_launch_env,
+        set_gui_launcher_env: true,
     })
+}
+
+fn expected_startup_log_path() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty());
+    let roaming = std::env::var_os("APPDATA").filter(|v| !v.is_empty());
+    startup_log_path_from_env(local.as_deref(), roaming.as_deref())
+}
+
+fn startup_log_path_from_env(
+    local_app_data: Option<&std::ffi::OsStr>,
+    app_data: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let base = local_app_data.or(app_data)?;
+    Some(
+        PathBuf::from(base)
+            .join("SnapFlow")
+            .join("Logs")
+            .join("startup.log"),
+    )
+}
+
+fn classify_early_exit(
+    code: Option<i32>,
+    target: &Path,
+    log_path: Option<&Path>,
+) -> Option<String> {
+    match code {
+        Some(0) | Some(EXIT_CODE_REPORTED) => None,
+        Some(raw) => {
+            let unsigned = raw as u32;
+            let headline = match unsigned {
+                STATUS_DLL_NOT_FOUND => {
+                    "SnapFlow 无法启动：缺少必要的运行库 DLL 文件（错误码 0xC0000135）。\n请重新安装 SnapFlow，或检查安装目录中的运行库 DLL 是否完整。".to_string()
+                }
+                STATUS_INVALID_IMAGE_FORMAT => {
+                    "SnapFlow 无法启动：可执行文件或运行库 DLL 架构不匹配或已损坏（错误码 0xC000007B）。\n请重新安装与当前 Windows 架构一致的版本。".to_string()
+                }
+                STATUS_ACCESS_VIOLATION => {
+                    "SnapFlow 启动时发生异常崩溃（访问冲突 0xC0000005）。\n请尝试重启电脑或重新安装 SnapFlow。".to_string()
+                }
+                101 => {
+                    "SnapFlow 启动时发生未预期的内部错误（退出码 101）。\n请在终端运行 `snapflow desktop start` 查看详细信息。".to_string()
+                }
+                _ => format!(
+                    "SnapFlow 启动后立即异常退出（退出码 {raw} / 0x{unsigned:08X}）。\n请在终端运行 `snapflow desktop start` 查看详细输出。"
+                ),
+            };
+            Some(append_paths(headline, target, log_path))
+        }
+        None => Some(append_paths(
+            "SnapFlow 启动后被系统意外终止。\n请在终端运行 `snapflow desktop start` 查看详细输出。"
+                .to_string(),
+            target,
+            log_path,
+        )),
+    }
+}
+
+fn append_paths(mut message: String, target: &Path, log_path: Option<&Path>) -> String {
+    message.push_str(&format!("\n\n程序路径：\n{}", target.display()));
+    if let Some(log) = log_path {
+        message.push_str(&format!("\n\n如已生成启动日志，可查看：\n{}", log.display()));
+    }
+    message
+}
+
+fn observe_early_exit(
+    child: &mut Child,
+    target: &Path,
+    window: Duration,
+    poll_interval: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + window;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let log_path = expected_startup_log_path();
+                if let Some(message) =
+                    classify_early_exit(status.code(), target, log_path.as_deref())
+                {
+                    return Err(message);
+                }
+                return Ok(());
+            }
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(());
+                }
+                thread::sleep(poll_interval.min(deadline - now));
+            }
+            Err(_) => return Ok(()),
+        }
+    }
 }
 
 fn spawn_target(spec: &LaunchSpec) -> Result<(), String> {
@@ -60,6 +171,7 @@ fn spawn_target(spec: &LaunchSpec) -> Result<(), String> {
     }
 
     let mut command = Command::new(&spec.target);
+    // 保持标准流重定向到空设备，避免启动器在观察窗口结束后退出导致子进程写管道触发 BrokenPipe。
     command
         .args(&spec.args)
         .stdin(Stdio::null())
@@ -69,26 +181,67 @@ fn spawn_target(spec: &LaunchSpec) -> Result<(), String> {
     if spec.set_desktop_launch_env {
         command.env(DESKTOP_LAUNCH_ENV, "1");
     }
+    if spec.set_gui_launcher_env {
+        command.env(GUI_LAUNCHER_ENV, "1");
+    }
 
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        suppress_loader_error_dialogs();
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    command
+    let mut child = command
         .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("Failed to start {}:\n{error}", spec.target.display()))
+        .map_err(|error| format!("Failed to start {}:\n{error}", spec.target.display()))?;
+
+    observe_early_exit(
+        &mut child,
+        &spec.target,
+        EARLY_EXIT_WATCH_WINDOW,
+        EARLY_EXIT_POLL_INTERVAL,
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn suppress_loader_error_dialogs() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetErrorMode};
+    // 抑制 Windows 加载器在缺 DLL 等硬错误时先弹系统英文框；该错误模式由子进程继承，
+    // 统一由 snapflow-gui 弹出中文 MessageBoxW。
+    // SAFETY: SetErrorMode 为无指针参数的进程级 Win32 API。
+    unsafe {
+        let previous = SetErrorMode(SEM_FAILCRITICALERRORS);
+        SetErrorMode(previous | SEM_FAILCRITICALERRORS);
+    }
+}
+
+fn parse_truthy_env(value: Option<&str>) -> bool {
+    matches!(
+        value.map(str::trim),
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true")
+    )
+}
+
+fn dialogs_suppressed() -> bool {
+    let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty());
+    let opt_out = parse_truthy_env(std::env::var(NO_ERROR_DIALOG_ENV).ok().as_deref());
+    ci || opt_out
 }
 
 #[cfg(target_os = "windows")]
 fn report_error(message: &str) {
+    if dialogs_suppressed() {
+        eprintln!("snapflow-gui: {message}");
+        return;
+    }
     use std::ptr::null_mut;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    };
 
-    let wide_title: Vec<u16> = "SnapFlow"
+    let wide_title: Vec<u16> = "SnapFlow 无法启动"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -99,13 +252,14 @@ fn report_error(message: &str) {
             null_mut(),
             wide_msg.as_ptr(),
             wide_title.as_ptr(),
-            MB_OK | MB_ICONERROR,
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
         );
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 fn report_error(message: &str) {
+    let _ = dialogs_suppressed();
     eprintln!("snapflow-gui: {message}");
 }
 
@@ -130,6 +284,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn empty_args_launches_sibling_binary_with_desktop_launch_env() {
@@ -138,6 +293,7 @@ mod tests {
         assert_eq!(spec.target, PathBuf::from("/opt/SnapFlow/snapflow.exe"));
         assert!(spec.args.is_empty());
         assert!(spec.set_desktop_launch_env);
+        assert!(spec.set_gui_launcher_env);
     }
 
     #[test]
@@ -148,6 +304,7 @@ mod tests {
         assert_eq!(spec.target, PathBuf::from("/opt/SnapFlow/snapflow.exe"));
         assert_eq!(spec.args, args);
         assert!(!spec.set_desktop_launch_env);
+        assert!(spec.set_gui_launcher_env);
     }
 
     #[test]
@@ -156,8 +313,78 @@ mod tests {
             target: PathBuf::from("/nonexistent/snapflow-missing/snapflow.exe"),
             args: Vec::new(),
             set_desktop_launch_env: true,
+            set_gui_launcher_env: true,
         };
         let err = spawn_target(&spec).unwrap_err();
         assert!(err.contains("was not found"));
+    }
+
+    #[test]
+    fn classify_early_exit_ignores_clean_and_reported_exits_and_explains_crashes() {
+        let target = Path::new(r"C:\Program Files\SnapFlow\snapflow.exe");
+        let log = Path::new(r"C:\Users\t\AppData\Local\SnapFlow\Logs\startup.log");
+
+        assert!(classify_early_exit(Some(0), target, Some(log)).is_none());
+        assert!(classify_early_exit(Some(EXIT_CODE_REPORTED), target, Some(log)).is_none());
+
+        let dll = classify_early_exit(Some(STATUS_DLL_NOT_FOUND as i32), target, Some(log))
+            .expect("missing DLL should report");
+        assert!(dll.contains("0xC0000135"));
+        assert!(dll.contains("DLL"));
+        assert!(dll.contains("startup.log"));
+
+        let bad_img =
+            classify_early_exit(Some(STATUS_INVALID_IMAGE_FORMAT as i32), target, Some(log))
+                .expect("invalid image format should report");
+        assert!(bad_img.contains("0xC000007B"));
+
+        let av = classify_early_exit(Some(STATUS_ACCESS_VIOLATION as i32), target, None)
+            .expect("access violation should report");
+        assert!(av.contains("0xC0000005"));
+        assert!(!av.contains("startup.log"));
+
+        let panic = classify_early_exit(Some(101), target, Some(log))
+            .expect("panic exit code should report");
+        assert!(panic.contains("101"));
+
+        let generic = classify_early_exit(Some(1), target, Some(log))
+            .expect("unexpected exit 1 should report");
+        assert!(generic.contains("退出码 1"));
+    }
+
+    #[test]
+    fn startup_log_path_prefers_local_appdata_and_falls_back_to_appdata() {
+        assert_eq!(
+            startup_log_path_from_env(
+                Some(OsStr::new(r"C:\Local")),
+                Some(OsStr::new(r"C:\Roaming")),
+            ),
+            Some(
+                PathBuf::from(r"C:\Local")
+                    .join("SnapFlow")
+                    .join("Logs")
+                    .join("startup.log")
+            )
+        );
+        assert_eq!(
+            startup_log_path_from_env(None, Some(OsStr::new(r"C:\Roaming"))),
+            Some(
+                PathBuf::from(r"C:\Roaming")
+                    .join("SnapFlow")
+                    .join("Logs")
+                    .join("startup.log")
+            )
+        );
+        assert_eq!(startup_log_path_from_env(None, None), None);
+    }
+
+    #[test]
+    fn parse_truthy_env_is_case_insensitive() {
+        assert!(parse_truthy_env(Some("1")));
+        assert!(parse_truthy_env(Some(" true ")));
+        assert!(parse_truthy_env(Some("TrUe")));
+        assert!(!parse_truthy_env(Some("0")));
+        assert!(!parse_truthy_env(Some("false")));
+        assert!(!parse_truthy_env(None));
     }
 }
