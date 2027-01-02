@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::capture::{CaptureError, CaptureTimings, DisplayInfo, Frame};
 use crate::console::ModelDownloadInfo;
+use crate::model::ModelRuntimeState;
 use crate::pipeline::OcrReady;
 use crate::platform::contract::{
     CapturedHotkey, DisplaySnapshot, HotkeyEvent, OverlayEvent, OverlayPixels, TrayAction,
@@ -68,6 +69,8 @@ pub enum AppEvent {
         outcome: Result<std::path::PathBuf, String>,
     },
     ModelsInspected(ModelInspectionResult),
+    OcrRuntimeState(ModelRuntimeState),
+    TranslateRuntimeState(ModelRuntimeState),
 }
 
 thread_local! {

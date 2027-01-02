@@ -1,0 +1,51 @@
+import { Theme } from "../theme.slint";
+
+/// 运行态状态徽标：0=未加载，1=加载中，2=已加载，3=加载失败。
+export component StatusBadge inherits Rectangle {
+    in property <int> kind: 0;
+    in property <string> label: "未加载";
+
+    height: 22px;
+    width: min(320px, badge-layout.preferred-width);
+    background: root.kind == 2
+        ? Theme.primary-soft
+        : (root.kind == 3 ? Theme.danger-soft : Theme.bg);
+    border-width: 1px;
+    border-color: root.kind == 3
+        ? Theme.danger
+        : (root.kind == 1 || root.kind == 2 ? Theme.primary : Theme.accent);
+    border-radius: Theme.radius-control;
+
+    badge-layout := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 9px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: root.kind == 2
+                ? Theme.primary
+                : (root.kind == 3
+                    ? Theme.danger
+                    : (root.kind == 1 ? Theme.clear : Theme.accent));
+            border-width: root.kind == 1 ? 1.5px : 0px;
+            border-color: Theme.primary;
+        }
+
+        Text {
+            text: root.label;
+            color: root.kind == 3
+                ? Theme.danger
+                : (root.kind == 2 ? Theme.text : Theme.primary);
+            font-family: Theme.font-ui;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+}

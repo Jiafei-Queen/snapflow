@@ -132,6 +132,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             file: "console-models.png",
         },
         PreviewCase::Console {
+            setup: console_models_lifecycle,
+            file: "console-models-lifecycle.png",
+        },
+        PreviewCase::Console {
+            setup: console_models_lifecycle_both_idle,
+            file: "console-models-lifecycle-both-idle.png",
+        },
+        PreviewCase::Console {
             setup: console_diagnostics,
             file: "console-diagnostics.png",
         },
@@ -561,7 +569,7 @@ fn set_console_base(console: &ConsoleWindow) {
     console.set_inference_threads_default(7);
     console.set_inference_threads_max(14);
     console.set_diagnostics_text(
-        "SnapFlow 0.1.0\n系统：macOS 14.5 aarch64\n配置：~/.config/snapflow/config.toml（已加载）\n屏幕录制权限：已授权\n模型目录：/Users/you/Code/snapflow/models/pp-ocrv6-small/1.0.0\n模型状态：已就绪（PP-OCRv6 small 1.0.0）\n翻译目标语言：中文（zh）\n翻译模型目录：/Users/you/.config/snapflow/models\n翻译模型状态：en-zh：已就绪（opus-mt-en-zh 1.0.0）；zh-en：未安装\n推理线程：自动（7 线程）\n热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）\n登录时启动：关闭"
+        "SnapFlow 0.1.0\n系统：macOS 14.5 aarch64\n配置：~/.config/snapflow/config.toml（已加载）\n屏幕录制权限：已授权\n模型目录：/Users/you/Code/snapflow/models/pp-ocrv6-small/1.0.0\n模型状态：已就绪（PP-OCRv6 small 1.0.0）\nOCR 推理设备：CPU（默认）\nOCR 加载/释放策略：启动时预加载 / 空闲 5 分钟后释放\n翻译目标语言：中文（zh）\n翻译模型目录：/Users/you/.config/snapflow/models\n翻译模型状态：en-zh：已就绪（opus-mt-en-zh 1.0.0）；zh-en：未安装\n翻译加载/释放策略：懒加载 / 用完即释放\n推理线程：自动（7 线程）\n热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）\n登录时启动：关闭"
             .into(),
     );
 }
@@ -587,6 +595,7 @@ fn console_overview(console: &ConsoleWindow) {
 fn console_models(console: &ConsoleWindow) {
     set_console_base(console);
     console.set_page(2);
+    console.set_models_tab(0);
     console.set_onboarding_active(false);
     let items = vec![
         ModelItem {
@@ -647,6 +656,42 @@ fn console_models(console: &ConsoleWindow) {
     console.set_translate_models_note(
         "翻译模型目录：/Users/you/.config/snapflow/models（目标：中文）".into(),
     );
+}
+
+fn console_models_lifecycle(console: &ConsoleWindow) {
+    set_console_base(console);
+    console.set_page(2);
+    console.set_models_tab(1);
+    console.set_onboarding_active(false);
+    console.set_ocr_runtime_kind(2);
+    console.set_ocr_runtime_label("已加载 · pp-ocrv6-small".into());
+    console.set_ocr_can_preload(true);
+    console.set_ocr_load_eager(true);
+    console.set_ocr_startup_description(
+        "开启：常驻启动时在后台预加载当前模型（pp-ocrv6-small）".into(),
+    );
+    console.set_ocr_retention("idle".into());
+    console.set_ocr_idle_timeout_secs(300);
+
+    console.set_translate_runtime_kind(0);
+    console.set_translate_runtime_label("未加载".into());
+    console.set_translate_can_preload(true);
+    console.set_translate_load_eager(false);
+    console.set_translate_startup_description("关闭（懒加载）：首次执行翻译时再加载模型".into());
+    console.set_translate_retention("immediate".into());
+    console.set_translate_idle_timeout_secs(900);
+}
+
+fn console_models_lifecycle_both_idle(console: &ConsoleWindow) {
+    console_models_lifecycle(console);
+    console.set_translate_runtime_kind(1);
+    console.set_translate_runtime_label("加载中…".into());
+    console.set_translate_load_eager(true);
+    console.set_translate_startup_description(
+        "开启：常驻启动时预加载主方向 en-zh（目标语言：中文）".into(),
+    );
+    console.set_translate_retention("idle".into());
+    console.set_translate_idle_timeout_secs(1800);
 }
 
 fn console_settings(console: &ConsoleWindow) {

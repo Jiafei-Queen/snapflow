@@ -5,6 +5,7 @@ mod console_ui;
 mod events;
 mod hotkeys_ui;
 mod model_inspector;
+mod model_lifecycle_ui;
 mod models_ui;
 pub mod permission;
 mod permission_ui;
@@ -27,7 +28,9 @@ use crate::capture::{CaptureTarget, LogicalRect};
 use crate::config::{self, Config};
 use crate::console::{ConsolePage, ModelStatus, OnboardingStep};
 use crate::hotkey::{HotkeyAction, HotkeyBindings, parse_bindings};
-use crate::model::{ModelLifecycleConfig, StartupLoadPolicy, store as model_store};
+use crate::model::{
+    ModelLifecycleConfig, ModelRuntimeState, StartupLoadPolicy, store as model_store,
+};
 use crate::ocr::OcrDeviceOverride;
 use crate::pipeline::{OcrWorker, default_model_dir};
 use crate::platform;
@@ -362,6 +365,7 @@ fn run(
         ModelLifecycleConfig::default()
     };
     let ocr_sink = sink.clone();
+    let ocr_state_sink = sink.clone();
     let initial_use_gpu = ocr_device.resolve(config.general.ocr_use_gpu);
     let ocr_worker = OcrWorker::spawn_with_lifecycle(
         default_model_dir()?,
@@ -371,7 +375,9 @@ fn run(
         move |ready| {
             ocr_sink.emit(AppEvent::OcrReady(ready));
         },
-        |_| {},
+        move |state| {
+            ocr_state_sink.emit(AppEvent::OcrRuntimeState(state));
+        },
     )?;
     parse_translate_config(&config).map_err(|message| {
         Box::new(std::io::Error::new(
@@ -386,12 +392,13 @@ fn run(
         ModelLifecycleConfig::default()
     };
     let translate_sink = sink.clone();
+    let translate_state_sink = sink.clone();
     let translate_worker = TranslateWorker::spawn_with_lifecycle(
         translate_root,
         inference_threads,
         translate_lifecycle,
         move |ready| translate_sink.emit(AppEvent::TranslateReady(ready)),
-        |_| {},
+        move |state| translate_state_sink.emit(AppEvent::TranslateRuntimeState(state)),
     )?;
 
     let app = Rc::new(RefCell::new(App::new(
@@ -560,6 +567,9 @@ struct App {
     diag: SessionDiag,
     console_visible: bool,
     console_page: ConsolePage,
+    models_tab: i32,
+    ocr_runtime_state: ModelRuntimeState,
+    translate_runtime_state: ModelRuntimeState,
     console_onboarding: Option<OnboardingStep>,
     onboarding_offered: bool,
     hotkey_capture: Option<HotkeyAction>,
@@ -663,6 +673,9 @@ impl App {
             diag: SessionDiag::default(),
             console_visible: false,
             console_page: ConsolePage::Overview,
+            models_tab: 0,
+            ocr_runtime_state: ModelRuntimeState::Unloaded,
+            translate_runtime_state: ModelRuntimeState::Unloaded,
             console_onboarding: None,
             onboarding_offered: false,
             hotkey_capture: None,
@@ -786,6 +799,12 @@ impl App {
             }
             AppEvent::ModelsInspected(result) => {
                 self.handle_models_inspected(result);
+            }
+            AppEvent::OcrRuntimeState(state) => {
+                self.handle_ocr_runtime_state(state);
+            }
+            AppEvent::TranslateRuntimeState(state) => {
+                self.handle_translate_runtime_state(state);
             }
         }
     }

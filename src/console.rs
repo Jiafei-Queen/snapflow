@@ -114,9 +114,11 @@ pub struct DiagnosticsInfo<'a> {
     pub model_path: &'a str,
     pub model_status: &'a str,
     pub ocr_device: &'a str,
+    pub ocr_lifecycle: &'a str,
     pub translate_target: &'a str,
     pub translate_models_root: &'a str,
     pub translate_models_status: &'a str,
+    pub translate_lifecycle: &'a str,
     pub inference_threads: &'a str,
     pub hotkeys: &'a str,
     pub hotkeys_paused: bool,
@@ -133,9 +135,11 @@ pub fn diagnostics_text(info: &DiagnosticsInfo<'_>) -> String {
         format!("模型目录：{}", info.model_path),
         format!("模型状态：{}", info.model_status),
         format!("OCR 推理设备：{}", info.ocr_device),
+        format!("OCR 加载/释放策略：{}", info.ocr_lifecycle),
         format!("翻译目标语言：{}", info.translate_target),
         format!("翻译模型目录：{}", info.translate_models_root),
         format!("翻译模型状态：{}", info.translate_models_status),
+        format!("翻译加载/释放策略：{}", info.translate_lifecycle),
         format!("推理线程：{}", info.inference_threads),
         format!(
             "热键：{}（{}）",
@@ -515,9 +519,11 @@ mod tests {
             model_path: "/tmp/model",
             model_status: "已就绪（pp-ocrv6 1.0.0）",
             ocr_device: "CPU（默认）",
+            ocr_lifecycle: "懒加载 / 一直常驻",
             translate_target: "中文（zh）",
             translate_models_root: "/tmp/models",
             translate_models_status: "en-zh 已就绪；zh-en 未安装",
+            translate_lifecycle: "启动时预加载 / 空闲 5 分钟后释放",
             inference_threads: "自动（7 线程）",
             hotkeys: "OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>",
             hotkeys_paused: false,
@@ -526,10 +532,12 @@ mod tests {
         });
         assert!(text.contains("SnapFlow 0.1.0"));
         assert!(text.contains("OCR 推理设备：CPU（默认）"));
+        assert!(text.contains("OCR 加载/释放策略：懒加载 / 一直常驻"));
         assert!(text.contains("热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）"));
         assert!(text.contains("翻译目标语言：中文（zh）"));
         assert!(text.contains("翻译模型目录：/tmp/models"));
         assert!(text.contains("翻译模型状态：en-zh 已就绪；zh-en 未安装"));
+        assert!(text.contains("翻译加载/释放策略：启动时预加载 / 空闲 5 分钟后释放"));
         assert!(text.contains("推理线程：自动（7 线程）"));
         assert!(text.contains("登录时启动：开启"));
         assert!(text.contains("最近错误：识别失败"));

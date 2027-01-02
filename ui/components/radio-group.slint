@@ -1,0 +1,54 @@
+import { Theme } from "../theme.slint";
+
+export component RadioOption inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 28px;
+    width: content.preferred-width;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: Theme.clear;
+
+    content := HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 4px;
+        spacing: 7px;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            background: Theme.bg;
+            border-width: 1.5px;
+            border-color: root.selected || touch.has-hover ? Theme.primary : Theme.accent;
+            animate border-color { duration: 100ms; }
+
+            if root.selected : Rectangle {
+                x: 4px;
+                y: 4px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: Theme.primary;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.selected || touch.has-hover ? Theme.text : Theme.primary;
+            font-family: Theme.font-ui;
+            font-size: 13px;
+            font-weight: root.selected ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}

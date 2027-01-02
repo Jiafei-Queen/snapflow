@@ -1,0 +1,73 @@
+import { Theme } from "../theme.slint";
+
+component TabItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    width: label-text.preferred-width + 20px;
+    background: Theme.clear;
+
+    label-text := Text {
+        x: 10px;
+        y: 0;
+        width: parent.width - 20px;
+        height: parent.height - 2px;
+        text: root.label;
+        color: root.active ? Theme.text : (touch.has-hover ? Theme.text : Theme.primary);
+        font-family: Theme.font-ui;
+        font-size: 13px;
+        font-weight: root.active ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        x: 0;
+        y: parent.height - 2px;
+        width: parent.width;
+        height: 2px;
+        background: root.active
+            ? Theme.primary
+            : (touch.has-hover ? Theme.accent : Theme.clear);
+        animate background { duration: 120ms; }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TabBar inherits Rectangle {
+    in property <[string]> tabs;
+    in property <int> active-index: 0;
+    callback selected(index: int);
+
+    height: 32px;
+    background: Theme.clear;
+
+    // 底部 1px 基线，选中项的 2px 指示条直接落在这条线上。
+    Rectangle {
+        x: 0;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.line;
+    }
+
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        spacing: 8px;
+        alignment: start;
+
+        for label[idx] in root.tabs : TabItem {
+            height: root.height;
+            label: label;
+            active: idx == root.active-index;
+            clicked => { root.selected(idx); }
+        }
+    }
+}

@@ -23,6 +23,7 @@ use crate::platform::{self, autostart};
 use crate::translate::Language;
 
 use super::events::AppEvent;
+use super::model_lifecycle_ui::lifecycle_summary;
 use super::{App, CONSOLE_HEIGHT, CONSOLE_WIDTH, TOAST_HOLD, dialog_position};
 
 impl App {
@@ -268,6 +269,7 @@ impl App {
         console.set_translate_model_dot(translate_dot);
         console.set_translate_model_status(self.translate_models_summary.clone().into());
         console.set_translate_model_ready(self.translate_models_ready);
+        self.sync_model_lifecycle_console();
         console.set_last_result_text(
             self.last_result
                 .clone()
@@ -395,6 +397,7 @@ impl App {
         let model_status = self.model_status.summary();
         let model_status = model_status.as_str();
         let ocr_device = self.ocr_device_summary();
+        let ocr_lifecycle = lifecycle_summary(self.config.models.ocr);
         let translate_target = match self.translate_target {
             Language::Zh => "中文（zh）".to_string(),
             Language::En => "English（en）".to_string(),
@@ -409,6 +412,7 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("；")
         };
+        let translate_lifecycle = lifecycle_summary(self.config.models.translate);
         let inference_threads = match self.config.general.threads {
             Some(threads) => format!("{threads} 线程"),
             None => format!("自动（{} 线程）", config::default_threads()),
@@ -431,9 +435,11 @@ impl App {
             model_path: &model_path,
             model_status,
             ocr_device: &ocr_device,
+            ocr_lifecycle: &ocr_lifecycle,
             translate_target: &translate_target,
             translate_models_root: &translate_models_root,
             translate_models_status: &translate_models_status,
+            translate_lifecycle: &translate_lifecycle,
             inference_threads: &inference_threads,
             hotkeys: &hotkeys,
             hotkeys_paused: self.hotkeys_paused,

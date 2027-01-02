@@ -282,6 +282,94 @@ fn wire_console_window(app: &Rc<RefCell<App>>, weak: &Weak<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_select_models_tab({
+        let weak = weak.clone();
+        move |index| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().select_models_tab(index);
+            }
+        }
+    });
+    app.borrow().console_window.on_set_ocr_load_eager({
+        let weak = weak.clone();
+        move |eager| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_ocr_load_eager(eager);
+            }
+        }
+    });
+    app.borrow().console_window.on_set_ocr_retention({
+        let weak = weak.clone();
+        move |policy| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_ocr_retention(&policy);
+            }
+        }
+    });
+    app.borrow().console_window.on_set_ocr_idle_timeout({
+        let weak = weak.clone();
+        move |secs| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_ocr_idle_timeout_secs(secs);
+            }
+        }
+    });
+    app.borrow().console_window.on_preload_ocr_now({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().preload_ocr_now();
+            }
+        }
+    });
+    app.borrow().console_window.on_unload_ocr_now({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().unload_ocr_now();
+            }
+        }
+    });
+    app.borrow().console_window.on_set_translate_load_eager({
+        let weak = weak.clone();
+        move |eager| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_translate_load_eager(eager);
+            }
+        }
+    });
+    app.borrow().console_window.on_set_translate_retention({
+        let weak = weak.clone();
+        move |policy| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_translate_retention(&policy);
+            }
+        }
+    });
+    app.borrow().console_window.on_set_translate_idle_timeout({
+        let weak = weak.clone();
+        move |secs| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_translate_idle_timeout_secs(secs);
+            }
+        }
+    });
+    app.borrow().console_window.on_preload_translate_now({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().preload_translate_now();
+            }
+        }
+    });
+    app.borrow().console_window.on_unload_translate_now({
+        let weak = weak.clone();
+        move || {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().unload_translate_now();
+            }
+        }
+    });
     app.borrow().console_window.on_open_config_folder({
         let weak = weak.clone();
         move || {

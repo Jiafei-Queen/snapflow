@@ -1,0 +1,250 @@
+import { Theme } from "../theme.slint";
+import { ActionButton } from "../components/action-button.slint";
+import { DurationSlider } from "../components/duration-slider.slint";
+import { RadioOption } from "../components/radio-group.slint";
+import { StatusBadge } from "../components/status-badge.slint";
+import { ToggleSwitch } from "../components/toggle-switch.slint";
+
+export component ModelLifecycleCard inherits Rectangle {
+    in property <string> title: "";
+    in property <int> runtime-kind: 0;
+    in property <string> runtime-label: "未加载";
+    in property <bool> can-preload: true;
+    in property <bool> load-eager: false;
+    in property <string> startup-description: "";
+    in property <string> retention: "always";
+    in property <int> idle-timeout-secs: 300;
+
+    callback set-load-eager(eager: bool);
+    callback set-retention(policy: string);
+    callback set-idle-timeout(secs: int);
+    callback preload-now();
+    callback unload-now();
+
+    height: root.retention == "idle" ? 203px : 181px;
+    background: Theme.bg;
+    border-width: 1px;
+    border-color: Theme.accent;
+
+    VerticalLayout {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        spacing: 0px;
+
+        // 顶部状态栏：模型域名称 + 运行态徽标 + 单一上下文操作
+        Rectangle {
+            height: 44px;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                x: 16px;
+                y: 0;
+                width: parent.width - 32px;
+                height: parent.height;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                StatusBadge {
+                    kind: root.runtime-kind;
+                    label: root.runtime-label;
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.clear;
+                }
+
+                if root.runtime-kind == 2 : ActionButton {
+                    label: "释放内存";
+                    clicked => { root.unload-now(); }
+                }
+
+                if root.runtime-kind == 1 : ActionButton {
+                    label: "加载中…";
+                    enabled: false;
+                }
+
+                if root.runtime-kind != 1 && root.runtime-kind != 2 : ActionButton {
+                    label: "立即预加载";
+                    enabled: root.can-preload;
+                    clicked => { root.preload-now(); }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+
+        // 启动时预加载（滑动开关）
+        Rectangle {
+            height: 50px;
+            background: Theme.clear;
+
+            HorizontalLayout {
+                x: 16px;
+                y: 6px;
+                width: parent.width - 32px;
+                height: parent.height - 12px;
+                spacing: 12px;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    alignment: center;
+
+                    Text {
+                        text: "启动时预加载";
+                        color: Theme.text;
+                        font-family: Theme.font-ui;
+                        font-size: 13px;
+                        font-weight: 600;
+                    }
+
+                    Text {
+                        text: root.startup-description;
+                        color: Theme.primary;
+                        font-family: Theme.font-ui;
+                        font-size: 11px;
+                        font-weight: 400;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+
+                ToggleSwitch {
+                    checked: root.load-eager;
+                    toggled => { root.set-load-eager(!root.load-eager); }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 16px;
+            width: parent.width - 32px;
+            height: 1px;
+            background: Theme.line;
+        }
+
+        // 释放策略（单选组）
+        Rectangle {
+            height: 46px;
+            background: Theme.clear;
+
+            HorizontalLayout {
+                x: 16px;
+                y: 0;
+                width: parent.width - 32px;
+                height: parent.height;
+                spacing: 12px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "释放策略";
+                    color: Theme.text;
+                    font-family: Theme.font-ui;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+
+                HorizontalLayout {
+                    spacing: 18px;
+                    cross-axis-alignment: center;
+
+                    RadioOption {
+                        label: "一直常驻";
+                        selected: root.retention == "always";
+                        clicked => { root.set-retention("always"); }
+                    }
+
+                    RadioOption {
+                        label: "空闲后释放";
+                        selected: root.retention == "idle";
+                        clicked => { root.set-retention("idle"); }
+                    }
+
+                    RadioOption {
+                        label: "用完即释放";
+                        selected: root.retention == "immediate";
+                        clicked => { root.set-retention("immediate"); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 16px;
+            width: parent.width - 32px;
+            height: 1px;
+            background: Theme.line;
+        }
+
+        // 策略详情：idle 时展示刻度滑块与数值输入框，其他模式展示策略说明
+        if root.retention == "idle" : Rectangle {
+            height: 58px;
+            background: Theme.clear;
+
+            HorizontalLayout {
+                x: 16px;
+                y: 6px;
+                width: parent.width - 32px;
+                height: parent.height - 12px;
+                spacing: 14px;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "空闲时长";
+                    color: Theme.primary;
+                    font-family: Theme.font-ui;
+                    font-size: 12px;
+                    font-weight: 600;
+                    width: 56px;
+                    vertical-alignment: center;
+                }
+
+                DurationSlider {
+                    horizontal-stretch: 1;
+                    value-secs: root.idle-timeout-secs;
+                    commit-secs(secs) => { root.set-idle-timeout(secs); }
+                }
+            }
+        }
+
+        if root.retention != "idle" : Rectangle {
+            height: 36px;
+            background: Theme.clear;
+
+            Text {
+                x: 16px;
+                y: 0;
+                width: parent.width - 32px;
+                height: parent.height;
+                text: root.retention == "immediate"
+                    ? "每次推理完成后立即释放内存；再次使用时重新加载。"
+                    : "加载后持续常驻内存，直到切换模型、修改推理设置或手动释放。";
+                color: Theme.primary;
+                font-family: Theme.font-ui;
+                font-size: 12px;
+                font-weight: 400;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+        }
+    }
+}

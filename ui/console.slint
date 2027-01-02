@@ -41,6 +41,21 @@ export component ConsoleWindow inherits Window {
     in property <string> translate-models-note;
     in property <bool> translate-models-overridden;
     in property <[ModelItem]> translate-model-items;
+    in property <int> models-tab: 0;
+    in property <int> ocr-runtime-kind: 0;
+    in property <string> ocr-runtime-label: "未加载";
+    in property <bool> ocr-can-preload: false;
+    in property <bool> ocr-load-eager: false;
+    in property <string> ocr-startup-description;
+    in property <string> ocr-retention: "always";
+    in property <int> ocr-idle-timeout-secs: 300;
+    in property <int> translate-runtime-kind: 0;
+    in property <string> translate-runtime-label: "未加载";
+    in property <bool> translate-can-preload: false;
+    in property <bool> translate-load-eager: false;
+    in property <string> translate-startup-description;
+    in property <string> translate-retention: "always";
+    in property <int> translate-idle-timeout-secs: 300;
     in property <string> last-result-text;
 
     in property <string> hotkey-clipboard-text;
@@ -97,6 +112,17 @@ export component ConsoleWindow inherits Window {
     callback download-translate-model(pair: string);
     callback remove-translate-model(pair: string);
     callback set-translate-target(target: string);
+    callback select-models-tab(index: int);
+    callback set-ocr-load-eager(eager: bool);
+    callback set-ocr-retention(policy: string);
+    callback set-ocr-idle-timeout(secs: int);
+    callback preload-ocr-now();
+    callback unload-ocr-now();
+    callback set-translate-load-eager(eager: bool);
+    callback set-translate-retention(policy: string);
+    callback set-translate-idle-timeout(secs: int);
+    callback preload-translate-now();
+    callback unload-translate-now();
     callback toggle-open-console();
     callback toggle-launch-at-login();
     callback toggle-ocr-use-gpu();
@@ -456,6 +482,7 @@ export component ConsoleWindow inherits Window {
                 y: 0;
                 width: parent.width;
                 height: parent.height;
+                active-tab: root.models-tab;
                 models-note: root.models-note;
                 models-overridden: root.models-overridden;
                 model-items: root.model-items;
@@ -463,12 +490,37 @@ export component ConsoleWindow inherits Window {
                 translate-models-note: root.translate-models-note;
                 translate-models-overridden: root.translate-models-overridden;
                 translate-model-items: root.translate-model-items;
+                ocr-runtime-kind: root.ocr-runtime-kind;
+                ocr-runtime-label: root.ocr-runtime-label;
+                ocr-can-preload: root.ocr-can-preload;
+                ocr-load-eager: root.ocr-load-eager;
+                ocr-startup-description: root.ocr-startup-description;
+                ocr-retention: root.ocr-retention;
+                ocr-idle-timeout-secs: root.ocr-idle-timeout-secs;
+                translate-runtime-kind: root.translate-runtime-kind;
+                translate-runtime-label: root.translate-runtime-label;
+                translate-can-preload: root.translate-can-preload;
+                translate-load-eager: root.translate-load-eager;
+                translate-startup-description: root.translate-startup-description;
+                translate-retention: root.translate-retention;
+                translate-idle-timeout-secs: root.translate-idle-timeout-secs;
+                select-tab(index) => { root.select-models-tab(index); }
                 download-model(tier) => { root.download-model(tier); }
                 remove-model(tier) => { root.remove-model(tier); }
                 activate-model(tier) => { root.activate-model(tier); }
                 download-translate-model(pair) => { root.download-translate-model(pair); }
                 remove-translate-model(pair) => { root.remove-translate-model(pair); }
                 set-translate-target(target) => { root.set-translate-target(target); }
+                set-ocr-load-eager(eager) => { root.set-ocr-load-eager(eager); }
+                set-ocr-retention(policy) => { root.set-ocr-retention(policy); }
+                set-ocr-idle-timeout(secs) => { root.set-ocr-idle-timeout(secs); }
+                preload-ocr-now => { root.preload-ocr-now(); }
+                unload-ocr-now => { root.unload-ocr-now(); }
+                set-translate-load-eager(eager) => { root.set-translate-load-eager(eager); }
+                set-translate-retention(policy) => { root.set-translate-retention(policy); }
+                set-translate-idle-timeout(secs) => { root.set-translate-idle-timeout(secs); }
+                preload-translate-now => { root.preload-translate-now(); }
+                unload-translate-now => { root.unload-translate-now(); }
             }
 
             // 诊断

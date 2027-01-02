@@ -1,0 +1,327 @@
+import { Theme } from "../theme.slint";
+
+/// 闲置释放时长组合控件：7 档刻度滑块 + 可编辑数值输入框（支持分钟/秒切换）。
+export component DurationSlider inherits Rectangle {
+    in property <int> value-secs: 300;
+    in property <bool> enabled: true;
+    callback commit-secs(secs: int);
+
+    // 7 个符合人体工学感知的刻度档位（秒）。
+    property <[int]> stops: [30, 60, 300, 900, 1800, 3600, 7200];
+    property <[string]> stop-labels: ["30秒", "1分", "5分", "15分", "30分", "1时", "2时"];
+
+    // 拖拽预览状态：拖动过程中实时移动滑块和数字，松手时再统一提交写盘。
+    property <bool> dragging: false;
+    property <int> drag-secs: root.value-secs;
+    property <int> effective-secs: root.dragging ? root.drag-secs : root.value-secs;
+
+    // 数字输入框当前编辑单位：true=秒，false=分钟。
+    property <bool> unit-seconds: mod(root.value-secs, 60) != 0 || root.value-secs < 60;
+    property <string> draft-text: root.format-field(root.value-secs, root.unit-seconds);
+    property <bool> draft-dirty: false;
+
+    function format-field(secs: int, use-secs: bool) -> string {
+        if (use-secs) {
+            return "\{secs}";
+        }
+        return "\{max(1, round(secs / 60))}";
+    }
+
+    // 把任意秒数分段线性映射到 [0.0, 1.0]，使非刻度自定义值也能准确落在滑轨位置上。
+    function secs-to-ratio(secs: int) -> float {
+        if (secs <= 30) { return 0.0; }
+        if (secs <= 60) { return (secs - 30) / 30.0 / 6.0; }
+        if (secs <= 300) { return (1.0 + (secs - 60) / 240.0) / 6.0; }
+        if (secs <= 900) { return (2.0 + (secs - 300) / 600.0) / 6.0; }
+        if (secs <= 1800) { return (3.0 + (secs - 900) / 900.0) / 6.0; }
+        if (secs <= 3600) { return (4.0 + (secs - 1800) / 1800.0) / 6.0; }
+        if (secs <= 7200) { return (5.0 + (secs - 3600) / 3600.0) / 6.0; }
+        return 1.0;
+    }
+
+    function ratio-to-stop-secs(ratio: float) -> int {
+        if (ratio < 1.0 / 12.0) { return 30; }
+        if (ratio < 3.0 / 12.0) { return 60; }
+        if (ratio < 5.0 / 12.0) { return 300; }
+        if (ratio < 7.0 / 12.0) { return 900; }
+        if (ratio < 9.0 / 12.0) { return 1800; }
+        if (ratio < 11.0 / 12.0) { return 3600; }
+        return 7200;
+    }
+
+    function sync-field-from-value() {
+        root.unit-seconds = mod(root.value-secs, 60) != 0 || root.value-secs < 60;
+        root.draft-text = root.format-field(root.value-secs, root.unit-seconds);
+        root.draft-dirty = false;
+    }
+
+    function commit-draft() {
+        root.draft-dirty = false;
+        if (root.draft-text == "") {
+            root.sync-field-from-value();
+            return;
+        }
+        if (root.draft-text.is-float()) {
+            // Slint 的 to-float() 对纯数字输入安全；转成正整数秒并钳制在 1 秒..24 小时。
+            root.commit-numeric(round(root.draft-text.to-float()));
+        } else {
+            root.sync-field-from-value();
+        }
+    }
+
+    function commit-numeric(raw: int) {
+        if (raw <= 0) {
+            root.sync-field-from-value();
+            return;
+        }
+        if (root.unit-seconds) {
+            root.apply-clamped-secs(clamp(raw, 1, 86400));
+        } else {
+            root.apply-clamped-secs(clamp(raw * 60, 60, 86400));
+        }
+    }
+
+    function apply-clamped-secs(clamped: int) {
+        root.unit-seconds = mod(clamped, 60) != 0 || clamped < 60;
+        root.draft-text = root.format-field(clamped, root.unit-seconds);
+        root.commit-secs(clamped);
+    }
+
+    changed value-secs => {
+        if (!field-input.has-focus) {
+            root.sync-field-from-value();
+        }
+    }
+
+    height: 44px;
+    background: Theme.clear;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    HorizontalLayout {
+        spacing: 16px;
+        cross-axis-alignment: center;
+
+        // 左侧：滑轨 + 刻度线 + 刻度标签
+        slider-area := Rectangle {
+            horizontal-stretch: 1;
+            height: 44px;
+            background: Theme.clear;
+
+            property <length> pad: 10px;
+            property <length> track-w: max(1px, self.width - 2 * self.pad);
+            property <float> ratio: root.secs-to-ratio(root.effective-secs);
+
+            // 背景轨道
+            Rectangle {
+                x: slider-area.pad;
+                y: 11px;
+                width: slider-area.track-w;
+                height: 4px;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.accent;
+            }
+
+            // 已填充轨道
+            Rectangle {
+                x: slider-area.pad;
+                y: 11px;
+                width: slider-area.track-w * slider-area.ratio;
+                height: 4px;
+                background: Theme.primary;
+            }
+
+            // 7 档刻度竖线
+            for stop[idx] in root.stops : Rectangle {
+                x: slider-area.pad + slider-area.track-w * (idx / 6.0) - 0.5px;
+                y: 19px;
+                width: 1px;
+                height: 4px;
+                background: root.effective-secs >= stop ? Theme.primary : Theme.accent;
+            }
+
+            // 滑块手柄
+            Rectangle {
+                x: slider-area.pad + slider-area.track-w * slider-area.ratio - 6px;
+                y: 6px;
+                width: 12px;
+                height: 14px;
+                background: root.dragging || track-touch.has-hover ? Theme.primary-hover : Theme.primary;
+                border-width: 1px;
+                border-color: Theme.text;
+
+                Rectangle {
+                    x: 4px;
+                    y: 3px;
+                    width: 2px;
+                    height: 6px;
+                    background: Theme.bg;
+                }
+            }
+
+            // 滑轨与刻度交互区域
+            track-touch := TouchArea {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 24px;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+
+                pointer-event(event) => {
+                    if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                        field-input.clear-focus();
+                        root.dragging = true;
+                        root.drag-secs = root.ratio-to-stop-secs(
+                            clamp((self.mouse-x - slider-area.pad) / slider-area.track-w, 0.0, 1.0)
+                        );
+                        root.unit-seconds = mod(root.drag-secs, 60) != 0 || root.drag-secs < 60;
+                        root.draft-text = root.format-field(root.drag-secs, root.unit-seconds);
+                    } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                        if (root.dragging) {
+                            root.dragging = false;
+                            if (event.kind == PointerEventKind.up) {
+                                root.commit-secs(root.drag-secs);
+                            } else {
+                                root.sync-field-from-value();
+                            }
+                        }
+                    }
+                }
+
+                moved => {
+                    if (root.dragging) {
+                        root.drag-secs = root.ratio-to-stop-secs(
+                            clamp((self.mouse-x - slider-area.pad) / slider-area.track-w, 0.0, 1.0)
+                        );
+                        root.unit-seconds = mod(root.drag-secs, 60) != 0 || root.drag-secs < 60;
+                        root.draft-text = root.format-field(root.drag-secs, root.unit-seconds);
+                    }
+                }
+            }
+
+            // 底部刻度文字（点击也可直达该档位）
+            for label[idx] in root.stop-labels : TouchArea {
+                x: slider-area.pad + slider-area.track-w * (idx / 6.0) - 20px;
+                y: 25px;
+                width: 40px;
+                height: 18px;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: label;
+                    color: root.effective-secs == root.stops[idx]
+                        ? Theme.text
+                        : (parent.has-hover ? Theme.text : Theme.primary);
+                    font-family: Theme.font-ui;
+                    font-size: 10px;
+                    font-weight: root.effective-secs == root.stops[idx] ? 600 : 400;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                clicked => {
+                    field-input.clear-focus();
+                    root.commit-secs(root.stops[idx]);
+                }
+            }
+        }
+
+        // 右侧：可编辑数值输入框 + 分钟/秒单位切换
+        Rectangle {
+            width: 106px;
+            height: 28px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: field-input.has-focus ? Theme.primary : Theme.accent;
+
+            HorizontalLayout {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                spacing: 0px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.clear;
+
+                    field-input := TextInput {
+                        x: 6px;
+                        y: 0;
+                        width: parent.width - 12px;
+                        height: parent.height;
+                        text <=> root.draft-text;
+                        enabled: root.enabled;
+                        single-line: true;
+                        input-type: InputType.number;
+                        color: Theme.text;
+                        selection-background-color: Theme.primary;
+                        selection-foreground-color: Theme.bg;
+                        font-family: Theme.font-readout;
+                        font-size: 12px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+
+                        edited => {
+                            root.draft-dirty = true;
+                        }
+
+                        accepted => {
+                            root.commit-draft();
+                            self.clear-focus();
+                        }
+
+                        changed has-focus => {
+                            if (!self.has-focus) {
+                                if (root.draft-dirty) {
+                                    root.commit-draft();
+                                } else {
+                                    root.sync-field-from-value();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    background: field-input.has-focus ? Theme.primary : Theme.accent;
+                }
+
+                unit-touch := TouchArea {
+                    width: 42px;
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? pointer : default;
+
+                    Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: unit-touch.has-hover ? Theme.surface : Theme.surface-subtle;
+
+                        Text {
+                            text: root.unit-seconds ? "秒" : "分钟";
+                            color: Theme.primary;
+                            font-family: Theme.font-ui;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    clicked => {
+                        root.unit-seconds = !root.unit-seconds;
+                        root.draft-text = root.format-field(root.value-secs, root.unit-seconds);
+                        root.draft-dirty = false;
+                        field-input.focus();
+                        field-input.select-all();
+                    }
+                }
+            }
+        }
+    }
+}
