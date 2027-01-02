@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::hotkey::{KeyChord, parse_chord};
+use crate::hotkey::{HotkeyPlatform, KeyChord, Modifiers, parse_key};
 pub use crate::model::{ModelStatus, format_bytes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,7 +331,13 @@ impl std::fmt::Display for KeyCaptureError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnsupportedKey => f.write_str("不支持该按键，请使用字母、数字或功能键"),
-            Self::MissingModifier => f.write_str("快捷键至少需要 Ctrl、Option 或 Command 修饰键"),
+            Self::MissingModifier => match HotkeyPlatform::current() {
+                HotkeyPlatform::Macos => {
+                    f.write_str("快捷键至少需要 Control、Option 或 Command 修饰键")
+                }
+                HotkeyPlatform::Windows => f.write_str("快捷键至少需要 Ctrl、Alt 或 Win 修饰键"),
+                HotkeyPlatform::Linux => f.write_str("快捷键至少需要 Ctrl、Alt 或 Super 修饰键"),
+            },
             Self::Invalid => f.write_str("无法识别该快捷键"),
         }
     }
@@ -354,26 +360,18 @@ pub fn chord_from_key_event(
     } else {
         (slint_ctrl, slint_meta)
     };
-    if !(control || alt || command) {
+    let modifiers = Modifiers {
+        control,
+        alt,
+        shift,
+        command,
+    };
+    if !modifiers.has_non_shift() {
         return Err(KeyCaptureError::MissingModifier);
     }
-    let key = normalize_key_token(token).ok_or(KeyCaptureError::UnsupportedKey)?;
-    let mut notation = String::from("<");
-    if control {
-        notation.push_str("C-");
-    }
-    if alt {
-        notation.push_str("M-");
-    }
-    if shift {
-        notation.push_str("S-");
-    }
-    if command {
-        notation.push_str("D-");
-    }
-    notation.push_str(&key);
-    notation.push('>');
-    parse_chord(&notation).map_err(|_| KeyCaptureError::Invalid)
+    let key_token = normalize_key_token(token).ok_or(KeyCaptureError::UnsupportedKey)?;
+    let key = parse_key(&key_token).map_err(|_| KeyCaptureError::Invalid)?;
+    Ok(KeyChord { modifiers, key })
 }
 
 fn normalize_key_token(token: &str) -> Option<String> {
@@ -440,8 +438,8 @@ mod tests {
             model_overridden: false,
             model_download: None,
             model_download_error: None,
-            clipboard_hotkey: "<M-S-s>",
-            translate_hotkey: "<M-S-t>",
+            clipboard_hotkey: "Option+Shift+S",
+            translate_hotkey: "Option+Shift+T",
             open_console_on_launch: true,
         };
         let permission = onboarding_view(OnboardingStep::Permission, &context);
@@ -525,7 +523,7 @@ mod tests {
             translate_models_status: "en-zh 已就绪；zh-en 未安装",
             translate_lifecycle: "启动时预加载 / 空闲 5 分钟后释放",
             inference_threads: "自动（7 线程）",
-            hotkeys: "OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>",
+            hotkeys: "OCR 到剪贴板 Option+Shift+S；OCR 到翻译窗口 Option+Shift+T",
             hotkeys_paused: false,
             launch_at_login: true,
             last_error: Some("识别失败"),
@@ -533,7 +531,9 @@ mod tests {
         assert!(text.contains("SnapFlow 0.1.0"));
         assert!(text.contains("OCR 推理设备：CPU（默认）"));
         assert!(text.contains("OCR 加载/释放策略：懒加载 / 一直常驻"));
-        assert!(text.contains("热键：OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>（监听中）"));
+        assert!(text.contains(
+            "热键：OCR 到剪贴板 Option+Shift+S；OCR 到翻译窗口 Option+Shift+T（监听中）"
+        ));
         assert!(text.contains("翻译目标语言：中文（zh）"));
         assert!(text.contains("翻译模型目录：/tmp/models"));
         assert!(text.contains("翻译模型状态：en-zh 已就绪；zh-en 未安装"));
@@ -546,24 +546,27 @@ mod tests {
     #[test]
     fn hotkey_capture_maps_macos_command_and_control() {
         let chord = chord_from_key_event("s", true, true, true, false, true).unwrap();
-        assert_eq!(chord.to_string(), "<M-S-D-s>");
+        assert_eq!(
+            chord.format_for(HotkeyPlatform::Macos),
+            "Command+Option+Shift+S"
+        );
 
         let chord = chord_from_key_event("s", false, false, false, true, true).unwrap();
-        assert_eq!(chord.to_string(), "<C-s>");
+        assert_eq!(chord.format_for(HotkeyPlatform::Macos), "Control+S");
 
         let chord = chord_from_key_event("7", false, true, false, false, false).unwrap();
-        assert_eq!(chord.to_string(), "<C-7>");
+        assert_eq!(chord.format_for(HotkeyPlatform::Windows), "Ctrl+7");
     }
 
     #[test]
     fn hotkey_capture_supports_function_keys_and_rejects_bad_input() {
         let chord = chord_from_key_event("F12", false, true, false, false, false).unwrap();
-        assert_eq!(chord.to_string(), "<C-F12>");
+        assert_eq!(chord.format_for(HotkeyPlatform::Windows), "Ctrl+F12");
         assert_eq!(
             chord_from_key_event("Enter", true, false, false, false, false)
                 .unwrap()
-                .to_string(),
-            "<M-Enter>"
+                .format_for(HotkeyPlatform::Windows),
+            "Alt+Enter"
         );
 
         assert_eq!(

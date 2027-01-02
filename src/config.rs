@@ -10,15 +10,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::ModelLifecycleConfig;
 
-/// Windows 上 `<M-S-s>` 会占用系统截图快捷键 Win+Shift+S，因此默认改用 Ctrl+Alt 组合。
-#[cfg(target_os = "windows")]
-pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<C-A-s>";
-#[cfg(not(target_os = "windows"))]
-pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "<M-S-s>";
-#[cfg(target_os = "windows")]
-pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<C-A-t>";
-#[cfg(not(target_os = "windows"))]
-pub const DEFAULT_OCR_TO_TRANSLATE: &str = "<M-S-t>";
+#[cfg(target_os = "macos")]
+pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "Option+Shift+S";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_OCR_TO_CLIPBOARD: &str = "Alt+Shift+S";
+#[cfg(target_os = "macos")]
+pub const DEFAULT_OCR_TO_TRANSLATE: &str = "Option+Shift+T";
+#[cfg(not(target_os = "macos"))]
+pub const DEFAULT_OCR_TO_TRANSLATE: &str = "Alt+Shift+T";
 pub const DEFAULT_ACTIVE_MODEL: &str = "pp-ocrv6-small";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -324,10 +323,10 @@ mod tests {
     #[test]
     fn parses_partial_hotkeys() {
         let path = temp_config_path("partial");
-        fs::write(&path, "[hotkeys]\nocr_to_clipboard = \"<C-S-a>\"\n").unwrap();
+        fs::write(&path, "[hotkeys]\nocr_to_clipboard = \"Ctrl+Shift+A\"\n").unwrap();
         let config = load_from(&path).unwrap();
         fs::remove_file(&path).unwrap();
-        assert_eq!(config.hotkeys.ocr_to_clipboard, "<C-S-a>");
+        assert_eq!(config.hotkeys.ocr_to_clipboard, "Ctrl+Shift+A");
         assert_eq!(config.hotkeys.ocr_to_translate, DEFAULT_OCR_TO_TRANSLATE);
     }
 

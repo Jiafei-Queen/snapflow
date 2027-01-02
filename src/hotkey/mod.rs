@@ -1,10 +1,11 @@
-//! 全局热键：Vim 键位写法解析、动作定义与绑定校验。
+//! 全局热键：常规写法与 Vim 键位写法解析、动作定义与绑定校验。
 
 mod notation;
 
 use crate::config::HotkeysConfig;
 
-pub use notation::{HotkeyError, Key, KeyChord, Modifiers, parse_chord};
+pub(crate) use notation::parse_key;
+pub use notation::{HotkeyError, HotkeyPlatform, Key, KeyChord, Modifiers, parse_chord};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HotkeyAction {
@@ -95,12 +96,13 @@ mod tests {
     fn rejects_conflicting_bindings() {
         let config = HotkeysConfig {
             ocr_to_clipboard: "<C-S-s>".into(),
-            ocr_to_translate: "<S-C-s>".into(),
+            ocr_to_translate: "Ctrl+Shift+S".into(),
         };
         let error = parse_bindings(&config).unwrap_err();
-        assert!(
-            matches!(error, BindingError::Conflict { chord, .. } if chord.to_string() == "<C-S-s>")
-        );
+        assert!(matches!(
+            error,
+            BindingError::Conflict { chord, .. } if chord == parse_chord("<C-S-s>").unwrap()
+        ));
     }
 
     #[test]

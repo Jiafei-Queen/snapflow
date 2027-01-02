@@ -40,7 +40,7 @@ cargo run --release -- desktop stop
 
 `desktop capture` 会冻结光标所在显示器；拖拽选区，方向键微调（Shift 为 10 像素），Enter 识别并复制，Esc 取消。
 
-桌面常驻实例默认绑定 `<M-S-s>`（OCR 到剪贴板）与 `<M-S-t>`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中用 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
+桌面常驻实例默认绑定 `Alt+Shift+S` / `Option+Shift+S`（OCR 到剪贴板）与 `Alt+Shift+T` / `Option+Shift+T`（OCR 到翻译窗口），可在 `$XDG_CONFIG_HOME/snapflow/config.toml`（或 Windows 的 `%APPDATA%\snapflow\config.toml`）中使用常规写法（如 `Ctrl+Alt+S`、`Win+Shift+S`、`Command+Option+S`、`CTRL+SUPER+S`）或 Vim 键位写法自定义，详见[热键与配置](docs/config/hotkeys.md)。
 
 翻译窗口把译文合成回选区截图并在选区旁边显示：背景干净的文本原位替换，复杂背景或放不下时改用卡片覆盖；窗口内可切换显示原文、复制原文或译文。默认目标语言为中文（`[translate] target` 可改为 `en`），详见[翻译配置](docs/config/translate.md)与[翻译与译画面板](docs/translate/design.md)。
 

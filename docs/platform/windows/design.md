@@ -120,7 +120,7 @@ Windows 固定使用 Slint 软件渲染器（`renderer_name("software")`）。Fe
 ## 入口与权限
 
 - Windows 没有屏幕录制权限，`preflight_screen_capture` / `request_screen_capture` 固定返回 `Granted`，权限卡与系统设置跳转不会触发；`open_screen_recording_settings` 为空操作。
-- 全局热键继续使用 `global-hotkey`。默认绑定按平台区分：macOS 为 `<M-S-s>` / `<M-S-t>`，Windows 为 `<C-A-s>` / `<C-A-t>`，因为 `<M-S-s>` 对应 Win+Shift+S，会被系统截图快捷键占用。托盘与登录自启已接入，单实例命名管道与热键录制仍待实现，当前通过 `snapflow desktop start` / `snapflow desktop background` 常驻并监听热键触发核心闭环。
+- 全局热键继续使用 `global-hotkey`。默认绑定为 `Alt+Shift+S` / `Alt+Shift+T`（macOS 为 `Option+Shift+S` / `Option+Shift+T`），配置支持常规写法与兼容的 Vim 写法。托盘与登录自启已接入，单实例命名管道与热键录制仍待实现，当前通过 `snapflow desktop start` / `snapflow desktop background` 常驻并监听热键触发核心闭环。
 
 ## 真机验证清单
 

@@ -9,11 +9,11 @@
 
 ```toml
 [hotkeys]
-ocr_to_clipboard = "<M-S-s>"   # Windows 默认 <C-A-s>
-ocr_to_translate = "<M-S-t>"   # Windows 默认 <C-A-t>
+ocr_to_clipboard = "Alt+Shift+S"      # macOS 默认 Option+Shift+S
+ocr_to_translate = "Alt+Shift+T"      # macOS 默认 Option+Shift+T
 ```
 
-即 macOS 上的 Option+Shift+S / Option+Shift+T；Windows 默认使用 Ctrl+Alt+S / Ctrl+Alt+T，避免 `<M-S-s>`（Win+Shift+S）被系统截图快捷键占用。
+即 Windows / Linux 上的 `Alt+Shift+S` / `Alt+Shift+T`，以及 macOS 上的 `Option+Shift+S` / `Option+Shift+T`。控制台（概览、设置、首次引导与诊断页）统一按当前平台的常规写法展示，录制新快捷键后也按常规写法写回配置文件。
 
 ## 配置文件路径
 
@@ -25,15 +25,29 @@ ocr_to_translate = "<M-S-t>"   # Windows 默认 <C-A-t>
 
 文件不存在时使用默认键位。TOML 语法错误、未知字段、键位语法错误、两个动作绑定同一个键，或键位被系统/其他应用占用时，桌面常驻实例会在启动时报错退出并指出具体字段或键位。也可以在控制台“设置 → 热键”中录制修改，保存后会立即重新注册并写回同一份配置，无需重启。
 
-## Vim 键位写法
+## 键位写法
 
-每个热键是一个 chord，必须用尖括号包裹，例如 `<C-M-S-s>`。不支持 `<C-a><C-b>` 这样的按键序列。
+配置文件同时支持**常规写法**和兼容的 **Vim 写法**。每个热键是一个单独的 chord，不支持按键序列。
 
-- 修饰键：`C` = Ctrl，`M` / `A` = Alt/Option，`S` = Shift，`D` = Command/Win。
-- 基础键：字母 `a`–`z`、数字 `0`–`9`，以及命名键 `Space`、`CR`/`Enter`、`Esc`、`Tab`、`BS`/`Backspace`、`Del`/`Delete`、`Ins`/`Insert`、`Home`、`End`、`PageUp`、`PageDown`、`Up`/`Down`/`Left`/`Right`、`F1`–`F24`。
-- 字母不区分大小写；Shift 必须显式写 `S`，例如 `<C-S-a>`。`<C-A>` 与 `<C-a>` 都会规范化为 `<C-a>`。
-- 至少需要一个 Ctrl、Alt/Option 或 Command/Win 修饰键；只带 Shift 或裸键会被拒绝。
-- 解析后修饰键按 `C`、`M`、`S`、`D` 的顺序规范化，例如 `<S-M-s>` 等价于 `<M-S-s>`。
+### 常规写法（推荐）
+
+用 `+` 连接修饰键与基础键（`+` 两侧可带空格，大小写不敏感），例如 `Alt+Shift+S`、`Option+Shift+S`、`Ctrl+Win+S`、`CTRL+SUPER+ALT+T`。
+
+- 修饰键（各平台别名通用，展示时按当前平台习惯规范化）：
+  - Control：`Ctrl` / `Control`（Windows、Linux 展示为 `Ctrl`，macOS 展示为 `Control`）
+  - Alt / Option：`Alt` / `Option` / `Opt`（Windows、Linux 展示为 `Alt`，macOS 展示为 `Option`）
+  - Shift：`Shift`
+  - Command / Win / Super：`Command` / `Cmd` / `Win` / `Windows` / `Super`（macOS 展示为 `Command`，Windows 展示为 `Win`，Linux 展示为 `Super`）
+- 基础键：字母 `A`–`Z`（不区分大小写）、数字 `0`–`9`，以及命名键 `Space`、`Enter`/`Return`/`CR`、`Esc`/`Escape`、`Tab`、`Backspace`/`BS`、`Delete`/`Del`、`Insert`/`Ins`、`Home`、`End`、`PageUp`/`PgUp`、`PageDown`/`PgDown`/`PgDn`、`Up`/`Down`/`Left`/`Right`、`F1`–`F24`。
+- 至少需要一个 Control、Alt/Option 或 Command/Win/Super 修饰键；只带 Shift 或裸键会被拒绝。
+- Shift 必须显式写出（字母大小写不隐含 Shift）。
+
+### Vim 写法（兼容）
+
+也兼容尖括号包裹、`-` 分隔的单 chord 写法，例如 `<M-S-s>`、`<C-M-S-s>`：
+
+- 修饰键：`C` = Control，`M` / `A` = Alt/Option，`S` = Shift，`D` = Command/Win/Super。
+- 与常规写法解析为同一个键位，例如 `<M-S-s>` 等价于 `Alt+Shift+S` / `Option+Shift+S`。
 
 ## 交互
 

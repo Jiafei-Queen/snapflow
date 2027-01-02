@@ -2,7 +2,7 @@
 
 use crate::config::{self, Config};
 use crate::console;
-use crate::hotkey::{HotkeyAction, parse_bindings};
+use crate::hotkey::{HotkeyAction, parse_bindings, parse_chord};
 use crate::platform::contract::HotkeyMode;
 
 use super::App;
@@ -96,15 +96,11 @@ impl App {
                 return;
             }
         };
-        let unchanged = match action {
-            HotkeyAction::OcrToClipboard => {
-                self.config.hotkeys.ocr_to_clipboard == chord.to_string()
-            }
-            HotkeyAction::OcrToTranslate => {
-                self.config.hotkeys.ocr_to_translate == chord.to_string()
-            }
+        let current = match action {
+            HotkeyAction::OcrToClipboard => &self.config.hotkeys.ocr_to_clipboard,
+            HotkeyAction::OcrToTranslate => &self.config.hotkeys.ocr_to_translate,
         };
-        if unchanged {
+        if parse_chord(current).ok() == Some(chord) {
             self.clear_hotkey_capture();
             self.sync_console();
             return;

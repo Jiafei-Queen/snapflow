@@ -425,7 +425,7 @@ end
 
 ## 11. 配置与存储
 
-配置使用 TOML，路径按 `$XDG_CONFIG_HOME` / `%APPDATA%` / `$HOME/.config` 下的 `snapflow/config.toml` 解析，设置窗口读取并写回同一份文件，避免出现两套配置源。配置项覆盖快捷键、默认语言对、翻译后端、模型目录、输出行为、缓存上限和线程数；快捷键使用 Vim 键位写法。
+配置使用 TOML，路径按 `$XDG_CONFIG_HOME` / `%APPDATA%` / `$HOME/.config` 下的 `snapflow/config.toml` 解析，设置窗口读取并写回同一份文件，避免出现两套配置源。配置项覆盖快捷键、默认语言对、翻译后端、模型目录、输出行为、缓存上限和线程数；快捷键默认采用按平台习惯的常规写法，同时兼容 Vim 键位写法。
 
 历史记录用 SQLite（`rusqlite`），存文本、语言、时间戳、翻译来源和缩略图路径；缩略图以文件形式存放在数据目录的 `history/` 下。数据库迁移用版本号管理，升级时自动执行。
 
@@ -438,8 +438,8 @@ launch_at_login = false
 onboarding_completed = false
 
 [hotkeys]
-ocr_to_clipboard = "<M-S-s>"
-ocr_to_translate = "<M-S-t>"
+ocr_to_clipboard = "Alt+Shift+S"
+ocr_to_translate = "Alt+Shift+T"
 
 [ocr]
 languages = ["zh", "en"]

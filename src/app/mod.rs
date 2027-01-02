@@ -622,9 +622,13 @@ impl App {
             .hotkey_service
             .as_ref()
             .and_then(|service| service.effective_bindings())
-            .unwrap_or_else(|| HotkeyDisplayBindings {
-                ocr_to_clipboard: startup.config.hotkeys.ocr_to_clipboard.clone(),
-                ocr_to_translate: startup.config.hotkeys.ocr_to_translate.clone(),
+            .unwrap_or_else(|| {
+                parse_bindings(&startup.config.hotkeys)
+                    .map(|bindings| HotkeyDisplayBindings::from_bindings(&bindings))
+                    .unwrap_or_else(|_| HotkeyDisplayBindings {
+                        ocr_to_clipboard: startup.config.hotkeys.ocr_to_clipboard.clone(),
+                        ocr_to_translate: startup.config.hotkeys.ocr_to_translate.clone(),
+                    })
             });
         let hotkey_external_guide = services
             .hotkey_service
