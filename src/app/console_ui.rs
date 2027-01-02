@@ -67,14 +67,14 @@ impl App {
                     sink.emit(AppEvent::WindowPresented(WindowRole::Console));
                 }),
             ) {
-                let message = format!("无法准备控制台窗口：{error}");
+                let message = format!("Failed to prepare console window: {error}");
                 self.last_error = Some(message.clone());
                 return Err(message);
             }
             if let Err(error) = self.console_window.show() {
                 self.window_host.cancel_queued_presentation();
                 eprintln!("Failed to show console window: {error}");
-                let message = format!("无法显示控制台：{error}");
+                let message = format!("Failed to show console window: {error}");
                 self.last_error = Some(message.clone());
                 return Err(message);
             }
@@ -94,7 +94,10 @@ impl App {
     pub(super) fn show_console_or_report(&mut self) {
         if let Err(error) = self.show_console() {
             eprintln!("Failed to show console window: {error}");
-            let _ = fatal_alert::report_ui_display_failure("SnapFlow 无法显示控制台", &error);
+            let _ = fatal_alert::report_ui_display_failure(
+                "SnapFlow could not show the console",
+                &error,
+            );
         }
     }
 

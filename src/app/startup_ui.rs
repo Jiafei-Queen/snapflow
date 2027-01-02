@@ -48,13 +48,13 @@ impl App {
                     sink.emit(AppEvent::WindowPresented(WindowRole::StartupNotice));
                 }),
             ) {
-                let message = format!("无法准备启动提示卡片：{error}");
+                let message = format!("Failed to prepare startup notice dialog: {error}");
                 eprintln!("{message}");
                 return Err(message);
             }
             if let Err(error) = self.startup_notice_dialog.show() {
                 self.window_host.cancel_queued_presentation();
-                let message = format!("无法显示启动提示卡片：{error}");
+                let message = format!("Failed to show startup notice dialog: {error}");
                 eprintln!("{message}");
                 return Err(message);
             }
@@ -84,7 +84,10 @@ impl App {
         self.hide_startup_notice();
         if let Err(error) = self.show_console() {
             eprintln!("Failed to open console after startup notice: {error}");
-            let shown = fatal_alert::report_ui_display_failure("SnapFlow 无法显示控制台", &error);
+            let shown = fatal_alert::report_ui_display_failure(
+                "SnapFlow could not show the console",
+                &error,
+            );
             if self.tray.is_none() {
                 self.exit_code = if shown {
                     fatal_alert::EXIT_CODE_REPORTED

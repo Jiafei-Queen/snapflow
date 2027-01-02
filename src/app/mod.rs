@@ -982,7 +982,7 @@ impl App {
                     let warnings =
                         startup::format_warnings_for_diagnostics(&self.startup_warnings).join("\n");
                     let detail = format!(
-                        "{notice_err}\n回退打开控制台也失败：{console_err}\n\n启动告警：\n{warnings}"
+                        "{notice_err}\nFallback console also failed: {console_err}\n\nStartup warnings:\n{warnings}"
                     );
                     let shown =
                         platform::fatal_alert::report_fatal_error("ui_show_failed", &detail);

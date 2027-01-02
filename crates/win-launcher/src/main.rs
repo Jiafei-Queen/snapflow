@@ -115,7 +115,7 @@ fn launch_mode_label(args: &[OsString]) -> &'static str {
 fn format_failure_dialog(detail: &str, log_path: Option<&Path>) -> String {
     let mut message = detail.to_string();
     if let Some(log) = log_path {
-        message.push_str(&format!("\n\n启动日志已写入：\n{}", log.display()));
+        message.push_str(&format!("\n\nStartup log written to:\n{}", log.display()));
     }
     message
 }
@@ -127,25 +127,25 @@ fn classify_early_exit(code: Option<i32>, target: &Path) -> Option<String> {
             let unsigned = raw as u32;
             let headline = match unsigned {
                 STATUS_DLL_NOT_FOUND => {
-                    "SnapFlow 无法启动：缺少必要的运行库 DLL 文件（错误码 0xC0000135）。\n请重新安装 SnapFlow，或检查安装目录中的运行库 DLL 是否完整。".to_string()
+                    "SnapFlow could not start: a required runtime DLL is missing (error code 0xC0000135).\nReinstall SnapFlow, or check that the runtime DLLs in the installation directory are intact.".to_string()
                 }
                 STATUS_INVALID_IMAGE_FORMAT => {
-                    "SnapFlow 无法启动：可执行文件或运行库 DLL 架构不匹配或已损坏（错误码 0xC000007B）。\n请重新安装与当前 Windows 架构一致的版本。".to_string()
+                    "SnapFlow could not start: the executable or a runtime DLL has an incompatible architecture or is corrupted (error code 0xC000007B).\nReinstall the version that matches your Windows architecture.".to_string()
                 }
                 STATUS_ACCESS_VIOLATION => {
-                    "SnapFlow 启动时发生异常崩溃（访问冲突 0xC0000005）。\n请尝试重启电脑或重新安装 SnapFlow。".to_string()
+                    "SnapFlow crashed during startup (access violation 0xC0000005).\nTry restarting your computer or reinstalling SnapFlow.".to_string()
                 }
                 101 => {
-                    "SnapFlow 启动时发生未预期的内部错误（退出码 101）。\n请在终端运行 `snapflow desktop start` 查看详细信息。".to_string()
+                    "SnapFlow hit an unexpected internal error during startup (exit code 101).\nRun `snapflow desktop start` in a terminal for details.".to_string()
                 }
                 _ => format!(
-                    "SnapFlow 启动后立即异常退出（退出码 {raw} / 0x{unsigned:08X}）。\n请在终端运行 `snapflow desktop start` 查看详细输出。"
+                    "SnapFlow exited unexpectedly right after startup (exit code {raw} / 0x{unsigned:08X}).\nRun `snapflow desktop start` in a terminal for detailed output."
                 ),
             };
             Some(append_program_path(headline, target))
         }
         None => Some(append_program_path(
-            "SnapFlow 启动后被系统意外终止。\n请在终端运行 `snapflow desktop start` 查看详细输出。"
+            "SnapFlow was terminated unexpectedly by the system.\nRun `snapflow desktop start` in a terminal for detailed output."
                 .to_string(),
             target,
         )),
@@ -153,7 +153,7 @@ fn classify_early_exit(code: Option<i32>, target: &Path) -> Option<String> {
 }
 
 fn append_program_path(mut message: String, target: &Path) -> String {
-    message.push_str(&format!("\n\n程序路径：\n{}", target.display()));
+    message.push_str(&format!("\n\nProgram path:\n{}", target.display()));
     message
 }
 
@@ -266,7 +266,7 @@ fn report_error(message: &str) {
         MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
     };
 
-    let wide_title: Vec<u16> = "SnapFlow 无法启动"
+    let wide_title: Vec<u16> = "SnapFlow failed to start"
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
@@ -385,17 +385,17 @@ mod tests {
 
         let generic =
             classify_early_exit(Some(1), target).expect("unexpected exit 1 should report");
-        assert!(generic.contains("退出码 1"));
+        assert!(generic.contains("exit code 1"));
     }
 
     #[test]
     fn failure_dialog_only_mentions_log_path_when_written() {
-        let detail = "缺少 DLL";
+        let detail = "missing DLL";
         let log = Path::new(r"C:\Users\t\AppData\Local\SnapFlow\Logs\startup.log");
 
         let with_log = format_failure_dialog(detail, Some(log));
-        assert!(with_log.contains("缺少 DLL"));
-        assert!(with_log.contains("启动日志已写入"));
+        assert!(with_log.contains("missing DLL"));
+        assert!(with_log.contains("Startup log written to"));
         assert!(with_log.contains(r"C:\Users\t\AppData\Local\SnapFlow\Logs\startup.log"));
 
         let without_log = format_failure_dialog(detail, None);

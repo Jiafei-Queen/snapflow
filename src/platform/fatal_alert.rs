@@ -18,8 +18,9 @@ pub const GUI_LAUNCHER_ENV: &str = "SNAPFLOW_GUI_LAUNCHER";
 pub const DESKTOP_LAUNCH_ENV: &str = "SNAPFLOW_DESKTOP_LAUNCH";
 pub const NO_ERROR_DIALOG_ENV: &str = "SNAPFLOW_NO_ERROR_DIALOG";
 
-const ALERT_TITLE_STARTUP: &str = "SnapFlow 无法启动";
-const ALERT_TITLE_PANIC: &str = "SnapFlow 发生意外错误";
+// 平台原生弹窗统一使用英文，避免缺少中文字体或编码转换导致乱码。
+const ALERT_TITLE_STARTUP: &str = "SnapFlow failed to start";
+const ALERT_TITLE_PANIC: &str = "SnapFlow encountered an unexpected error";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -134,13 +135,15 @@ pub fn format_fatal_dialog_body(summary: &str, log_path: Option<&Path>) -> Strin
     let trimmed = summary.trim();
     let mut body = String::new();
     if trimmed.is_empty() {
-        body.push_str("发生了未知错误，应用无法继续运行。");
+        body.push_str("An unknown error occurred and the application cannot continue.");
     } else {
         body.push_str(trimmed);
     }
-    body.push_str("\n\n建议处理：请重启 SnapFlow，或在终端运行 `snapflow desktop start` 查看完整输出。");
+    body.push_str(
+        "\n\nSuggested action: restart SnapFlow, or run `snapflow desktop start` in a terminal to see the full output.",
+    );
     if let Some(path) = log_path {
-        body.push_str(&format!("\n\n错误日志已写入：\n{}", path.display()));
+        body.push_str(&format!("\n\nError log written to:\n{}", path.display()));
     }
     body
 }
@@ -232,12 +235,12 @@ fn format_panic_info(info: &std::panic::PanicHookInfo<'_>) -> String {
     let thread_name = thread.name().unwrap_or("unnamed");
     match info.location() {
         Some(location) => format!(
-            "线程 `{thread_name}` 异常中止（{}:{}:{}）：{message}",
+            "Thread `{thread_name}` panicked at {}:{}:{}: {message}",
             location.file(),
             location.line(),
             location.column()
         ),
-        None => format!("线程 `{thread_name}` 异常中止：{message}"),
+        None => format!("Thread `{thread_name}` panicked: {message}"),
     }
 }
 
@@ -306,7 +309,7 @@ mod platform_alert {
             alert.setAlertStyle(NSAlertStyle::Critical);
             alert.setMessageText(&NSString::from_str(title));
             alert.setInformativeText(&NSString::from_str(message));
-            alert.addButtonWithTitle(&NSString::from_str("好"));
+            alert.addButtonWithTitle(&NSString::from_str("OK"));
             let _ = alert.runModal();
             return true;
         }
@@ -315,7 +318,7 @@ mod platform_alert {
 
     fn show_via_osascript(title: &str, message: &str) -> bool {
         let script = r#"on run argv
-display alert (item 1 of argv) message (item 2 of argv) as critical buttons {"好"} default button 1
+display alert (item 1 of argv) message (item 2 of argv) as critical buttons {"OK"} default button 1
 end run"#;
         Command::new("osascript")
             .arg("-e")
@@ -530,8 +533,8 @@ mod tests {
         assert!(with_log.contains("snapflow desktop start"));
 
         let without_log = format_fatal_dialog_body("  ", None);
-        assert!(without_log.contains("未知错误"));
-        assert!(!without_log.contains("错误日志已写入"));
+        assert!(without_log.contains("unknown error"));
+        assert!(!without_log.contains("Error log written"));
     }
 
     #[test]
