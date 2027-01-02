@@ -49,7 +49,7 @@ regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-slint = { version = "1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "raw-window-handle-06", "compat-1-2", "unstable-winit-030"], optional = true }
+slint = { version = "1.18.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "raw-window-handle-06", "compat-1-2", "unstable-winit-030"], optional = true }
 thiserror = "2.0.21"
 tokenizers = { version = "1.0.1", default-features = false, features = ["convert", "normalizers", "unigram", "unicode-scripts"] }
 toml = "1.2"

@@ -471,7 +471,17 @@ fn select_backend() -> Result<(), Box<dyn std::error::Error>> {
             .with_winit_event_loop_builder(builder)
             .select()?;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        // 所有 Slint 窗口都是不透明表面，创建前显式关闭透明，避免启用 DWM blur-behind。
+        // Windows 上使用软件渲染器：FemtoVG/OpenGL 的全屏覆盖窗口在部分物理 GPU/驱动
+        // 组合上重绘或隐藏时会短暂闪黑，软件渲染器经 GDI 表面呈现没有该问题。
+        slint::BackendSelector::new()
+            .with_winit_window_attributes_hook(|attributes| attributes.with_transparent(false))
+            .renderer_name("software".into())
+            .select()?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         slint::BackendSelector::new().select()?;
     }

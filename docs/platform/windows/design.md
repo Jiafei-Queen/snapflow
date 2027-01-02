@@ -63,6 +63,10 @@ Slint/winit 的窗口在首次 `show()` 时可能只是登记为待激活，wini
 2. 零延迟定时器触发 `dispatch_pending`；若此时还拿不到 HWND，每 5ms 重试，最多约 500ms。取得 HWND 后按类型配置并执行回调；超时仍执行回调，让上层走正常报错路径。
 3. `cancel_queued_presentation` 清除待处理项；令牌号确保旧定时器不会误消费新请求。
 
+所有 Slint 窗口均为不透明表面。Slint/winit 默认请求透明窗口，Windows 会为此启用 DWM blur-behind 合成；因此启动时通过 `with_winit_window_attributes_hook` 显式设置 `with_transparent(false)`，不依赖透明合成路径。
+
+Windows 固定使用 Slint 软件渲染器（`renderer_name("software")`）。FemtoVG/OpenGL 的全屏覆盖窗口在部分物理 GPU/驱动组合上，点击重绘与回车隐藏时会短暂闪黑；虚拟机没有对应的合成/呈现路径，无法复现。软件渲染器经 GDI 表面呈现，点击、拖框与确认均无黑帧，交互性能满足要求；macOS 与 Linux 继续使用 FemtoVG。
+
 各窗口配置：
 
 | 窗口 | 样式与行为 |
