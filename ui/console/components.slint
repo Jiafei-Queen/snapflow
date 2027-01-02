@@ -37,15 +37,15 @@ export component ToggleRow inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled();
 
-    height: 54px;
+    height: 48px;
     background: Theme.clear;
     opacity: root.enabled ? 1.0 : 0.55;
 
     VerticalLayout {
         x: 16px;
-        y: 8px;
+        y: 6px;
         width: parent.width - 16px - 64px;
-        height: parent.height - 16px;
+        height: parent.height - 12px;
         spacing: 2px;
 
         Text {

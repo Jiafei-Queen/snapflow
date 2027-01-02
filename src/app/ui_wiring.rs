@@ -314,6 +314,14 @@ fn wire_console_window(app: &Rc<RefCell<App>>, weak: &Weak<RefCell<App>>) {
             }
         }
     });
+    app.borrow().console_window.on_set_inference_threads({
+        let weak = weak.clone();
+        move |threads| {
+            if let Some(app) = weak.upgrade() {
+                app.borrow_mut().set_inference_threads(threads);
+            }
+        }
+    });
     app.borrow().console_window.on_copy_autostart_snippet({
         let weak = weak.clone();
         move || {

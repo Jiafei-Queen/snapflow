@@ -52,6 +52,7 @@ pub struct TranslateWorker {
 
 enum WorkerMessage {
     Job(TranslateJob),
+    SetThreads(usize),
     Unload(Sender<()>),
 }
 
@@ -62,6 +63,7 @@ impl TranslateWorker {
         on_result: impl Fn(TranslateReady) + Send + 'static,
     ) -> Result<Self, TranslateError> {
         let models_root = models_root.as_ref().to_path_buf();
+        let threads = threads.max(1);
         let (messages, receiver) = mpsc::channel::<WorkerMessage>();
         let thread = thread::Builder::new()
             .name("snapflow-translate".into())
@@ -78,6 +80,15 @@ impl TranslateWorker {
             .as_ref()
             .ok_or_else(|| TranslateError::Runtime("translation thread exited".into()))?
             .send(WorkerMessage::Job(job))
+            .map_err(|_| TranslateError::Runtime("translation thread exited".into()))
+    }
+
+    /// 更新推理线程数；变化时卸载当前会话，下一次任务按新线程数重新打开。
+    pub fn set_threads(&self, threads: usize) -> Result<(), TranslateError> {
+        self.messages
+            .as_ref()
+            .ok_or_else(|| TranslateError::Runtime("translation thread exited".into()))?
+            .send(WorkerMessage::SetThreads(threads.max(1)))
             .map_err(|_| TranslateError::Runtime("translation thread exited".into()))
     }
 
@@ -112,7 +123,7 @@ impl Drop for TranslateWorker {
 
 fn worker_loop(
     models_root: PathBuf,
-    threads: usize,
+    mut threads: usize,
     receiver: Receiver<WorkerMessage>,
     on_result: impl Fn(TranslateReady),
 ) {
@@ -140,6 +151,13 @@ fn worker_loop(
                     outcome,
                     timings,
                 });
+            }
+            WorkerMessage::SetThreads(next_threads) => {
+                let next_threads = next_threads.max(1);
+                if threads != next_threads {
+                    threads = next_threads;
+                    translator = None;
+                }
             }
             WorkerMessage::Unload(done) => {
                 translator = None;
@@ -306,6 +324,7 @@ mod tests {
         })
         .unwrap();
 
+        worker.set_threads(4).unwrap();
         worker.unload_model().unwrap();
 
         worker

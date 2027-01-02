@@ -133,7 +133,10 @@ impl OcrEngine {
         options: OcrEngineOptions,
     ) -> Result<Self, OcrError> {
         let params = OcrParams::from_manifest(model.manifest())?;
-        let threads = options.threads.unwrap_or_else(default_threads).max(1);
+        let threads = options
+            .threads
+            .unwrap_or_else(crate::config::default_threads)
+            .max(1);
 
         let det_path = model.path(&params.det.file)?;
         let rec_path = model.path(&params.rec.file)?;
@@ -461,12 +464,6 @@ fn det_input_size(width: u32, height: u32, params: &DetParams) -> (usize, usize)
     let target_width = ((resized_width / align).round() * align).max(align) as usize;
     let target_height = ((resized_height / align).round() * align).max(align) as usize;
     (target_width, target_height)
-}
-
-fn default_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|threads| (threads.get() / 2).max(1))
-        .unwrap_or(1)
 }
 
 #[inline]

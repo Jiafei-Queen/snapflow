@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,9 @@ pub struct GeneralConfig {
     pub launch_at_login: bool,
     pub onboarding_completed: bool,
     pub ocr_use_gpu: bool,
+    /// OCR 与本地翻译使用的推理线程数；`None` 表示自动（逻辑核心数的一半，至少 1）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threads: Option<NonZeroUsize>,
 }
 
 impl Default for GeneralConfig {
@@ -43,8 +47,30 @@ impl Default for GeneralConfig {
             launch_at_login: false,
             onboarding_completed: false,
             ocr_use_gpu: false,
+            threads: None,
         }
     }
+}
+
+impl GeneralConfig {
+    /// 生效的推理线程数：显式配置优先，否则回退为自动默认值。
+    pub fn effective_threads(&self) -> usize {
+        self.threads
+            .map(NonZeroUsize::get)
+            .unwrap_or_else(default_threads)
+    }
+}
+
+/// 系统可用逻辑核心数（无法检测时回退为 1）。
+pub fn available_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(1)
+}
+
+/// 自动模式下的默认推理线程数：取逻辑核心数的一半（至少为 1）。
+pub fn default_threads() -> usize {
+    (available_threads() / 2).max(1)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -342,6 +368,31 @@ mod tests {
         assert!(!config.general.launch_at_login);
         assert!(!config.general.onboarding_completed);
         assert!(!config.general.ocr_use_gpu);
+        assert_eq!(config.general.threads, None);
+        assert_eq!(config.general.effective_threads(), default_threads());
+        assert!(default_threads() >= 1);
+    }
+
+    #[test]
+    fn parses_general_threads_and_rejects_zero() {
+        let path = temp_config_path("threads");
+        fs::write(&path, "[general]\nthreads = 4\n").unwrap();
+        let config = load_from(&path).unwrap();
+        assert_eq!(config.general.threads, NonZeroUsize::new(4));
+        assert_eq!(config.general.effective_threads(), 4);
+
+        fs::write(&path, "[general]\nthreads = 0\n").unwrap();
+        assert!(matches!(
+            load_from(&path).unwrap_err(),
+            ConfigError::Parse { .. }
+        ));
+
+        fs::write(&path, "[general]\nthreads = -2\n").unwrap();
+        assert!(matches!(
+            load_from(&path).unwrap_err(),
+            ConfigError::Parse { .. }
+        ));
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -379,6 +430,7 @@ mod tests {
                 launch_at_login: true,
                 onboarding_completed: true,
                 ocr_use_gpu: true,
+                threads: NonZeroUsize::new(6),
             },
             hotkeys: HotkeysConfig {
                 ocr_to_clipboard: "<C-S-a>".into(),
@@ -395,7 +447,14 @@ mod tests {
         };
         save_to(&path, &config).unwrap();
         assert!(!path.with_extension("toml.tmp").exists());
+        assert!(fs::read_to_string(&path).unwrap().contains("threads = 6"));
         assert_eq!(load_from(&path).unwrap(), config);
+
+        let mut auto_config = config;
+        auto_config.general.threads = None;
+        save_to(&path, &auto_config).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("threads"));
+        assert_eq!(load_from(&path).unwrap(), auto_config);
         fs::remove_dir_all(&dir).unwrap();
     }
 

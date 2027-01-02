@@ -60,6 +60,10 @@ export component ConsoleWindow inherits Window {
     in property <bool> ocr-use-gpu;
     in property <bool> ocr-gpu-enabled;
     in property <string> ocr-gpu-description;
+    in property <int> inference-threads: 1;
+    in property <bool> inference-threads-auto: true;
+    in property <int> inference-threads-default: 1;
+    in property <int> inference-threads-max: 1;
     in property <bool> autostart-managed: true;
     in property <string> autostart-snippet-summary;
     in property <string> autostart-snippet;
@@ -96,6 +100,7 @@ export component ConsoleWindow inherits Window {
     callback toggle-open-console();
     callback toggle-launch-at-login();
     callback toggle-ocr-use-gpu();
+    callback set-inference-threads(threads: int);
     callback copy-autostart-snippet();
     callback edit-hotkey(action: int);
     callback cancel-hotkey-edit();
@@ -416,6 +421,10 @@ export component ConsoleWindow inherits Window {
                 ocr-use-gpu: root.ocr-use-gpu;
                 ocr-gpu-enabled: root.ocr-gpu-enabled;
                 ocr-gpu-description: root.ocr-gpu-description;
+                inference-threads: root.inference-threads;
+                inference-threads-auto: root.inference-threads-auto;
+                inference-threads-default: root.inference-threads-default;
+                inference-threads-max: root.inference-threads-max;
                 autostart-managed: root.autostart-managed;
                 autostart-snippet-summary: root.autostart-snippet-summary;
                 autostart-snippet: root.autostart-snippet;
@@ -432,6 +441,7 @@ export component ConsoleWindow inherits Window {
                 toggle-open-console => { root.toggle-open-console(); }
                 toggle-launch-at-login => { root.toggle-launch-at-login(); }
                 toggle-ocr-use-gpu => { root.toggle-ocr-use-gpu(); }
+                set-inference-threads(threads) => { root.set-inference-threads(threads); }
                 copy-autostart-snippet => { root.copy-autostart-snippet(); }
                 edit-hotkey(action) => { root.edit-hotkey(action); }
                 cancel-hotkey-edit => { root.cancel-hotkey-edit(); }

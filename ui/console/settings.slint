@@ -8,6 +8,10 @@ export component SettingsPage inherits Rectangle {
     in property <bool> ocr-use-gpu: false;
     in property <bool> ocr-gpu-enabled: false;
     in property <string> ocr-gpu-description: "";
+    in property <int> inference-threads: 1;
+    in property <bool> inference-threads-auto: true;
+    in property <int> inference-threads-default: 1;
+    in property <int> inference-threads-max: 1;
     in property <bool> autostart-managed: true;
     in property <string> autostart-snippet-summary: "";
     in property <string> autostart-snippet: "";
@@ -25,6 +29,7 @@ export component SettingsPage inherits Rectangle {
     callback toggle-open-console();
     callback toggle-launch-at-login();
     callback toggle-ocr-use-gpu();
+    callback set-inference-threads(threads: int);
     callback copy-autostart-snippet();
     callback edit-hotkey(action: int);
     callback cancel-hotkey-edit();
@@ -36,10 +41,10 @@ export component SettingsPage inherits Rectangle {
 
     VerticalLayout {
         x: 28px;
-        y: 16px;
+        y: 14px;
         width: parent.width - 56px;
-        height: parent.height - 32px;
-        spacing: 8px;
+        height: parent.height - 28px;
+        spacing: 7px;
         alignment: start;
 
         Text {
@@ -59,16 +64,16 @@ export component SettingsPage inherits Rectangle {
         }
 
         Rectangle {
-            height: root.autostart-managed ? 110px : 146px;
+            height: root.autostart-managed ? 148px : 180px;
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.accent;
 
             VerticalLayout {
                 x: 0;
-                y: 0;
+                y: 1px;
                 width: parent.width;
-                height: parent.height;
+                height: parent.height - 2px;
                 spacing: 0px;
 
                 ToggleRow {
@@ -93,20 +98,20 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 if !root.autostart-managed : Rectangle {
-                    height: 90px;
+                    height: 80px;
                     background: Theme.clear;
 
                     HorizontalLayout {
                         x: 16px;
-                        y: 10px;
+                        y: 6px;
                         width: parent.width - 32px;
-                        height: parent.height - 20px;
+                        height: parent.height - 12px;
                         spacing: 12px;
                         cross-axis-alignment: center;
 
                         VerticalLayout {
                             horizontal-stretch: 1;
-                            spacing: 4px;
+                            spacing: 2px;
 
                             Text {
                                 text: "登录时启动（由合成器配置管理）";
@@ -141,6 +146,156 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
                 }
+
+                Rectangle {
+                    x: 16px;
+                    width: parent.width - 32px;
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                Rectangle {
+                    height: 48px;
+                    background: Theme.clear;
+
+                    HorizontalLayout {
+                        x: 16px;
+                        y: 6px;
+                        width: parent.width - 32px;
+                        height: parent.height - 12px;
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+
+                            Text {
+                                text: "推理线程数";
+                                color: Theme.text;
+                                font-family: Theme.font-ui;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: "OCR 与本地翻译的 CPU 线程数（自动为 \{root.inference-threads-default}，共 \{root.inference-threads-max} 核）";
+                                color: Theme.primary;
+                                font-family: Theme.font-ui;
+                                font-size: 12px;
+                                font-weight: 400;
+                                wrap: no-wrap;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+
+                            Rectangle {
+                                width: 52px;
+                                height: 28px;
+                                background: root.inference-threads-auto
+                                    ? (auto-touch.pressed ? Theme.primary-pressed : (auto-touch.has-hover ? Theme.primary-hover : Theme.primary))
+                                    : (auto-touch.pressed ? Theme.surface : (auto-touch.has-hover ? Theme.surface : Theme.bg));
+                                border-width: root.inference-threads-auto ? 0px : 1px;
+                                border-color: auto-touch.has-hover || auto-touch.pressed ? Theme.primary : Theme.accent;
+                                border-radius: Theme.radius-control;
+
+                                Text {
+                                    text: "自动";
+                                    color: root.inference-threads-auto ? Theme.bg : Theme.primary;
+                                    font-family: Theme.font-ui;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                auto-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-inference-threads(0); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 4px;
+                                cross-axis-alignment: center;
+
+                                Rectangle {
+                                    width: 28px;
+                                    height: 28px;
+                                    opacity: root.inference-threads > 1 ? 1.0 : 0.45;
+                                    background: dec-touch.pressed || dec-touch.has-hover ? Theme.surface : Theme.bg;
+                                    border-width: 1px;
+                                    border-color: dec-touch.has-hover || dec-touch.pressed ? Theme.primary : Theme.accent;
+                                    border-radius: Theme.radius-control;
+
+                                    Text {
+                                        text: "-";
+                                        color: Theme.primary;
+                                        font-family: Theme.font-ui;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    dec-touch := TouchArea {
+                                        enabled: root.inference-threads > 1;
+                                        mouse-cursor: self.enabled ? pointer : default;
+                                        clicked => { root.set-inference-threads(root.inference-threads - 1); }
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 42px;
+                                    height: 28px;
+                                    background: Theme.bg;
+                                    border-width: 1px;
+                                    border-color: root.inference-threads-auto ? Theme.accent : Theme.primary;
+                                    border-radius: Theme.radius-control;
+
+                                    Text {
+                                        text: "\{root.inference-threads}";
+                                        color: Theme.text;
+                                        font-family: Theme.font-readout;
+                                        font-size: 12px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 28px;
+                                    height: 28px;
+                                    opacity: root.inference-threads < root.inference-threads-max ? 1.0 : 0.45;
+                                    background: inc-touch.pressed || inc-touch.has-hover ? Theme.surface : Theme.bg;
+                                    border-width: 1px;
+                                    border-color: inc-touch.has-hover || inc-touch.pressed ? Theme.primary : Theme.accent;
+                                    border-radius: Theme.radius-control;
+
+                                    Text {
+                                        text: "+";
+                                        color: Theme.primary;
+                                        font-family: Theme.font-ui;
+                                        font-size: 14px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    inc-touch := TouchArea {
+                                        enabled: root.inference-threads < root.inference-threads-max;
+                                        mouse-cursor: self.enabled ? pointer : default;
+                                        clicked => { root.set-inference-threads(root.inference-threads + 1); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -153,16 +308,16 @@ export component SettingsPage inherits Rectangle {
         }
 
         Rectangle {
-            height: 56px;
+            height: 50px;
             background: Theme.bg;
             border-width: 1px;
             border-color: Theme.accent;
 
             ToggleRow {
                 x: 0;
-                y: 0;
+                y: 1px;
                 width: parent.width;
-                height: parent.height;
+                height: parent.height - 2px;
                 title: "使用 GPU 加速 OCR";
                 description: root.ocr-gpu-description;
                 checked: root.ocr-use-gpu;
@@ -180,20 +335,20 @@ export component SettingsPage inherits Rectangle {
         }
 
         if !root.hotkey-external-mode : Rectangle {
-            height: 174px;
+            height: 152px;
             background: Theme.surface;
             border-width: 1px;
             border-color: root.hotkey-capturing != 0 ? Theme.primary : Theme.accent;
 
             VerticalLayout {
                 x: 16px;
-                y: 10px;
+                y: 8px;
                 width: parent.width - 32px;
-                height: parent.height - 20px;
-                spacing: 8px;
+                height: parent.height - 16px;
+                spacing: 6px;
 
                 HorizontalLayout {
-                    height: 38px;
+                    height: 36px;
                     spacing: 10px;
                     cross-axis-alignment: center;
 
@@ -253,7 +408,7 @@ export component SettingsPage inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    height: 38px;
+                    height: 36px;
                     spacing: 10px;
                     cross-axis-alignment: center;
 
@@ -323,7 +478,7 @@ export component SettingsPage inherits Rectangle {
         }
 
         if root.hotkey-external-mode : Rectangle {
-            height: 174px;
+            height: 152px;
             background: Theme.surface;
             border-width: 1px;
             border-color: Theme.accent;

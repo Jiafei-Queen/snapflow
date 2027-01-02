@@ -306,14 +306,21 @@ fn run(
             options.launch,
             Some(options.bindings),
         ),
-        None => {
-            let loaded = match config::load() {
-                Ok(config) => config,
-                Err(config::ConfigError::NoConfigDir) => Config::default(),
-                Err(error) => return Err(error.into()),
-            };
-            (loaded, PathBuf::new(), DesktopLaunch::Headless, None)
-        }
+        None => match config::config_path() {
+            Ok(path) => (
+                config::load_from(&path)?,
+                path,
+                DesktopLaunch::Headless,
+                None,
+            ),
+            Err(config::ConfigError::NoConfigDir) => (
+                Config::default(),
+                PathBuf::new(),
+                DesktopLaunch::Headless,
+                None,
+            ),
+            Err(error) => return Err(error.into()),
+        },
     };
 
     let show_on_existing = matches!(launch, DesktopLaunch::Console)
@@ -347,11 +354,17 @@ fn run(
     };
 
     let capture_service = CaptureService::spawn(sink.clone(), preferred_pixels)?;
+    let inference_threads = config.general.effective_threads();
     let ocr_sink = sink.clone();
     let initial_use_gpu = ocr_device.resolve(config.general.ocr_use_gpu);
-    let ocr_worker = OcrWorker::spawn(default_model_dir()?, initial_use_gpu, move |ready| {
-        ocr_sink.emit(AppEvent::OcrReady(ready));
-    })?;
+    let ocr_worker = OcrWorker::spawn(
+        default_model_dir()?,
+        inference_threads,
+        initial_use_gpu,
+        move |ready| {
+            ocr_sink.emit(AppEvent::OcrReady(ready));
+        },
+    )?;
     parse_translate_config(&config).map_err(|message| {
         Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -359,12 +372,9 @@ fn run(
         )) as Box<dyn std::error::Error>
     })?;
     let translate_root = translate_store::models_root(&config_path)?;
-    let translate_threads = std::thread::available_parallelism()
-        .map(|count| (count.get() / 2).max(1))
-        .unwrap_or(2);
     let translate_sink = sink.clone();
     let translate_worker =
-        TranslateWorker::spawn(translate_root, translate_threads, move |ready| {
+        TranslateWorker::spawn(translate_root, inference_threads, move |ready| {
             translate_sink.emit(AppEvent::TranslateReady(ready))
         })?;
 

@@ -29,6 +29,10 @@ pub(super) fn parse_options(
 
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--threads=") {
+            options.threads = Some(parse_threads(value)?);
+            continue;
+        }
         match arg.as_str() {
             "--json" => options.json = true,
             "--no-verify" => options.no_verify = true,
@@ -36,11 +40,7 @@ pub(super) fn parse_options(
             "--force-cpu" => options.ocr_device.apply(OcrDeviceOverride::ForceCpu)?,
             "--threads" => {
                 let value = args.next().ok_or("--threads requires a number")?;
-                let threads: usize = value.parse()?;
-                if threads == 0 {
-                    return Err("--threads must be greater than 0".into());
-                }
-                options.threads = Some(threads);
+                options.threads = Some(parse_threads(&value)?);
             }
             "--model" => {
                 let value = args.next().ok_or("--model requires a directory argument")?;
@@ -76,6 +76,25 @@ pub(super) fn cmd_ocr(options: Options) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+fn parse_threads(value: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    let threads: usize = value.parse()?;
+    if threads == 0 {
+        return Err("--threads must be greater than 0".into());
+    }
+    Ok(threads)
+}
+
+fn resolve_threads(cli_threads: Option<usize>) -> Result<usize, Box<dyn std::error::Error>> {
+    if let Some(threads) = cli_threads {
+        return Ok(threads);
+    }
+    match snapflow::config::load() {
+        Ok(config) => Ok(config.general.effective_threads()),
+        Err(snapflow::config::ConfigError::NoConfigDir) => Ok(snapflow::config::default_threads()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn open_engine(
     env: &ort::environment::Environment,
     options: &Options,
@@ -85,12 +104,13 @@ fn open_engine(
         None => snapflow::model::store::active_dir_from_environment()?,
     };
     let force_gpu = super::resolve_ocr_use_gpu(options.ocr_device)?;
+    let threads = resolve_threads(options.threads)?;
     let engine = OcrEngine::open_with_options(
         env,
         &model_dir,
         OcrEngineOptions {
             verify: !options.no_verify,
-            threads: options.threads,
+            threads: Some(threads),
             force_gpu,
         },
     )?;
@@ -180,6 +200,20 @@ mod tests {
         assert!(
             parse_options(
                 ["image.png", "--force-gpu", "--force-cpu"]
+                    .into_iter()
+                    .map(String::from)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn threads_flag_accepts_space_and_equals_forms() {
+        assert_eq!(parse(&["image.png", "--threads", "4"]).threads, Some(4));
+        assert_eq!(parse(&["image.png", "--threads=6"]).threads, Some(6));
+        assert!(
+            parse_options(
+                ["image.png", "--threads", "0"]
                     .into_iter()
                     .map(String::from)
             )

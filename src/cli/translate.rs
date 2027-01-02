@@ -298,17 +298,17 @@ fn plan_translation(
 pub(super) fn cmd_translate(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let default_target = resolve_default_target(&options)?;
     let models_root = resolve_models_root(&options)?;
-    let translate_threads = options.threads.unwrap_or_else(default_translate_threads);
+    let threads = resolve_threads(options.threads)?;
 
     let env = snapflow::runtime::shared_environment().map_err(std::io::Error::other)?;
-    let mut translator = LocalTranslator::new(env.clone(), &models_root, translate_threads)
-        .with_verify(!options.no_verify);
+    let mut translator =
+        LocalTranslator::new(env.clone(), &models_root, threads).with_verify(!options.no_verify);
     let cancel = AtomicBool::new(false);
 
     let rendered = match options.mode {
         InputMode::Text => run_text_mode(&options, default_target, &mut translator, &cancel)?,
         InputMode::Image => {
-            let mut ocr_engine = open_ocr_engine(&env, &options)?;
+            let mut ocr_engine = open_ocr_engine(&env, &options, threads)?;
             run_image_mode(
                 &options,
                 default_target,
@@ -322,10 +322,15 @@ pub(super) fn cmd_translate(options: Options) -> Result<(), Box<dyn std::error::
     write_output(&options.output, &rendered)
 }
 
-fn default_translate_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|count| (count.get() / 2).max(1))
-        .unwrap_or(2)
+fn resolve_threads(cli_threads: Option<usize>) -> Result<usize, Box<dyn std::error::Error>> {
+    if let Some(threads) = cli_threads {
+        return Ok(threads);
+    }
+    match snapflow::config::load() {
+        Ok(config) => Ok(config.general.effective_threads()),
+        Err(snapflow::config::ConfigError::NoConfigDir) => Ok(snapflow::config::default_threads()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn resolve_default_target(options: &Options) -> Result<Language, Box<dyn std::error::Error>> {
@@ -359,6 +364,7 @@ fn resolve_models_root(options: &Options) -> Result<PathBuf, Box<dyn std::error:
 fn open_ocr_engine(
     env: &ort::environment::Environment,
     options: &Options,
+    threads: usize,
 ) -> Result<OcrEngine, Box<dyn std::error::Error>> {
     let model_dir = match &options.ocr_model {
         Some(path) => path.clone(),
@@ -370,7 +376,7 @@ fn open_ocr_engine(
         &model_dir,
         OcrEngineOptions {
             verify: !options.no_verify,
-            threads: options.threads,
+            threads: Some(threads),
             force_gpu,
         },
     )?;

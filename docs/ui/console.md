@@ -51,12 +51,13 @@
 
 - 启动时打开控制台（写入 `[general] open_console_on_launch`）。
 - 登录时启动：macOS 写入 `~/Library/LaunchAgents/com.snapflow.app.plist` 并调用 `launchctl bootstrap`；Linux 写入 XDG autostart 文件；Windows 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `SnapFlow` 值。自启命令统一为 `"<exe>" desktop start`，是否打开控制台遵循 `[general] open_console_on_launch`。
+- 推理线程数：对应 CLI 的 `--threads`，同时作用于 OCR 与本地翻译线程（写入 `[general] threads`）；支持切换为“自动”（逻辑核心数的一半，至少 1）或通过 `-`/`+` 调整具体线程数。修改后立即写回配置并通知 OCR 与翻译工作线程重建会话，下次识别与翻译生效。
 - 试验性 — 使用 GPU 加速 OCR（写入 `[general] ocr_use_gpu`，默认关闭）：切换后立即通知 OCR 工作线程释放旧会话并在下一次识别生效（若本次启动传入 `--force-gpu` / `--force-cpu`，配置仍会保存但当前会话保持命令行覆盖）。当二进制未编译 GPU 后端时，该开关处于禁用状态并提示所需后端（若配置文件已为 `true`，仍允许点击关闭）。
 - 热键：点击“修改”后按下新组合键；Esc 取消。录制期间临时暂停全局热键以避免当前组合触发截图，完成或取消后恢复。macOS 使用本地 NSEvent 监视器按物理键码读取，避免 Option 组合被转换为特殊字符；其他平台由界面按键事件兜底，仅支持字母、数字与功能键。保存后立即重新注册并写回 `config.toml`；键位冲突、被占用或保存失败会保留原键位并提示。
 
 ### 诊断
 
-- 展示版本、系统、配置路径、权限、OCR 模型目录与状态、OCR 推理设备、翻译目标语言、翻译模型目录与状态（en-zh / zh-en 各自的状态与版本）、热键、登录启动状态与最近错误。
+- 展示版本、系统、配置路径、权限、OCR 模型目录与状态、OCR 推理设备、翻译目标语言、翻译模型目录与状态（en-zh / zh-en 各自的状态与版本）、推理线程数、热键、登录启动状态与最近错误。
 - 复制脱敏诊断信息（不含密钥、截图和识别文本）。
 - 打开模型/配置文件夹、重新检查、重新运行引导。
 

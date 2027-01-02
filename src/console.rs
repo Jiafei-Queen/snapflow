@@ -117,6 +117,7 @@ pub struct DiagnosticsInfo<'a> {
     pub translate_target: &'a str,
     pub translate_models_root: &'a str,
     pub translate_models_status: &'a str,
+    pub inference_threads: &'a str,
     pub hotkeys: &'a str,
     pub hotkeys_paused: bool,
     pub launch_at_login: bool,
@@ -135,6 +136,7 @@ pub fn diagnostics_text(info: &DiagnosticsInfo<'_>) -> String {
         format!("翻译目标语言：{}", info.translate_target),
         format!("翻译模型目录：{}", info.translate_models_root),
         format!("翻译模型状态：{}", info.translate_models_status),
+        format!("推理线程：{}", info.inference_threads),
         format!(
             "热键：{}（{}）",
             info.hotkeys,
@@ -516,6 +518,7 @@ mod tests {
             translate_target: "中文（zh）",
             translate_models_root: "/tmp/models",
             translate_models_status: "en-zh 已就绪；zh-en 未安装",
+            inference_threads: "自动（7 线程）",
             hotkeys: "OCR 到剪贴板 <M-S-s>；OCR 到翻译窗口 <M-S-t>",
             hotkeys_paused: false,
             launch_at_login: true,
@@ -527,6 +530,7 @@ mod tests {
         assert!(text.contains("翻译目标语言：中文（zh）"));
         assert!(text.contains("翻译模型目录：/tmp/models"));
         assert!(text.contains("翻译模型状态：en-zh 已就绪；zh-en 未安装"));
+        assert!(text.contains("推理线程：自动（7 线程）"));
         assert!(text.contains("登录时启动：开启"));
         assert!(text.contains("最近错误：识别失败"));
     }

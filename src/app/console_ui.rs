@@ -1,6 +1,7 @@
 //! 控制台窗口展示、页面导航、首次引导流程、诊断信息与通用设置。
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use slint::{ComponentHandle, ModelRc, Timer, VecModel};
@@ -315,6 +316,13 @@ impl App {
         console.set_ocr_use_gpu(self.config.general.ocr_use_gpu);
         console.set_ocr_gpu_enabled(gpu_supported || self.config.general.ocr_use_gpu);
         console.set_ocr_gpu_description(self.ocr_gpu_description().into());
+        let default_threads = config::default_threads();
+        let max_threads = config::available_threads().max(1);
+        let effective_threads = self.config.general.effective_threads();
+        console.set_inference_threads(i32::try_from(effective_threads).unwrap_or(i32::MAX));
+        console.set_inference_threads_auto(self.config.general.threads.is_none());
+        console.set_inference_threads_default(i32::try_from(default_threads).unwrap_or(i32::MAX));
+        console.set_inference_threads_max(i32::try_from(max_threads).unwrap_or(i32::MAX));
         match autostart::support() {
             autostart::AutostartSupport::Managed => {
                 console.set_autostart_managed(true);
@@ -401,6 +409,10 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("；")
         };
+        let inference_threads = match self.config.general.threads {
+            Some(threads) => format!("{threads} 线程"),
+            None => format!("自动（{} 线程）", config::default_threads()),
+        };
         #[cfg(target_os = "linux")]
         let os = format!(
             "{} {} ({})",
@@ -422,6 +434,7 @@ impl App {
             translate_target: &translate_target,
             translate_models_root: &translate_models_root,
             translate_models_status: &translate_models_status,
+            inference_threads: &inference_threads,
             hotkeys: &hotkeys,
             hotkeys_paused: self.hotkeys_paused,
             launch_at_login: self.config.general.launch_at_login,
@@ -647,6 +660,52 @@ impl App {
                 self.config.general.launch_at_login = autostart::is_enabled();
                 self.set_toast(message);
             }
+        }
+    }
+
+    pub(super) fn set_inference_threads(&mut self, value: i32) {
+        let target = if value <= 0 {
+            None
+        } else {
+            NonZeroUsize::new(value as usize)
+        };
+        if self.config.general.threads == target {
+            self.sync_console();
+            return;
+        }
+        let previous = self.config.general.threads;
+        self.config.general.threads = target;
+        if let Err(error) = self.save_config() {
+            self.config.general.threads = previous;
+            let message = format!("保存配置失败：{error}");
+            self.last_error = Some(message.clone());
+            self.set_toast(message);
+            return;
+        }
+        let effective = self.config.general.effective_threads();
+        let mut warning = None;
+        if let Err(error) = self.ocr_worker.set_threads(effective) {
+            warning = Some(format!("OCR 线程未能应用新设置：{error}"));
+        }
+        if let Err(error) = self.translate_worker.set_threads(effective) {
+            let translate_warning = format!("翻译线程未能应用新设置：{error}");
+            warning = Some(match warning {
+                Some(existing) => format!("{existing}；{translate_warning}"),
+                None => translate_warning,
+            });
+        }
+        if let Some(warning) = warning {
+            self.last_error = Some(warning.clone());
+            self.set_toast(warning);
+            return;
+        }
+        match target {
+            Some(threads) => {
+                self.set_toast(format!("推理线程数已设为 {threads}（下次识别与翻译生效）"))
+            }
+            None => self.set_toast(format!(
+                "推理线程数已恢复自动（{effective} 线程，下次识别与翻译生效）"
+            )),
         }
     }
 

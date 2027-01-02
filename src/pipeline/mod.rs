@@ -87,20 +87,23 @@ enum WorkerMessage {
     Job(OcrJob),
     Switch(PathBuf),
     SetUseGpu(bool),
+    SetThreads(usize),
     Unload(Sender<()>),
 }
 
 impl OcrWorker {
     pub fn spawn(
         model_dir: impl AsRef<Path>,
+        threads: usize,
         use_gpu: bool,
         on_result: impl Fn(OcrReady) + Send + 'static,
     ) -> Result<Self, PipelineError> {
         let model_dir = model_dir.as_ref().to_path_buf();
+        let threads = threads.max(1);
         let (messages, message_rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("snapflow-ocr".into())
-            .spawn(move || worker_loop(model_dir, use_gpu, message_rx, on_result))
+            .spawn(move || worker_loop(model_dir, threads, use_gpu, message_rx, on_result))
             .map_err(|error| PipelineError::Spawn(error.to_string()))?;
         Ok(Self {
             messages: Some(messages),
@@ -131,6 +134,15 @@ impl OcrWorker {
             .as_ref()
             .ok_or(PipelineError::WorkerExited)?
             .send(WorkerMessage::SetUseGpu(use_gpu))
+            .map_err(|_| PipelineError::WorkerExited)
+    }
+
+    /// 更新推理线程数；变化时卸载当前会话，下一次任务按新线程数重新打开。
+    pub fn set_threads(&self, threads: usize) -> Result<(), PipelineError> {
+        self.messages
+            .as_ref()
+            .ok_or(PipelineError::WorkerExited)?
+            .send(WorkerMessage::SetThreads(threads.max(1)))
             .map_err(|_| PipelineError::WorkerExited)
     }
 
@@ -186,6 +198,7 @@ struct Session {
 
 fn worker_loop(
     mut model_dir: PathBuf,
+    mut threads: usize,
     mut use_gpu: bool,
     message_rx: Receiver<WorkerMessage>,
     on_result: impl Fn(OcrReady),
@@ -196,7 +209,7 @@ fn worker_loop(
             WorkerMessage::Job(job) => {
                 let started = Instant::now();
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    process_job(&mut session, &model_dir, use_gpu, &job)
+                    process_job(&mut session, &model_dir, threads, use_gpu, &job)
                 }));
                 let (outcome, details, timings) = match result {
                     Ok(Ok((outcome, details, model_load, ocr))) => (
@@ -247,6 +260,13 @@ fn worker_loop(
                     session = None;
                 }
             }
+            WorkerMessage::SetThreads(next_threads) => {
+                let next_threads = next_threads.max(1);
+                if threads != next_threads {
+                    threads = next_threads;
+                    session = None;
+                }
+            }
             WorkerMessage::Unload(done) => {
                 session = None;
                 let _ = done.send(());
@@ -267,6 +287,7 @@ type ProcessFailure = (PipelineError, Duration, Duration);
 fn process_job(
     session: &mut Option<Session>,
     model_dir: &Path,
+    threads: usize,
     force_gpu: bool,
     job: &OcrJob,
 ) -> Result<ProcessSuccess, ProcessFailure> {
@@ -293,6 +314,7 @@ fn process_job(
             &env,
             model_dir,
             OcrEngineOptions {
+                threads: Some(threads),
                 force_gpu,
                 ..Default::default()
             },
@@ -398,7 +420,9 @@ mod tests {
 
     #[test]
     fn close_joins_worker_and_rejects_further_messages() {
-        let mut worker = OcrWorker::spawn("models", false, |_| {}).unwrap();
+        let mut worker = OcrWorker::spawn("models", 2, false, |_| {}).unwrap();
+        worker.set_threads(4).unwrap();
+        worker.unload_model().unwrap();
         worker.close();
         worker.close();
         assert!(matches!(
